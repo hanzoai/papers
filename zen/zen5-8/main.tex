@@ -1,0 +1,700 @@
+\documentclass[11pt]{article}
+\usepackage{../../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{enumitem}
+\setlist{itemsep=2pt,parsep=0pt,topsep=3pt,leftmargin=1.4em}
+\usepackage{amsmath,amssymb}
+\emergencystretch=2em
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\usepackage{xcolor}
+\usepackage{listings}
+\input{../../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{\fontsize{16}{21}\selectfont Zen 5.8 Technical Report: Cloud-Served Long-Context Generative and Coding Profiles on Hanzo Cloud}
+\author{Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \textit{Hanzo AI, Inc.} \\
+    San Francisco, CA \\
+    \texttt{https://hanzo.ai}}
+\date{August 18, 2026 (Revised December 2026) \quad HIP-0039 $\cdot$ HIP-0511 $\cdot$ Zen 5.8 Cloud Series}
+
+\begin{document}
+
+\hanzocoverpage
+
+\title{Zen 5.8 Technical Report: Cloud-Served Long-Context Generative and Coding Profiles on Hanzo Cloud}
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  We present the standalone technical report and structured model cards
+  for \textbf{Zen 5.8}, the cloud-served-only generative and coding
+  profile line deployed on Hanzo Cloud (\texttt{https://api.hanzo.ai},
+  \texttt{owned\_by: zenlm}) under HIP-0039 and HIP-0511. Zen~5.8 exposes
+  four production served Stock Keeping Units (SKUs): \texttt{zen5.8},
+  \texttt{zen5.8-coder}, and \texttt{zen5.8-spark}---each provisioned with
+  a \textbf{1,000,000-token} served context window---together with
+  \texttt{zen5.8-evo}, provisioned with a \textbf{262,144-token} served
+  context window. In strict compliance with HIP-0039 \S2.2--\S2.3 and
+  HIP-0311 scientific honesty rules, this report establishes three
+  normative boundaries upfront: (i)~\emph{no open-weight repositories}
+  exist under \texttt{zenlm/*} on Hugging Face for Zen~5.8; (ii)~\emph{no
+  public benchmark scores or Blind \textsc{SEI v1.0} receipts} have been
+  published for Zen~5.8, and zero synthetic scores are claimed here; and
+  (iii)~Zen~5.8 operates as a transitional cloud-served generation whose
+  authoritative contract is live discovery via \texttt{GET /v1/models}
+  rather than immutable public checkpoint digests, while Zen LM's
+  long-term open-weight lineage standardizes on whole-integer generations.
+  We document the complete systems architecture serving Zen~5.8: the
+  HIP-0039 artifact-separation contract and catalog-drift audit, exact
+  KV-cache memory scaling across 262K versus 1M contexts under
+  PagedAttention, control-plane integration with the Enso learned router
+  (HIP-0510) and Kai decision plane (HIP-1332), the pure-Rust
+  \texttt{hanzo-engine} serving runtime (HIP-0043), OpenAI- and
+  Anthropic-compatible wire semantics with tenancy and observability
+  (HIP-1211), the cryptographic receipt schema required for future
+  qualification, and individual structured Model Cards for all four
+  Zen~5.8 SKUs.
+  \end{abstract}
+  \vspace{1.5em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+In production AI platforms, API consumers and open-weight researchers
+require fundamentally different guarantees. An open-weight researcher
+needs immutable file digests, Apache-2.0 \texttt{LICENSE}/\texttt{NOTICE}
+files, machine-readable \texttt{config.json} headers, and reproducible
+offline receipts. A production cloud caller needs a stable HTTP wire
+contract, guaranteed context capacity (262K to 1M tokens), predictable
+multi-tenant metering, and seamless integration with intelligent routing
+and policy enforcement.
+
+\textbf{Zen 5.8} exists precisely on the cloud-served side of that
+boundary. Specified in \textbf{HIP-0039} (\emph{Zen --- The Open-Weight
+Generative Family})~\cite{hip0039} and cataloged in \textbf{HIP-0511}
+(\emph{Model Families --- Zen Generates, Enso Routes, Kai
+Decides})~\cite{hip0511}, Zen~5.8 is a \textbf{shipped, cloud-served-only}
+generation on \texttt{https://api.hanzo.ai} comprising four live SKUs:
+\begin{itemize}
+  \item \texttt{zen5.8} (general-purpose generative profile, 1,000,000-token context),
+  \item \texttt{zen5.8-coder} (software engineering and code synthesis profile, 1,000,000-token context),
+  \item \texttt{zen5.8-spark} (high-throughput long-context accelerator profile, 1,000,000-token context),
+  \item \texttt{zen5.8-evo} (balanced serving profile, 262,144-token context).
+\end{itemize}
+
+\paragraph{Explicit Scientific Honesty Disclosure.}
+In accordance with HIP-0039 \S3.6 (\emph{``Numbers carry receipts''}) and
+HIP-0311~\cite{hip0311}, we state clearly at the outset what Zen~5.8
+\emph{is} and \emph{is not}:
+\begin{enumerate}
+  \item \textbf{Cloud-Only Status:} Zen~5.8 has \emph{zero} public or
+  private open-weight repositories under \texttt{huggingface.co/zenlm}.
+  It is the architectural inverse of an open-weight-only checkpoint: it
+  exists strictly as a managed Hanzo Cloud API surface.
+  \item \textbf{Zero Fabricated Scores:} No sealed Blind \textsc{SEI v1.0}
+  receipt, MMLU, HumanEval, GSM8K, GPQA, or SWE-bench score has been
+  published for \texttt{zen5.8*}. This report presents \emph{zero}
+  unverified capability benchmarks and instead documents exact
+  protocol contracts, analytical serving-memory scaling, control-plane
+  integration, runtime mechanics, and qualification requirements.
+  \item \textbf{Naming-Policy Context:} Zen LM's subsequent open-weight
+  naming convention standardizes public open-weight releases on
+  whole-integer generations (\texttt{Zen 1}--\texttt{Zen 8}, no
+  fractional open-weight releases). Zen~5.8 therefore remains an
+  exclusively hosted transitional cloud generation governed by live
+  \texttt{/v1/models} discovery.
+\end{enumerate}
+
+\section{The Served-SKU Contract and Catalog Governance}
+\label{sec:contract}
+
+A recurring source of confusion in multi-surface model ecosystems is
+treating a hosted API identifier as synonymous with a downloadable weight
+archive. HIP-0039 \S2.2--\S2.3~\cite{hip0039} resolves this ambiguity
+through two RFC~2119~\cite{rfc2119} rules that govern Zen~5.8:
+
+\paragraph{Rule 1 --- Live Discovery Is Authoritative (HIP-0039 \S2.2).}
+A served SKU is live \emph{if and only if}
+\texttt{GET https://api.hanzo.ai/v1/models} returns it with
+\texttt{owned\_by: zenlm}. Documentation, static SDK registries, or web
+catalogs MUST NOT declare a SKU available when the live endpoint omits
+it. Conversely, static catalogs frequently lag behind live serving:
+HIP-0039 \S4.4 explicitly audits \texttt{@zenlm/models} v1.0.4 (at commit
+\texttt{b3fe63c}) and notes that it omits the entire Zen~5.8 generation
+despite all four SKUs serving live on \texttt{/v1/models}. Automated
+clients MUST therefore treat \texttt{GET /v1/models} as the single source
+of truth.
+
+\paragraph{Rule 2 --- A Shared Name Is Not a Shared Artifact (HIP-0039 \S2.3).}
+A served SKU's contract consists strictly of its identifier, its reported
+\texttt{context\_window}, and its supported wire capabilities (chat
+completions, responses, messages, streaming, tool schemas). It does
+\emph{not} promise static byte identity with any Hugging Face repository,
+and pricing/backend placement remain governed separately under
+HIP-0130 \S3~\cite{hip0130}. Because Zen~5.8 ships no open-weight
+repositories at all, callers never face accidental ambiguity between
+downloaded weights and hosted inference.
+
+\begin{table*}[t]
+\centering
+\caption{Authoritative Zen~5.8 Served SKU Matrix on Hanzo Cloud (\texttt{GET https://api.hanzo.ai/v1/models}, \texttt{owned\_by: zenlm}; grounded in HIP-0039 \S4.1, \S4.3 and HIP-0511 \S2).}
+\label{tab:zen58-skus}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\textwidth}{@{}L{1.8cm}rL{1.05cm}L{1.55cm}L{3.1cm}L{1.75cm}Y@{}}
+\toprule
+\textbf{Served SKU} & \textbf{Context} & \textbf{Weights} & \textbf{Status} & \textbf{Wire Endpoints} & \textbf{Profile Class} & \textbf{Operational Role \& Contract} \\
+\midrule
+\texttt{zen5.8} & 1,000,000 & None & Shipped, Cloud-Only & \texttt{/v1/chat/completions}, \texttt{/v1/responses}, \texttt{/v1/messages} & General Flagship & Primary long-context general reasoning, synthesis, and multi-turn conversation profile \\
+\texttt{zen5.8-coder} & 1,000,000 & None & Shipped, Cloud-Only & \texttt{/v1/chat/completions}, \texttt{/v1/responses}, \texttt{/v1/messages} & Coding Specialist & Full-repo software engineering, review, refactoring, agentic tool use; Enso \texttt{code} target \\
+\texttt{zen5.8-spark} & 1,000,000 & None & Shipped, Cloud-Only & \texttt{/v1/chat/completions}, \texttt{/v1/responses}, \texttt{/v1/messages} & Long-Context Profile & Dedicated 1M-context high-throughput deployment profile SKU (HIP-0039 \S4.1, \S4.3) \\
+\texttt{zen5.8-evo} & 262,144 & None & Shipped, Cloud-Only & \texttt{/v1/chat/completions}, \texttt{/v1/responses}, \texttt{/v1/messages} & Balanced Profile & 262K-context serving profile SKU optimized for higher batch concurrency and lower KV footprint \\
+\bottomrule
+\end{tabularx}
+\\[2pt]
+\raggedright\scriptsize
+Note: All four SKUs are omitted from static package \texttt{@zenlm/models} 1.0.4 (HIP-0039 \S4.4) and MUST be discovered dynamically via \texttt{GET https://api.hanzo.ai/v1/models}. No open-weight checkpoints exist under \texttt{huggingface.co/zenlm} for Zen~5.8.
+\end{table*}
+
+\section{Context-Window Tiers and KV-Cache Scaling}
+\label{sec:context}
+
+Table~\ref{tab:zen58-skus} highlights Zen~5.8's two distinct served
+context tiers: \textbf{1,000,000 tokens} across \texttt{zen5.8},
+\texttt{zen5.8-coder}, and \texttt{zen5.8-spark}, and \textbf{262,144
+tokens} on \texttt{zen5.8-evo}. Separating 1M and 262K serving profiles
+is an explicit systems-engineering trade-off rooted in PagedAttention
+KV-cache memory geometry~\cite{kwon2023pagedattention,hip0043}.
+
+Under the HIP-0043 \texttt{hanzo-engine} PagedAttention layout, each
+physical KV block stores $B{=}16$ tokens across $L$ layers, $H_{\mathrm{kv}}$
+key/value heads, head dimension $d_h$, and precision width
+$s_{\mathrm{dtype}}$ bytes (2 bytes for FP16/BF16, 1 byte for FP8):
+\begin{equation}
+  M_{\mathrm{block}} = 2 \cdot L \cdot H_{\mathrm{kv}} \cdot d_h \cdot B \cdot s_{\mathrm{dtype}}.
+\end{equation}
+For a sequence of active length $n$, the number of allocated physical
+blocks is $\lceil n / B \rceil$:
+\begin{itemize}
+  \item At the \textbf{262,144-token} ceiling (\texttt{zen5.8-evo}), a
+  full-context request requires exactly $262{,}144 / 16 = 16{,}384$
+  KV blocks.
+  \item At the \textbf{1,000,000-token} ceiling (\texttt{zen5.8},
+  \texttt{zen5.8-coder}, \texttt{zen5.8-spark}), a full-context request
+  requires $\lceil 1{,}000{,}000 / 16 \rceil = 62{,}500$ KV blocks---an
+  exact \textbf{$3.81\times$} expansion in peak per-sequence KV memory.
+\end{itemize}
+Because total concurrent sequence capacity scales inversely with peak
+per-sequence KV allocation,
+\begin{equation}
+  N_{\mathrm{conc}}(n) \le \left\lfloor \frac{M_{\mathrm{kv\_pool}}}{\lceil n/B \rceil \cdot M_{\mathrm{block}} \cdot (1 - \rho_{\mathrm{cow}})} \right\rfloor,
+\end{equation}
+where $\rho_{\mathrm{cow}} \in [0.30, 0.60]$ denotes the Copy-on-Write
+prefix-sharing savings measured in HIP-0043 for shared system prompts and
+repository preambles, isolating \texttt{zen5.8-evo} at 262,144 tokens
+preserves $3.81\times$ higher worst-case concurrency headroom for
+interactive workloads while reserving dedicated long-context memory pools
+for million-token repository and multi-document sessions on
+\texttt{zen5.8}, \texttt{zen5.8-coder}, and \texttt{zen5.8-spark}.
+
+\section{Control-Plane Integration: Enso and Kai}
+\label{sec:control}
+
+On Hanzo Cloud, Zen~5.8 does not sit behind a bare reverse proxy; it
+participates in the unified four-family request architecture specified in
+HIP-0511 \S6~\cite{hip0511}: \emph{Enso asks Kai before it asks Zen}.
+Figure~\ref{fig:zen58-lifecycle} traces the complete end-to-end lifecycle
+of a Zen~5.8 request from wire ingress to metered response.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 4.5mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3.5pt, minimum height=7mm},
+  ing/.style={box, fill=hzblue!10, draw=hzblue!70, text width=31mm},
+  ctrl/.style={box, fill=hzslate!10, draw=hzslate!65, text width=37mm},
+  dec/.style={box, fill=hzred!8, draw=hzred!60, text width=33mm},
+  sku/.style={box, fill=hzgreen!10, draw=hzgreen!70, text width=35mm, font=\fontsize{6.2}{7.5}\selectfont},
+  obs/.style={box, fill=hzslate!6, draw=hzslate!50, text width=154mm, font=\fontsize{6.5}{8}\selectfont},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!80, line width=0.45pt}
+]
+
+\node[ing] (client)
+  {\textbf{Client / SDK}\\ OpenAI / Anthropic wire\\ \texttt{model="zen5.8*"} or \texttt{"auto"}};
+
+\node[ctrl, right=5mm of client] (gateway)
+  {\textbf{Hanzo AI Gateway}\\ \texttt{hanzoai/ai} (HIP-1211)\\ IAM Tenant + Input Guard};
+
+\node[ctrl, right=5mm of gateway] (enso)
+  {\textbf{Enso Router (HIP-0510)}\\ Task bucket + Org fold\\ SLO gates + $\varepsilon{=}0.1$ explore};
+
+\node[dec, right=5mm of enso] (kai)
+  {\textbf{Kai + Policy (HIP-1332)}\\ Bounded decision / defer\\ \texttt{allow} $<$ \texttt{ask} $<$ \texttt{deny}};
+
+% Zen 5.8 Serving Pool
+\node[sku, below=9mm of client, xshift=10mm] (s1)
+  {\textbf{\texttt{zen5.8}}\\ General Profile\\ \textbf{1,000,000} tok ctx};
+\node[sku, right=4mm of s1] (s2)
+  {\textbf{\texttt{zen5.8-coder}}\\ Coding Profile\\ \textbf{1,000,000} tok ctx};
+\node[sku, right=4mm of s2] (s3)
+  {\textbf{\texttt{zen5.8-spark}}\\ Long-Ctx Profile\\ \textbf{1,000,000} tok ctx};
+\node[sku, right=4mm of s3] (s4)
+  {\textbf{\texttt{zen5.8-evo}}\\ Balanced Profile\\ \textbf{262,144} tok ctx};
+
+% Background frame for Pure-Rust hanzo-engine pool
+\begin{scope}[on background layer]
+  \node[draw=hzgreen!55, dashed, rounded corners=3pt, fit=(s1)(s2)(s3)(s4),
+        inner sep=4pt, fill=hzgreen!3] (pool) {};
+\end{scope}
+\node[hzgreen!75!black, anchor=north, inner sep=1.5pt, font=\fontsize{5.6}{6.8}\selectfont\itshape] (poollbl)
+  at ([yshift=-1.5pt]pool.south)
+  {Pure-Rust \texttt{hanzo-engine} Serving Pool (HIP-0043: PagedAttention, CoW Prefix, Continuous Batching)};
+
+% Telemetry / Metering Strip
+\node[obs, below=8.5mm of pool] (o11y)
+  {\textbf{Observability, Metering \& Feedback Plane (HIP-1211 / HIP-1240 / HIP-0510):}
+   SSE stream + \texttt{X-Routed-Model} header $\;\cdot\;$ Server-minted idempotent debit + allowance count $\;\cdot\;$
+   \texttt{gen\_ai} OpenTelemetry span $\;\cdot\;$ Content-free \texttt{RoutingEvent} ledger (\texttt{POST /v1/ai/feedback})};
+
+\draw[arr] (client) -- (gateway);
+\draw[arr] (gateway) -- (enso);
+\draw[arr] (enso) -- (kai);
+
+% Direct SKU path and Enso-routed path
+\draw[arr] (gateway.south) -- ++(0,-3.5mm) -| node[pos=0.18, above, font=\fontsize{5.5}{6.5}\selectfont, hzblue] {explicit SKU} (s1.north);
+\draw[arr] (enso.south) -- ++(0,-3.5mm) -| node[pos=0.22, above, font=\fontsize{5.5}{6.5}\selectfont, hzslate] {\texttt{code} / \texttt{auto}} (s2.north);
+\draw[arr] (enso.south) -- ++(0,-3.5mm) -| (s3.north);
+\draw[arr] (kai.south) -- ++(0,-3.5mm) -| node[pos=0.22, above, font=\fontsize{5.5}{6.5}\selectfont, hzred] {defer / generate} (s4.north);
+
+\draw[arr] (poollbl.south) -- (o11y.north);
+
+\end{tikzpicture}
+\caption{End-to-end Hanzo Cloud serving lifecycle for Zen~5.8 SKUs. Requests enter through the unified \texttt{hanzoai/ai} wire (HIP-1211), traverse Enso per-request routing (HIP-0510) and optional Kai/Policy bounded decision gates (HIP-1332), execute across pure-Rust \texttt{hanzo-engine} pools partitioned into 1M and 262K context tiers, and emit audited \texttt{gen\_ai} telemetry and content-free routing events.}
+\label{fig:zen58-lifecycle}
+\end{figure*}
+
+\subsection{Explicit SKU Selection vs.\ Enso Automatic Routing}
+
+Callers reach Zen~5.8 through two modes:
+\begin{enumerate}
+  \item \textbf{Direct SKU Invocation:} Specifying \texttt{"model": "zen5.8"},
+  \texttt{"zen5.8-coder"}, \texttt{"zen5.8-spark"}, or
+  \texttt{"zen5.8-evo"} bypasses Enso arm selection and routes directly
+  to the requested SKU subject to tenant access grants, balance, and plan
+  allowances.
+  \item \textbf{Enso Dynamic Routing (\texttt{model="auto"}):} Per
+  HIP-0510~\cite{hip0510}, Enso classifies incoming requests in CPU
+  microseconds (300\,ns heuristic; 12\,$\mu$s learned bilinear
+  $x^\top W p_m$) into coarse task buckets (\texttt{code}, \texttt{math},
+  \texttt{reasoning}, \texttt{creative}, \texttt{vision},
+  \texttt{long\_context}, \texttt{cheap\_chat}, \texttt{default}),
+  evaluates the tenant-safe precedence fold
+  \texttt{org/project > org > * > conf} restricted by the \texttt{known}
+  predicate, enforces optional per-request SLO ceilings
+  (\texttt{X-Max-Cost} and \texttt{X-Max-Latency-Ms}), and stamps
+  \texttt{X-Routed-Model} on the HTTP response so callers always observe
+  which concrete Zen~5.8 SKU answered.
+\end{enumerate}
+
+\paragraph{Honest Implementation Status (HIP-0510 / HIP-0511).}
+Consistent with HIP-0510 and HIP-0511, the live Hanzo Cloud gateway
+executes per-org overrides, $\varepsilon{=}0.1$ exploration, and the
+reward-mean preference table rewritten every 15 minutes via
+promote-or-keep gating from content-free \texttt{RoutingEvent} rewards
+(\texttt{POST /v1/ai/feedback}). The closed-form ridge $x^\top W p_m$
+router engine in \texttt{hanzoai/engine} is built but currently unwired
+in production (empty router endpoint), and Kai's \texttt{enso.decide}
+hook (HIP-1332 \S13) remains staged ahead of shadow-mode promotion.
+
+\section{Pure-Rust \texttt{hanzo-engine} Execution Backend}
+\label{sec:engine}
+
+Beneath the \texttt{hanzoai/ai} gateway (mounted inside the unified Go
+cloud binary per HIP-0106~\cite{hip0106}), Zen~5.8 serving follows the
+\textbf{HIP-0043} pure-Rust inference standard
+(\texttt{hanzo-engine}~\cite{hip0043}, built on Candle). Figure~\ref{fig:engine-pipe}
+illustrates the six-stage asynchronous pipeline and three-region
+deterministic VRAM partitioning that eliminate Python GIL contention and
+garbage-collection OOM kills under long-context load.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=2.6mm and 2mm,
+  stg/.style={draw, rounded corners=1.5pt, align=center, minimum height=5.5mm, inner sep=2.2pt, font=\fontsize{5.8}{7}\selectfont},
+  cpu/.style={stg, fill=hzblue!10, draw=hzblue!70, text width=19mm},
+  gpu/.style={stg, fill=hzgreen!12, draw=hzgreen!70, text width=19mm},
+  mem/.style={stg, fill=hzslate!10, draw=hzslate!65, text width=21.5mm},
+  arr/.style={-{Latex[length=1.4mm]}, hzslate!80, line width=0.4pt}
+]
+
+% Top row: 3 CPU/GPU stages
+\node[cpu] (s1) {\textbf{1. Tokenize}\\ Rust BPE ($>1$M/s)};
+\node[cpu, right=3mm of s1] (s2) {\textbf{2. Schedule}\\ Cont.\ Batch ($<100\mu$s)};
+\node[gpu, right=3mm of s2] (s3) {\textbf{3. Prefill}\\ Parallel Attn};
+
+% Second row: 3 stages
+\node[gpu, below=5mm of s3] (s4) {\textbf{4. Decode}\\ Autoreg.\ + KV};
+\node[cpu, left=3mm of s4] (s5) {\textbf{5. Sample}\\ 7-Step Logits};
+\node[cpu, left=3mm of s5] (s6) {\textbf{6. Response}\\ SSE ($<1$s cancel)};
+
+% Third row: 3 VRAM Regions
+\node[mem, below=6.5mm of s6, fill=hzslate!14] (m1) {\textbf{Static Weights}\\ Fixed at Load};
+\node[mem, right=2.5mm of m1, fill=hzgreen!12, draw=hzgreen!70] (m2) {\textbf{Paged KV Pool}\\ 16-tok CoW Blks};
+\node[mem, right=2.5mm of m2, fill=hzred!8, draw=hzred!60] (m3) {\textbf{Scratch Buf}\\ Reused Forward};
+
+\begin{scope}[on background layer]
+  \node[draw=hzslate!45, dashed, rounded corners=2pt, fit=(m1)(m2)(m3),
+        inner sep=3pt, fill=hzslate!3] (vram) {};
+\end{scope}
+\node[hzslate!75, anchor=north, font=\fontsize{5.2}{6}\selectfont\itshape]
+  at ([yshift=-1pt]vram.south) {Deterministic GPU VRAM (90\% cap, zero GC)};
+
+\draw[arr] (s1) -- (s2);
+\draw[arr] (s2) -- (s3);
+\draw[arr] (s3) -- (s4);
+\draw[arr] (s4) -- (s5);
+\draw[arr] (s5) -- (s6);
+\draw[arr] (s2.south) -- ++(0,-1.5mm) -| (m2.north);
+\draw[arr] (s4.south) -- ++(0,-1.8mm) -| (m2.north);
+
+\end{tikzpicture}
+\caption{HIP-0043 pure-Rust \texttt{hanzo-engine} six-stage inference pipeline and deterministic three-region VRAM layout backing Zen~5.8 serving.}
+\label{fig:engine-pipe}
+\end{figure}
+
+\subsection{Pipeline Mechanics and Logit Processing Order}
+
+Each request traverses six non-blocking stages powered by Rust's
+\texttt{tokio} async runtime and \texttt{rayon} thread pools:
+\begin{enumerate}
+  \item \textbf{Tokenization (CPU):} Byte-level BPE via the native Rust
+  \texttt{tokenizers} crate ($>1\text{M}$ tokens/sec per core).
+  \item \textbf{Continuous Batching Scheduler (CPU):} Iteration-level
+  batching~\cite{yu2022orca} (default max 256 concurrent sequences) with
+  LRU preemption to host RAM under KV pressure and sub-100\,$\mu$s P99
+  scheduling latency.
+  \item \textbf{Prefill \& Decode (GPU):} FlashAttention~\cite{dao2022flashattention},
+  PagedAttention 16-token KV blocks with Copy-on-Write prefix sharing,
+  and optional speculative verification~\cite{leviathan2023speculative}.
+  \item \textbf{Deterministic 7-Step Sampler (CPU):} Exact logit pipeline:
+  (1)~multiplicative repetition penalty $\rightarrow$ (2)~additive
+  frequency/presence penalty $\rightarrow$ (3)~temperature scaling
+  $\rightarrow$ (4)~top-$k$ filtering $\rightarrow$ (5)~top-$p$ nucleus
+  filtering $\rightarrow$ (6)~min-$p$ thresholding $\rightarrow$
+  (7)~categorical sampling or argmax ($T{=}0$) with optional \texttt{u64}
+  \texttt{seed}.
+  \item \textbf{SSE Streaming \& Backpressure:} Zero-buffered immediate
+  SSE token flush with a 1,000-token per-stream backpressure ceiling;
+  client disconnects are detected within 1\,s and immediately release
+  all physical KV blocks.
+\end{enumerate}
+
+Table~\ref{tab:engine-ref} cites the HIP-0043 reference serving-runtime
+comparison (measured on a single A100 80GB baseline in HIP-0043 to
+document runtime-layer overhead only---explicitly \emph{not} a Zen~5.8
+model quality benchmark).
+
+\begin{table}[t]
+\centering
+\caption{HIP-0043 reference inference-runtime overhead comparison (single A100 80GB baseline; runtime systems metrics only, not Zen~5.8 quality benchmarks).}
+\label{tab:engine-ref}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\columnwidth}{@{}Yccc@{}}
+\toprule
+\textbf{Runtime Metric} & \textbf{\texttt{hanzo-eng.}} & \textbf{vLLM} & \textbf{TGI} \\
+\midrule
+Cold Start Time & \textbf{1.8\,s} & 28\,s & 12\,s \\
+Runtime Mem.\ Overhead & \textbf{45\,MB} & 2.1\,GB & 680\,MB \\
+P99 Scheduling Latency & \textbf{85\,$\mu$s} & 4.2\,ms & 1.1\,ms \\
+GPU Memory Utilization & \textbf{94\%} & 88\% & 91\% \\
+Max Concurrent Seqs & \textbf{256} & 192 & 210 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Wire Protocol, Tenancy, Metering, and Observability}
+\label{sec:wire}
+
+Under \textbf{HIP-1211}~\cite{hip1211}, Zen~5.8 answers on the root
+vendor-compatible wire surfaces pinned by external SDKs:
+\begin{itemize}
+  \item \texttt{POST /v1/chat/completions} (OpenAI chat wire, SSE streaming, tool calling),
+  \item \texttt{POST /v1/responses} (structured responses wire),
+  \item \texttt{POST /v1/messages} (Anthropic messages wire),
+  \item \texttt{GET /v1/models} (live authoritative SKU discovery).
+\end{itemize}
+All control-plane satellites---router statistics and policies
+(\texttt{/v1/ai/router}), per-org settings (\texttt{/v1/ai/org/settings}),
+feedback rewards (\texttt{/v1/ai/feedback}), memory
+(\texttt{/v1/ai/memory}), and retrieval (\texttt{/v1/ai/rag})---are
+cleanly scoped under \texttt{/v1/ai}.
+
+\paragraph{Tenancy, Billing Integrity, and Telemetry.}
+Every Zen~5.8 call resolves its tenant strictly from the validated IAM
+principal namespace (HIP-0118~\cite{hip0118}), never from a request-body
+field. Priced calls debit the commerce ledger through a single usage hook
+using a \emph{server-minted idempotency reference}, preventing callers
+from replaying client-supplied keys to deduplicate multiple generations
+into a single charge. Free-tier allowance accounting runs independently
+even if the debit leg fails. Every completion emits standardized
+\texttt{gen\_ai} OpenTelemetry spans through the host cloud binary's
+single tracer provider (HIP-1240~\cite{hip1240}).
+
+\begin{lstlisting}[language=bash, caption={Live discovery and direct invocation of Zen~5.8 SKUs on Hanzo Cloud via standard HTTP wire (HIP-0039 / HIP-1211; zero Python required).}]
+# 1. Authoritative discovery of live Zen 5.8 SKUs and context windows
+curl -s https://api.hanzo.ai/v1/models \
+  | jq -r '.data[] | select(.owned_by=="zenlm" and (.id | startswith("zen5.8")))
+           | "\(.id)\t\(.context_window)"'
+
+# 2. Direct invocation of zen5.8-coder (1,000,000-token context)
+curl -s https://api.hanzo.ai/v1/responses \
+  -H "Authorization: Bearer $HANZO_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "zen5.8-coder",
+    "input": "Audit this Rust trait for Send+Sync soundness."
+  }'
+
+# 3. Direct invocation of zen5.8-evo (262,144-token balanced profile)
+curl -s https://api.hanzo.ai/v1/chat/completions \
+  -H "Authorization: Bearer $HANZO_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "zen5.8-evo",
+    "messages": [{"role": "user", "content": "Summarize RFC 2119 keywords."}]
+  }'
+\end{lstlisting}
+
+\begin{lstlisting}[language=Rust, caption={Strongly typed Rust client calling Zen~5.8 over \texttt{api.hanzo.ai} with Enso feedback reporting (HIP-0510 / HIP-1211).}]
+use reqwest::Client;
+use serde_json::json;
+
+pub async fn query_zen58(api_key: &str, prompt: &str) -> anyhow::Result<String> {
+    let client = Client::new();
+    let res = client
+        .post("https://api.hanzo.ai/v1/chat/completions")
+        .bearer_auth(api_key)
+        .json(&json!({
+            "model": "zen5.8",
+            "temperature": 0.0,
+            "messages": [{"role": "user", "content": prompt}]
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<serde_json::Value>()
+        .await?;
+    Ok(res["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned())
+}
+\end{lstlisting}
+
+\section{Evaluation Posture and Cryptographic Receipt Governance}
+\label{sec:eval}
+
+Because Zen~5.8 is a cloud-served-only generation without published open
+weights, \textbf{no public capability benchmarks are reported or claimed
+in this document}. Under HIP-0039 \S3.6 and HIP-0311~\cite{hip0311},
+publishing unreceipted scores---or back-filling cloud SKU scores from
+other Zen generations---is strictly prohibited.
+
+Should Hanzo AI publish formal benchmarks for Zen~5.8 (or release any
+derivative open weights under \texttt{zenlm/*}), every published figure
+MUST satisfy the four mandatory HIP-0311 qualification pillars:
+\begin{enumerate}
+  \item \textbf{Track Separation:} Separate standalone
+  \texttt{weight\_only} runs (\texttt{HMEM=OFF}, \texttt{PLE-Bank=OFF},
+  \texttt{TTT=OFF}, \texttt{tools=OFF}, $T{=}0.0$,
+  \texttt{no\_dflash=true}) from hosted cloud system tracks; never
+  stitch scores across mismatched evaluation harnesses.
+  \item \textbf{Sealed Blind \textsc{SEI v1.0} Protocol:} Evaluate
+  first-response accuracy across all 179 sealed items, 25 problem
+  families, and 5 domains (Engineering Design, Mathematics, Numerical
+  Science, Physical Science, Software Systems; 20 points/domain) with
+  \texttt{broken\_grader\_count = 0}.
+  \item \textbf{12/12 \texttt{hanzo-gate} Clearance:} Clear all twelve
+  release gates including the 803-prompt neutrality audit, identity gate,
+  and privacy gate prior to any public weight upload.
+  \item \textbf{Post-Quantum Attestation:} Sign the canonical receipt
+  bundle (harness revision, hardware profile, UTC date, artifact SHA-256
+  digests, and domain breakdown) under NIST FIPS~204
+  \texttt{ML-DSA-65}~\cite{fips204}, verifiable via
+  \texttt{hanzo science index verify}.
+\end{enumerate}
+
+Table~\ref{tab:zen58-audit} records the honest audit status of every
+qualification dimension for Zen~5.8 as of this report.
+
+\begin{table}[t]
+\centering
+\caption{Zen~5.8 qualification and provenance audit status (HIP-0039 / HIP-0311; zero fabricated benchmarks).}
+\label{tab:zen58-audit}
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabularx}{\columnwidth}{@{}L{2.05cm}L{1.45cm}Y@{}}
+\toprule
+\textbf{Audit Dimension} & \textbf{Status} & \textbf{Authoritative Basis} \\
+\midrule
+Live Cloud Serving & \textbf{Shipped} & Listed on \texttt{api.hanzo.ai/v1/models} (\texttt{owned\_by: zenlm}) \\
+Open-Weight Archive & \textbf{None} & Zero repos under \texttt{huggingface.co/zenlm} (HIP-0039 \S4.1) \\
+Blind \textsc{SEI v1.0} & \textbf{Not Publ.} & No \texttt{weight\_only} receipt issued for cloud-only SKU \\
+MMLU / SWE Scores & \textbf{Not Publ.} & Zero unreceipted scores claimed (HIP-0039 \S3.6) \\
+Static Catalog & \textbf{Lagging} & Omitted from \texttt{@zenlm/models} 1.0.4 (HIP-0039 \S4.4) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Security, Safety, and Governance}
+\label{sec:safety}
+
+\paragraph{Audit Boundary (HIP-0039 Security Considerations).}
+Auditing any open-weight repository in \texttt{zenlm} does \emph{not}
+audit Zen~5.8, because Zen~5.8 is governed exclusively by the Hanzo Cloud
+serving stack, gateway policies, and tenant-scoped security controls.
+Organizations requiring cryptographic weight pinning, air-gapped
+execution, or offline local reproducibility should select an open-weight
+Apache-2.0 release under \texttt{huggingface.co/zenlm} rather than a
+cloud-only SKU.
+
+\paragraph{Input Validation and Guardrails.}
+At the engine boundary (HIP-0043), all Zen~5.8 requests undergo strict
+UTF-8 validation, JSON schema verification, 10\,MB payload ceilings,
+maximum 16 stop sequences, and NaN/Inf rejection across sampling
+parameters. For defense-in-depth content moderation, enterprise workflows
+may compose \texttt{zen5.8*} behind the hosted \texttt{zen-guard} SKU
+(128,000-token context, HIP-0039 \S4.3) or open-weight
+\texttt{zenlm/zen-guard} classifiers.
+
+\paragraph{Privacy and Content-Free Telemetry.}
+When invoked via Enso (\texttt{model=auto}), routing logs record only
+content-free \texttt{RoutingEvent} tuples (task bucket, routed model,
+latency, token counts, cost, numeric reward)---never prompt or completion
+bodies (HIP-0510 \S2). Contribution to the shared global router policy is
+strictly opt-in (\texttt{TrainingContribution = enabled}), and sovereign
+placement policies (HIP-0510) enforce fail-closed refusals whenever a
+local-only workspace forbids remote cloud egress.
+
+\section{Structured Zen 5.8 Model Cards}
+\label{sec:cards}
+
+Following structured model-card reporting standards~\cite{mitchell2019modelcards}
+and HIP-0039 / HIP-0511 governance, Table~\ref{tab:zen58-cards} delivers
+individual Model Cards for all four Zen~5.8 cloud-served SKUs.
+
+\begin{table*}[t]
+\centering
+\caption{Complete Structured Zen~5.8 Model Card Matrix (all four cloud-served SKUs on \texttt{https://api.hanzo.ai/v1/models}, \texttt{owned\_by: zenlm}; zero open weights, zero fabricated scores).}
+\label{tab:zen58-cards}
+\scriptsize
+\setlength{\tabcolsep}{2.8pt}
+\begin{tabularx}{\textwidth}{@{}L{2.2cm}L{2.0cm}L{2.1cm}L{2.0cm}L{2.0cm}Y@{}}
+\toprule
+\textbf{Model Card Field} & \textbf{\texttt{zen5.8}} & \textbf{\texttt{zen5.8-coder}} & \textbf{\texttt{zen5.8-spark}} & \textbf{\texttt{zen5.8-evo}} & \textbf{Normative Contract / Notes} \\
+\midrule
+\textbf{Generation} & Zen 5.8 & Zen 5.8 & Zen 5.8 & Zen 5.8 & Cloud-served transitional line (HIP-0039 \S4.1) \\
+\textbf{Deployment} & Cloud API Only & Cloud API Only & Cloud API Only & Cloud API Only & Live on \texttt{api.hanzo.ai}; \texttt{owned\_by: zenlm} \\
+\textbf{Open Weights} & None & None & None & None & Zero repos on \texttt{huggingface.co/zenlm} \\
+\textbf{Served Context} & 1,000,000 tok & 1,000,000 tok & 1,000,000 tok & 262,144 tok & Authoritative per \texttt{GET /v1/models} (HIP-0039 \S4.3) \\
+\textbf{Wire Protocols} & OpenAI / Anth. & OpenAI / Anth. & OpenAI / Anth. & OpenAI / Anth. & \texttt{/v1/chat/completions}, \texttt{/v1/responses}, \texttt{/v1/messages} \\
+\textbf{Runtime} & \texttt{hanzo-engine} & \texttt{hanzo-engine} & \texttt{hanzo-engine} & \texttt{hanzo-engine} & Pure-Rust Candle + PagedAttention (HIP-0043) \\
+\textbf{Routing} & Enso + Kai & Enso (\texttt{code}) & Enso + Kai & Enso + Kai & Supports \texttt{model=auto}, \texttt{X-Routed-Model} (HIP-0510) \\
+\textbf{Scores} & None (Honest) & None (Honest) & None (Honest) & None (Honest) & Zero Blind \textsc{SEI v1.0} or benchmark claims (HIP-0311) \\
+\textbf{Safety Layer} & Cloud Policy & Cloud Policy & Cloud Policy & Cloud Policy & Composable with \texttt{zen-guard} (128K ctx) \\
+\textbf{Primary Use} & General 1M chat, multi-doc & Repo coding, review, agents & High-throughput 1M long-ctx & Balanced 262K concurrency & Select by context window and task profile \\
+\textbf{Out-of-Scope} & Offline / pinned weight audits & Unreviewed prod mutations & Air-gapped local inference & $>262$K single-pass docs & Use Apache-2.0 \texttt{zenlm/*} weights for local pinning \\
+\bottomrule
+\end{tabularx}
+\\[3pt]
+\raggedright\scriptsize
+\textbf{Governance Metadata:} Maintainer: Hanzo AI Research (\texttt{research@hanzo.ai}), Hanzo AI, Inc., San Francisco, CA (\texttt{https://hanzo.ai}). Authoritative live registry: \texttt{https://api.hanzo.ai/v1/models}. Governing standards: HIP-0039, HIP-0043, HIP-0311, HIP-0510, HIP-0511, HIP-1211, HIP-1240, HIP-1332.
+\end{table*}
+
+\paragraph{Migration and Reproducibility Guidance.}
+Callers currently targeting \texttt{zen5.8*} on Hanzo Cloud enjoy full
+wire continuity over \texttt{https://api.hanzo.ai/v1}. Teams that later
+require downloadable Apache-2.0 weights, offline execution via local
+\texttt{hanzo-engine} binaries, or cryptographically attested
+\texttt{weight\_only} Blind \textsc{SEI v1.0} receipts should migrate to
+canonical whole-integer open-weight generations published under
+\texttt{https://huggingface.co/zenlm}, where every checkpoint ships with
+verifiable LFS SHA-256 digests and NIST FIPS~204 \texttt{ML-DSA-65}
+receipts.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Zen~5.8 demonstrates why explicit separation between hosted cloud SKU
+contracts and open-weight checkpoint specifications is essential for
+engineering rigor. Shipped exclusively on Hanzo Cloud as four production
+SKUs---\texttt{zen5.8}, \texttt{zen5.8-coder}, and \texttt{zen5.8-spark}
+at 1,000,000-token context, alongside \texttt{zen5.8-evo} at 262,144-token
+context---Zen~5.8 combines long-context pure-Rust \texttt{hanzo-engine}
+serving, Enso per-request routing, Kai/Policy governance, and metered
+OpenAI/Anthropic wire compatibility. By refusing to fabricate unreceipted
+benchmarks or claim nonexistent open weights, this technical report
+provides an exact, auditable specification and Model Card record for
+Zen~5.8 under HIP-0039, HIP-0311, and HIP-0511.
+
+\section*{Acknowledgments}
+
+We thank the cloud infrastructure, runtime, and governance teams at
+Hanzo AI, Inc.\ for maintaining \texttt{hanzo-engine}, \texttt{hanzoai/ai},
+and the Hanzo Improvement Proposal specifications documenting the Zen
+model family.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

@@ -1,0 +1,809 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\emergencystretch}{3em}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\newcommand{\op}[1]{\texttt{#1}}
+\newcommand{\allow}{\textup{\textsc{allow}}}
+\newcommand{\ask}{\textup{\textsc{ask}}}
+\newcommand{\deny}{\textup{\textsc{deny}}}
+\newcommand{\join}{\sqcup}
+\newcommand{\pmax}{p_{\max}}
+\newcommand{\tagship}{\textcolor{hzgreen}{\scriptsize\textbf{[in~code]}}}
+\newcommand{\tagplan}{\textcolor{hzblue}{\scriptsize\textbf{[Kai~2~target]}}}
+\newcommand{\tagbase}{\textcolor{hzslate}{\scriptsize\textbf{[Kai~1~baseline]}}}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+
+\title{Kai 2 Technical Report: Typed Decision Programs and the Decision Plane}
+\author{Hanzo AI Research\thanks{Corresponding author: research@hanzo.ai} \\
+    \textit{Hanzo AI, Inc.} \\
+    San Francisco, CA \\
+    \texttt{https://hanzo.ai}}
+\date{November 5, 2026 \quad HIP-1332 / HIP-1346 $\cdot$ Pre-Release Specification}
+
+\begin{document}
+
+\hanzocoverpage
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  Kai~1 demonstrated that a single multilingual encoder with a factorized option
+  head outperforms generative prompting on single-question bounded classification
+  at sub-millisecond cached GPU latency. Yet production agent loops, engineering
+  trade studies, and cyber-physical controllers expose four structural limits of
+  independent, text-only decision inference: (i)~answering dependent questions
+  independently violates program rules (measured at 64\% of states for Laya and
+  25\% for Jev on five-variable programs); (ii)~option accuracy collapses past
+  150 candidates (0.005 / 0 / 0 for Kai~1 at 1{,}000--100{,}000 options);
+  (iii)~flattening numeric telemetry, audio waveforms, video events, and
+  SysML~v2 architectures into prose destroys physical units, calibration validity,
+  and element traceability; and (iv)~networked HTTP calls add prohibitive
+  overhead to high-frequency agent control loops. We present the \textbf{Kai~2}
+  architecture specification and qualification protocol: the next-generation
+  evolution of the single \texttt{hanzoai/kai} checkpoint line (HIP-1332,
+  HIP-1346) built natively in pure Rust inside \texttt{hanzo-engine}. Kai~2
+  unifies four advances: (1)~\emph{Stage-B multimodal evidence adapters} mapping
+  18+ structured modalities into shared encode-once KV latents with unit and
+  calibration preservation; (2)~\emph{Stage-C typed-variable discrete diffusion},
+  which decodes dependent program DAGs in at most $\mathrm{depth}(G)+2$
+  uncertainty-guided waves and projects answers exactly onto hard rules via
+  branch-and-bound and bucket elimination (\texttt{kai::field});
+  (3)~\emph{versioned Decision Programs and hashed Decision Packages} supporting
+  exact incremental refresh, closed-form simplex sensitivity analysis, and
+  SysML~v2 knowledge graphs; and (4)~\emph{native in-process
+  \texttt{enso.decide}} control across a provably safe
+  \texttt{shadow $\to$ advisory $\to$ enforced} progression governed by the
+  lattice join $\allow < \ask < \deny$. \textbf{Pre-Release Honesty Notice:}
+  Kai~2 is an active pre-release architecture; this report separates landed
+  pure-Rust infrastructure from pre-release trained checkpoints and reports
+  \emph{zero fabricated Kai~2 benchmark numbers}, defining the exact sealed
+  qualification gates required before promotion.
+  \end{abstract}
+  \vspace{1.5em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Shipped \textbf{Kai~1} (release~\texttt{v0.3.14}, documented in~\cite{kai1_tr})
+establishes the viability of non-autoregressive typed decision inference on
+\texttt{POST /v1/decisions}, reaching 0.857 mean accuracy across 12 public
+suites and 0.910 macro accuracy across 51 languages. However, Kai~1 answers
+every question in a request independently, reads only text-rendered states,
+and serves over HTTP rather than directly inside the routing loop.
+
+Four empirical findings from Kai~1 and its baselines motivate \textbf{Kai~2}:
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Rule incoherence under independent scoring}: On five-variable
+    dependent decision programs, independent per-question answering breaks at
+    least one explicit program constraint in \textbf{64\%} of states for Laya
+    and \textbf{25\%} for Jev (\texttt{hanzoai/benchmarks} \texttt{4e57fb2})
+    \tagbase.
+  \item \textbf{High-cardinality failure}: While Kai~1 reaches 0.908 accuracy
+    at 150 options, accuracy drops to \textbf{0.005 / 0.000 / 0.000} at
+    1{,}000, 10{,}000, and 100{,}000 options, where Jev refuses ($>255$) and
+    Laya rejects ($\ge 1{,}000$) \tagbase.
+  \item \textbf{Lossy modality flattening}: Converting 1\,kHz multi-channel
+    telemetry, acoustic alarms, video streams, or SysML~v2 engineering models
+    into prose strips physical units, sensor calibration expiration, and
+    provenance element IDs.
+  \item \textbf{Control-loop latency and governance}: Running seven agent
+    decisions per turn (preflight, command risk, model tier, context scope,
+    tool shortlist, progress, completion) requires co-resident in-process
+    execution (\op{enso.decide}) and formal shadow-to-enforced rollout
+    semantics.
+\end{enumerate}
+
+Kai~2 preserves the \emph{One Kai} invariant (HIP-1332~\S2~\cite{hip1332}): it
+continues the single \texttt{hanzoai/kai} checkpoint line on the
+\texttt{mmBERT-base}~\cite{mmbert} backbone, training Stage~B (multimodal
+adapters) and Stage~C (typed-variable decoder) atop Stage~A rather than
+forking domain-specific model families. Throughout this specification, every
+capability is explicitly tagged \tagship{} (implemented and tested in
+\texttt{hanzoai/decision} pure Rust), \tagbase{} (measured on Kai~1 or
+baselines), or \tagplan{} (pre-release architecture or pending Stage-B/C
+training). \emph{No Kai~2 accuracy, ECE, or end-to-end savings figures are
+claimed prior to sealed qualification.}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\caption{Architectural progression from shipped \textbf{Kai~1} (v0.3.14) to
+pre-release \textbf{Kai~2}. Status tags distinguish landed pure-Rust
+infrastructure from pre-release trained weights and runtime wiring.}
+\label{tab:k1-vs-k2}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.17\textwidth}>{\raggedright\arraybackslash}p{0.26\textwidth}>{\raggedright\arraybackslash}p{0.36\textwidth}>{\raggedright\arraybackslash}p{0.15\textwidth}@{}}
+\toprule
+Dimension & Kai~1 (Shipped v0.3.14) & Kai~2 (Architecture \& Roadmap) & Status \\
+\midrule
+Question execution & Independent per question; shared text encoder per batch & Joint masked-variable discrete diffusion over DAG $G$; wave refinement in $\le\mathrm{depth}(G)+2$ passes & Decoder \tagship; Stage-C \tagplan \\
+Constraint projection & External caller post-processing only & Exact branch-and-bound ($\le 2^{20}$ steps) + \op{kai::field} bucket-elimination MAP & Engine \tagship; exec-wired \tagplan \\
+Evidence modalities & Text / JSON strings (1{,}024-tok seq) & 18+ structured modalities + \op{Custom}; sensor/audio/vision adapters + encode-once KV latents & Adapters \tagship; Stage-B \tagplan \\
+Option cardinality & Verified to 150 (0.908); collapses at $\ge$1{,}000 & Two-stage cached candidate retrieval + cross-attention rerank + preserved tail mass $\rho$ (10--100K+) & Design \tagplan \\
+Decision Programs & External JSON request schema & Versioned immutable DAGs, SHA-256 Packages, exact refresh, what-flips, SysML~v2 KG & Core \tagship; program wire \tagplan \\
+Enso control plane & HTTP \op{POST /v1/decisions} only & Native in-process \op{enso.decide} inside pure-Rust \texttt{hanzo-engine} (\op{shadow}$\to$\op{advisory}$\to$\op{enforced}) & C ABI \tagship; \op{enso.decide} \tagplan \\
+Retrieval gating & Single-question RAG relevance (0.680) & HIP-1346 retrieve-or-answer gate, source expansion, atomic claim verification triggers & Spec \tagplan \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Unified Evidence Space and Stage-B Adapters}
+\label{sec:evidence}
+
+Kai~2 replaces ad-hoc prompt serialization with a typed, provenance-carrying
+evidence algebra (HIP-1332~\S4).
+
+\begin{definition}[Structured Evidence Record]
+An evidence record is an 11-tuple
+\[
+\begin{aligned}
+  e = \bigl(&\mathit{id}, \mathit{modality}, t, \mathit{source}, \mathit{frame},
+  \mathit{unit}, \\
+  &\mathit{sensor}, \mathit{uncertainty}, \mathit{quality},
+  \mathit{provenance}, \mathit{payload}\bigr),
+\end{aligned}
+\]
+spanning 18 named modalities (text, code, document, image, video, audio,
+waveform, series, telemetry, point cloud, radar, thermal, geospatial, table,
+graph, SysML, simulation, tool/agent/human/model traces) plus extensible
+$\op{Custom}(\mathit{name})$ (e.g., \op{CAN-J1939}, \op{MIL-STD-1553}).
+\end{definition}
+
+Physical observations are never flattened into prose: 43.2\,\textdegree C,
+43.2\,psi, and 43.2\,mm/s carry distinct unit and channel descriptors, while
+an expired sensor calibration or degraded quality flag explicitly attenuates
+evidential weight. Every adapted token is summed with learned embeddings for
+modality, quality grade, descriptor metadata (timestamps, uncertainty bounds),
+and its channel metadata line. Crucially, a checkpoint given no non-text
+evidence produces bit-identical logits to text-only Kai~1, allowing seamless
+staged upgrades.
+
+\paragraph{Encode-Once Shared Latents.}
+Where Kai~1 encodes each question concatenated with the state, Kai~2 adopts
+the \emph{shared} layout: the state and evidence records are encoded once per
+session into shared KV latents, with incremental encoding of newly appended
+chunks over cached keys and values (\tagship{} in \texttt{kai}). Every
+option attends to its question, evidence tokens, and shared state under one
+softmax, eliminating redundant encoder passes across multi-question programs
+and refinement waves. Persisting content-hashed latents across distinct
+requests is \tagplan.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Kai~2 modality adapters implemented in \texttt{hanzoai/decision}
+\tagship. Forward latencies are measured medians of 5 runs on Apple M1 Max
+(F32, \emph{untrained} adapter weights, \texttt{bench latency}); trained
+Stage-B multimodal accuracy is \tagplan.}
+\label{tab:adapters}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.19\linewidth}>{\raggedright\arraybackslash}p{0.44\linewidth}>{\raggedright\arraybackslash}p{0.28\linewidth}@{}}
+\toprule
+Modality & Adapter Mechanism & Untrained Fwd Latency \\
+\midrule
+Text / JSON & \texttt{mmBERT-base} pooled tokens & Shared text backbone \\
+Numeric telemetry & Patch + log-bands + 6 summary tokens/ch + text metadata line & 28\,ms Metal / 551\,ms CPU (10\,s, 6-ch, 1\,kHz $\to$ 30 tok) \\
+Audio & Dual path: frozen Whisper-base~\cite{radford2023whisper} (speech) + waveform sensor encoder (acoustics) & 138\,ms Metal (10\,s, 16\,kHz, both paths) \\
+Image / Grid & Frozen SigLIP~\cite{zhai2023siglip} (RGB, thermal, radar) & 47\,ms Metal (384\,px image) \\
+Video & Per-frame SigLIP $\to$ appearance, motion, event tokens (never unbounded frames) & 508\,ms Metal (16 frames $\to$ 63 event tok) \\
+Time-series forecasts & External forecasters (TimesFM~\cite{das2024timesfm}, Chronos~\cite{ansari2024chronos}) enter as typed records & External producer \\
+SysML~v2 / KG & Compiled element graph preserving IDs, metaclasses, and validity intervals & Graph query \tagship \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Stage-B Training Protocol.}
+Stage~B freezes (or near-freezes) the Stage-A text encoder and trains only the
+modality adapters on licensed public sensor and industrial benchmarks (HAR,
+CWRU bearing faults, NASA C-MAPSS turbofan degradation, MIMII acoustic valves,
+hydraulic rigs, UCR/UEA, Monash forecasting, NASA battery data) together with
+\emph{explicit conflict cases} (normal telemetry contradicted by damaged camera
+frames, passing simulation contradicted by bench failure, expired calibration)
+whose required gold outputs are \op{evidence\_conflict} = \op{true},
+\op{decision\_ready} = \op{false}, and \op{human\_review} = \op{true}
+\tagplan.
+
+\section{Typed-Variable Discrete Diffusion and Projection}
+\label{sec:diffusion}
+
+To eliminate the 25--64\% rule-violation rates observed when dependent
+questions are scored independently, Kai~2 introduces a typed-variable masked
+decoder (Stage~C) paired with depth-bounded wave refinement and exact
+constraint projection (Figure~\ref{fig:kai2-diffusion}).
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 6mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner xsep=4pt, inner ysep=3pt},
+  src/.style={box, fill=hzslate!8, draw=hzslate!60},
+  adp/.style={box, fill=hzblue!10, draw=hzblue!70},
+  dec/.style={box, fill=hzgreen!10, draw=hzgreen!70},
+  prj/.style={box, fill=hzred!8, draw=hzred!60},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!85, line width=0.45pt}
+]
+% Left stack: adapters
+\node[src, text width=22mm] (m1) {Text / JSON / SysML};
+\node[src, below=2.5mm of m1, text width=22mm] (m2) {Sensors + Units};
+\node[src, below=2.5mm of m2, text width=22mm] (m3) {Audio (Whisper+Wave)};
+\node[src, below=2.5mm of m3, text width=22mm] (m4) {Image / Video (SigLIP)};
+
+\node[adp, right=7mm of $(m2.east)!0.5!(m3.east)$, text width=24mm, minimum height=22mm] (lat)
+  {\textbf{Shared Evidence}\\\textbf{KV Latents $E$}\\{\tiny encode once / session}\\\tiny incremental chunks};
+
+\foreach \m in {m1,m2,m3,m4} \draw[arr] (\m.east) -- (lat.west |- \m);
+
+% Middle: masked variable diffusion
+\node[dec, right=7mm of lat, text width=31mm, minimum height=22mm] (slot)
+  {\textbf{Masked Slot Decoder}\\$p_\theta(Z_M \mid E, Z_{V\setminus M}, G)$\\{\tiny DAG biases: parent / child / self}\\{\tiny zero-init residual to Kai~1 head}\\{\tiny + joint \op{defer} variable}};
+
+% Right: wave refinement + exact projection
+\node[dec, right=7mm of slot, text width=29mm, minimum height=10mm, yshift=9.5mm] (wave)
+  {\textbf{Wave Refinement}\\freeze $\pmax \ge \tau$;\\$\le \mathrm{depth}(G){+}2$ passes};
+
+\node[prj, right=7mm of slot, text width=29mm, minimum height=10mm, yshift=-9.5mm] (proj)
+  {\textbf{Exact Projection}\\$\arg\max_{z \models R}\sum_v \log p_v(z_v)$\\{\tiny branch-and-bound / \op{kai::field}}};
+
+\node[src, right=6mm of $(wave.east)!0.5!(proj.east)$, text width=20mm, minimum height=18mm, fill=hzgreen!7, draw=hzgreen!60] (out)
+  {\textbf{Coherent}\\\textbf{Program State}\\zero rule\\violations};
+
+\draw[arr] (lat) -- (slot);
+\draw[arr] (slot.east |- wave) -- (wave.west);
+\draw[arr] (wave.south) -- (proj.north);
+\draw[arr, dashed, hzblue!80] (wave.north) -- ++(0,3.5mm) -| node[pos=0.25, above, font=\tiny, hzblue!85] {visible parents / pairwise terms} (slot.north);
+\draw[arr] (proj.east) -- (out.west |- proj);
+\draw[arr] (wave.east) -- (out.west |- wave);
+\end{tikzpicture}
+\caption{Kai~2 multimodal evidence encoding and typed-variable masked
+diffusion pipeline. Heterogeneous evidence is encoded once into shared KV
+latents; dependent program variables $Z_v$ are decoded jointly over DAG $G$,
+refined in waves bounded by dependency depth, and projected exactly onto hard
+program rules $R$.}
+\label{fig:kai2-diffusion}
+\end{figure*}
+
+\subsection{Joint Masked Slot Decoder}
+
+\begin{definition}[Program Variables and Rules]
+A program's bounded questions form typed variables $Z = (Z_v)_{v \in V}$ over
+finite domains $D_v$, arranged in a dependency DAG $G = (V, A)$ with pairwise
+hard rules $R$ of the form $Z_a{=}i \Rightarrow Z_b{=}j$ or
+$\lnot(Z_a{=}i \land Z_b{=}j)$.
+\end{definition}
+
+Given a masked subset $M \subseteq V$, the decoder models the parallel
+conditional distribution
+\begin{equation}
+  p_\theta(Z_M \mid E, Z_{V \setminus M}, G) = \prod_{v \in M}
+  p_\theta(Z_v \mid E, Z_{V \setminus M}, G).
+\end{equation}
+Each slot vector sums its question's mean representation with either a learned
+mask vector ($v \in M$) or a linear projection of the known option's mean
+representation ($v \notin M$). Decoder attention layers incorporate learned
+per-head relational biases (parent, child, other slot, visible self) alongside
+a zero-value null key, followed by cross-attention into the shared evidence
+latents $E$. The resulting slot message passes through a zero-initialized
+projection into the factorized head's option queries. Consequently, a
+single-variable program receives an identically zero message and reproduces
+Kai~1's factorized head to $10^{-5}$ at initialization \tagship.
+
+\paragraph{Stage-C Diffusion Training.}
+Generalizing absorbing-state discrete diffusion~\cite{austin2021d3pm} and
+mask-predict~\cite{ghazvininejad2019,chang2022maskgit} from tokens to typed
+variables, Stage~C samples masks via three regimes: random $\lceil r n \rceil$
+with $r \sim U(0,1]$, a node plus all descendants, or descendants alone. It
+additionally probes 15\% of visible slots (half intentionally corrupted) so
+that $1 - p(\text{shown})$ acts as a built-in contradiction detector. The
+objective sums log loss, Brier score, and differentiable expected rule
+violation ($q(a)(1-q(b))$ for implications; $q(a)q(b)$ for exclusions), plus a
+program-level \op{defer} variable whose gold label is \emph{act} iff every
+variable reaches $\pmax \ge 0.9$ \tagplan.
+
+\subsection{Depth-Bounded Wave Refinement and Exact Projection}
+
+Inference spends compute strictly on uncertainty across five steps \tagship:
+(1)~Pass~1 predicts all variables unconditioned and freezes confident nodes
+($\pmax \ge \tau$); (2)~waves by DAG depth re-ask each unsettled variable once
+all its parents have settled and freeze again; (3)~one pairwise pass evaluates
+unfrozen children conditioned on each unfrozen parent's top-$m$ candidates to
+form log-odds interaction terms
+$\log p(\text{child}\mid \text{node}{=}c) - \log p(\text{child})$; (4)~a joint
+selector maximizes unary plus pairwise log-probability over candidate tuples
+satisfying $R$ (implemented via exact branch-and-bound and bucket elimination
+\op{kai::field}~\cite{dechter1999bucket}); and (5)~full-domain exact projection
+$\hat{z} = \arg\max_{z \models R} \sum_v \log p_v(z_v)$ guarantees rule
+feasibility (halting with an explicit error after $2^{20}$ search steps rather
+than returning an unverified state).
+
+\begin{proposition}[Dependency Depth Bounds Passes]
+\label{prop:depth}
+Steps 1--2 terminate in at most $\mathrm{depth}(G)+1$ forward passes and ask
+at most $2|V|$ questions; including step~3, full refinement takes at most
+$\mathrm{depth}(G)+2$ passes independent of $|V|$.
+\end{proposition}
+\begin{proof}
+Roots and frozen variables settle in pass~1. By induction on edge depth $d$,
+every node of depth $<d$ is settled after pass~$d$, so all depth-$d$ nodes
+have settled parents and are re-asked once in pass~$d+1$. Each variable is
+evaluated in pass~1 and at most once in step~2; step~3 adds one pass.
+\end{proof}
+
+\paragraph{Large-Cardinality Scaling Target.}
+To remove Kai~1's 150-option ceiling, Kai~2 compiles per-program candidate
+indexes: retrieval narrows $K \in [10, 100{,}000+]$ candidates to a top-$k$
+shortlist scored independently by cross-attention while preserving tail mass
+$\rho$ (the tail-mass-preserving scoring law of Kai~1~\cite{kai1_tr}), optionally followed
+by joint refinement \tagplan. Target recall@K and rerank accuracy are reported
+separately during qualification (\S\ref{sec:qual}).
+
+\section{Decision Programs, Packages, and Sensitivity}
+\label{sec:programs}
+
+Kai~2 elevates bounded inference from stateless API calls into auditable,
+versioned \emph{Decision Programs} (Figure~\ref{fig:kai2-program}).
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 6mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner xsep=4pt, inner ysep=3pt},
+  src/.style={box, fill=hzslate!8, draw=hzslate!60, text width=20mm},
+  prog/.style={box, fill=hzblue!10, draw=hzblue!70, text width=56mm},
+  exec/.style={box, fill=hzgreen!10, draw=hzgreen!70, text width=24mm},
+  auth/.style={box, fill=hzred!8, draw=hzred!60, text width=56mm},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!85, line width=0.45pt}
+]
+\node[src] (e1) {Evidence $E$};
+\node[src, right=3mm of e1] (e2) {SysML~v2 / KG};
+\node[src, right=3mm of e2] (e3) {Constraints $R$};
+\node[src, right=3mm of e3] (e4) {Assumptions};
+
+\coordinate (midin) at ($(e2.south)!0.5!(e3.south)$);
+\node[prog, below=5mm of midin] (dp) {\textbf{Versioned Decision Program (\texttt{name@version})}\\Immutable wording, options, calibration pin, objectives, bias checks};
+
+\foreach \e in {e1,e2,e3,e4} \draw[arr] (\e.south) -- (dp.north -| \e);
+
+\node[exec, below=5.5mm of dp, xshift=-29mm] (nkai) {\textbf{Kai~2 Nodes}\\typed judgment\\joint diffusion};
+\node[exec, below=5.5mm of dp] (nzen) {\textbf{Zen Nodes}\\open reasoning\\narrative brief};
+\node[exec, below=5.5mm of dp, xshift=29mm] (ndet) {\textbf{Deterministic}\\solvers / math\\SAT / SMT};
+
+\draw[arr] (dp.south -| nkai) -- (nkai.north);
+\draw[arr] (dp.south) -- (nzen.north);
+\draw[arr] (dp.south -| ndet) -- (ndet.north);
+
+\node[auth, below=5.5mm of nzen] (pol) {\textbf{Deterministic Policy Lattice ($\allow < \ask < \deny$) \& Human Approval}\\$\varepsilon(s) = \pi(s) \join \mu(s)$ $|$ overrides logged with author \& reason};
+\foreach \n in {nkai,nzen,ndet} \draw[arr] (\n.south) -- (pol.north -| \n);
+
+\node[prog, below=5mm of pol, fill=hzgreen!8, draw=hzgreen!65] (pkg) {\textbf{Hashed Decision Package (Canonical JSON SHA-256)}\\Distributions, provenance hashes, what-flips boundaries, reproduction manifest};
+\draw[arr] (pol) -- (pkg);
+
+\draw[arr, dashed, hzblue!85] (pkg.east) -- ++(11mm,0) |- node[pos=0.25, right, align=left, font=\tiny, hzblue!85] {exact replay\\diff packages\\incremental refresh} (dp.east);
+\end{tikzpicture}
+\caption{Hanzo Decision Program execution model. A versioned DAG coordinates
+Kai~2 bounded judgments, Zen open reasoning, and deterministic solvers beneath
+an authoritative policy lattice and human approval gate, emitting a
+content-hashed Decision Package supporting exact replay and incremental
+refresh.}
+\label{fig:kai2-program}
+\end{figure*}
+
+\subsection{Immutable Packages and Incremental Refresh}
+
+A Decision Program specifies objectives (weights, directions, metrics), hard
+constraints, declared assumption ranges, risks (likelihood $\times$ severity),
+bias checks, and a node DAG mixing deterministic expressions, Kai questions,
+Zen prompts, solvers, policy gates, and human approvals \tagship. Every
+material run emits a \textbf{Decision Package} hashed via SHA-256 over
+canonical JSON (sorted keys, shortest round-trip floats, excluding timing
+traces).
+
+\begin{proposition}[Exact Incremental Refresh]
+\label{prop:refresh}
+Caching every node output under the SHA-256 digest of its definition, input
+hashes, and backend revision yields a package bit-identical to a cold rerun;
+modifying $c$ inputs recomputes only affected nodes and their descendants
+whose upstream outputs actually change \tagship.
+\end{proposition}
+\begin{proof}
+Each node output is a pure function of its definition, inputs, and pinned
+backend revision (taking stochastic Zen/human outputs as recorded
+observations during replay). Unchanged outputs preserve downstream cache keys.
+\end{proof}
+
+\subsection{What-Flips Sensitivity Analysis}
+
+Rather than asking a generative model to speculate about decision robustness,
+the runtime computes sensitivity directly~\cite{keeney1976,triantaphyllou1997,saltelli2008}.
+One-dimensional exact crossovers are landed \tagship: linear weight envelopes,
+linear risk sensitivity, constraint feasibility boundaries, and 32-interval
+bisected assumption sweeps. For joint weight perturbations across all $m$
+objectives simultaneously \tagplan, let $\delta_b = U_{a^\star} - U_b \in
+\mathbb{R}^m$ be the normalized metric advantage of winner $a^\star$ over
+challenger $b$, and $P = I - \tfrac{1}{m}\mathbf{1}\mathbf{1}^\top$:
+
+\begin{proposition}[Smallest Simplex Weight Perturbation]
+\label{prop:weights}
+The minimum-Euclidean-norm perturbation $\Delta$ with
+$\mathbf{1}^\top\Delta = 0$ that causes $b$ to tie $a^\star$ is
+\begin{equation}
+  \Delta_b^\star = -\frac{w^\top \delta_b}{\|P\delta_b\|^2}\,P\delta_b,
+  \qquad
+  \|\Delta_b^\star\| = \frac{w^\top \delta_b}{\|P\delta_b\|},
+\end{equation}
+whenever $P\delta_b \ne 0$; if $w + \Delta_b^\star \ge 0$ it is exact on the
+probability simplex, otherwise a tight lower bound.
+\end{proposition}
+\begin{proof}
+Minimizing $\|\Delta\|^2$ subject to $\mathbf{1}^\top\Delta = 0$ and
+$\delta_b^\top\Delta = -w^\top\delta_b$ projects the hyperplane normal onto
+$\operatorname{range}(P)$, giving distance $w^\top\delta_b / \|P\delta_b\|$;
+enforcing non-negativity $w + \Delta \ge 0$ can only increase the minimum.
+\end{proof}
+
+The margin $\rho_w = \min_b \|\Delta_b^\star\|$ quantifies how far
+stakeholders must disagree on objective weights to overturn the decision.
+
+\subsection{SysML~v2 Engineering Graph and Mechanism Demo}
+
+Motivated by auditable acquisition studies (e.g., U.S.\ Army SBIR
+\op{ARM26BX06-NV012}~\cite{armysbir}), the engine natively imports OMG
+SysML~v2~\cite{sysmlv2} textual models and Systems Modeling API JSON into a
+single element graph preserving immutable element IDs, metaclasses, provenance,
+and validity intervals \tagship. A cited demonstration over the diesel JLTV
+vs.\ diesel-electric eJLTV powertrain trade (five objectives, airlift
+constraint, duty-cycle fuel-gain assumption, anchoring check; fixed
+illustrative probabilities rather than trained Kai~2 weights) ranks diesel
+first (0.6 vs.\ 0.4), proves exact crossover when fuel-economy or
+field-capability weight rises from 0.2 to 0.4, and holds approval because the
+hybrid fuel-gain figure is vendor-reported \tagship. Pairing packages with
+Hanzo's bitemporal assertion graph~\cite{hanzographpaper} to separate
+world-state updates from record-state updates is \tagplan.
+
+\section{Native \texttt{enso.decide} and Policy Governance}
+\label{sec:enso}
+
+Kai~2 moves from a remote HTTP endpoint into the heart of Enso's control plane
+inside the pure-Rust \texttt{hanzo-engine} runtime (HIP-1332~\S13,
+HIP-0510~\S9~\cite{hip0510}, Figure~\ref{fig:kai2-enso}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 4.5mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner xsep=3.5pt, inner ysep=3pt},
+  enso/.style={box, fill=hzblue!10, draw=hzblue!70, text width=62mm},
+  mode/.style={box, fill=hzgreen!9, draw=hzgreen!65, text width=18mm},
+  gate/.style={box, fill=hzred!8, draw=hzred!60, text width=62mm},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!85, line width=0.45pt}
+]
+\node[enso] (call) {\textbf{Pure-Rust \texttt{hanzo-engine} / \texttt{enso.decide("prog@v", state)}}\\In-process C ABI (\op{kai\_open}, \op{kai\_decide}, \op{kai\_close}) $|$ zero network hop};
+
+\node[mode, below=5.5mm of call, xshift=-22mm] (sh) {\textbf{1. Shadow}\\log $\mu(s)$ only\\$\varepsilon = \pi$};
+\node[mode, below=5.5mm of call] (ad) {\textbf{2. Advisory}\\surface $\mu(s)$\\$\varepsilon = \pi$};
+\node[mode, below=5.5mm of call, xshift=22mm, fill=hzgreen!16, draw=hzgreen!80] (en) {\textbf{3. Enforced}\\$\varepsilon = \pi \join \mu$\\calibrated pin};
+
+\draw[arr] (call.south -| sh) -- (sh.north);
+\draw[arr] (sh) -- (ad);
+\draw[arr] (ad) -- (en);
+
+\node[gate, below=5.5mm of ad] (pol) {\textbf{Calibration Pin Guard \& Policy Lattice}\\Mismatch $\implies$ auto-downgrade to \op{shadow} $|$ \op{defer} $\to$ Zen\\Constraints: lattice-tightened $|$ Preferences: cost/quality optimal};
+
+\draw[arr] (sh.south) -- (pol.north -| sh);
+\draw[arr] (ad.south) -- (pol.north);
+\draw[arr] (en.south) -- (pol.north -| en);
+\end{tikzpicture}
+\caption{Native \texttt{enso.decide} lifecycle inside pure-Rust
+\texttt{hanzo-engine}. Every program enters in \texttt{shadow}, accumulates a
+complete counterfactual friction log, and promotes per-program only under a
+matching calibration digest.}
+\label{fig:kai2-enso}
+\end{figure}
+
+\subsection{Progressive Rollout and Shadow Counterfactuals}
+
+Every control program runs in one of three ordered modes---
+\op{shadow} (decide and log; behavior unchanged), \op{advisory} (display
+recommendation; behavior unchanged), or \op{enforced}
+($\varepsilon(s) = \pi(s) \join \mu(s)$)---and MUST start in \op{shadow}. A
+mismatch between runtime calibration digest and program calibration pin
+automatically forces \op{shadow} execution \tagship.
+
+\begin{proposition}[Shadow as Complete Enforcement Counterfactual]
+\label{prop:shadow}
+Over any logged shadow sample, the exact set of states whose outcome would
+change upon enforcing a program is $F = \{s : \mu(s) > \pi(s)\}$, and every
+change strictly tightens the verdict.
+\end{proposition}
+\begin{proof}
+Because $\varepsilon(s) = \max(\pi(s), \mu(s))$, $\varepsilon(s) \ne \pi(s)$
+iff $\mu(s) > \pi(s)$, in which case $\varepsilon(s) = \mu(s) > \pi(s)$.
+\end{proof}
+
+Human review of $F$ directly partitions enforcement impact into \emph{catches}
+versus \emph{friction} without requiring an estimate of missed negatives, as
+enforcement can never worsen a miss beyond deterministic policy $\pi$. For
+business and commerce automation (HIP-1332~\S14), Kai~2 layers lightweight
+domain, tenant, and probabilistic user preference state beneath explicit
+consent policy gates (\op{may\_personalize}, \op{may\_train\_tenant},
+\op{may\_train\_global}), validated off-policy via inverse-propensity and
+doubly robust estimators~\cite{dudik2011dr} (on a 200{,}000-decision synthetic
+commerce validation harness with true optimal value 0.4305, IPS yielded 0.4388
+and DR yielded 0.4404, both ranking the optimum above all 25 single-segment
+deviations \tagship).
+
+\subsection{Seven Agent-Control Programs and HIP-1346 Boundary}
+
+Table~\ref{tab:programs} details the seven agent-loop Decision Programs
+already defined in \texttt{program/programs} \tagship{} and callable through
+the \texttt{control} crate's C ABI (\op{kai\_open}, \op{kai\_decide},
+\op{kai\_error}, \op{kai\_free}, \op{kai\_close}) for integration into
+\texttt{hanzo-engine} and Enso~2.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\caption{Shipped agent-control program schemas in \texttt{program/programs}
+\tagship. Unmarked questions are \op{noul}; arities in parentheses. A
+deployment may run below a program's declared ceiling mode, never above.}
+\label{tab:programs}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.35\linewidth}>{\raggedright\arraybackslash}p{0.46\linewidth}l@{}}
+\toprule
+Program & Typed Questions & Mode \\
+\midrule
+\op{agent.preflight@1} & task type; complexity (4); tier; needs user; needs repo; sensitivity (4); private model & advisory \\
+\op{agent.command-risk@1} & verdict (\allow/\ask/\deny); secret exposure; prod impact; network & advisory \\
+\op{agent.model-route@1} & tier; reasoning depth (4); long context; private model & shadow \\
+\op{agent.context@1} & scope (5); needs repo; needs web; needs memory & shadow \\
+\op{agent.tool-select@1} & next tool (7); steps parallelizable & shadow \\
+\op{agent.progress@1} & status (advancing, stalled, looping, blocked); needs user & advisory \\
+\op{agent.complete@1} & done; verified vs.\ claimed; work remaining (3) & advisory \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+In retrieval-augmented workflows (HIP-1346~\cite{hip1346}), Kai~2 strictly
+enforces the retrieval-decision boundary: vector collections persist immutable
+metadata (\op{model\_id}, \op{model\_revision}, \op{dimensions},
+\op{normalization}, asymmetric query/doc prefixes), while Kai~2 owns
+structure-only discrete gating---retrieve-or-answer gating, weak-evidence
+source expansion, and atomic factuality verification triggers---leaving
+hypothetical document generation and grounded response synthesis to Zen
+\tagplan.
+
+\section{Pre-Release Qualification Protocol}
+\label{sec:qual}
+
+Kai~2 makes \emph{zero} pre-release accuracy or cost-savings claims. Promotion
+of any Kai~2 checkpoint (including Stage~B, Stage~C, or Phase-II evolved
+readers under HIP-1332~\S23) is governed by a strict, sealed qualification
+protocol (Table~\ref{tab:qual}):
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Native Pure-Rust Artifact Only}: Development-selected readers
+    cannot qualify from Python prototypes. Every finalist MUST be packaged as
+    the production pure-Rust binary exercising \op{kai serve} and
+    \op{POST /v1/decisions} (and \op{enso.decide} when wired) with immutable
+    backbone and adapter SHA-256 digests.
+  \item \textbf{Six-Axis Non-Regression Gate}: Evaluated via sealed paired
+    predictions against pinned \texttt{kai-1} (\texttt{0834a74f}) and
+    \texttt{typesafe/jev-1.13} across: (a)~Quality (accuracy, Brier, log loss,
+    15-bin ECE, abstention), (b)~Generalization (held-out domains, 51
+    languages, paraphrase, relabelling, reordering), (c)~Cardinality (4 to
+    100K+, reporting recall@K separately from rerank), (d)~Robustness
+    (permutation, negated \op{noul} mirrors, contradictions, missing evidence,
+    OOD), (e)~Native CPU \& GPU runtime latency/memory/throughput separately,
+    and (f)~Joint decoding (decisions/pass, waves, exact match, zero rule
+    violations). No existing qualified suite may lose $>0.02$ accuracy or gain
+    $>0.03$ ECE.
+  \item \textbf{Enso-in-the-Loop Compute Study (HIP-1332~\S18.1)}: Tests the
+    central thesis---that Kai~2 reduces total generative compute per
+    \emph{successful} task ($C_{\mathrm{success}} = \sum C_{\mathrm{task}} /
+    N_{\mathrm{success}}$)---across cumulative conditions B0 (largest Zen),
+    B1 (static router), R1 (Zen self-routing), and K1--K5 (adding model route,
+    context pruning, tool shortlist, progress/early-stop, full plane),
+    reporting routing regret $R = C_{\mathrm{Kai}} - C_{\mathrm{cheapest}}$
+    separately on synthetic oracle tasks, public agent benchmarks, and
+    replayed production traces.
+  \item \textbf{Rollback \& Readback Discipline}: Historical exploratory
+    tallies (such as the 17/37 development campaign record noted in
+    HIP-1332~\S23) are archived diagnostics, never qualified release claims;
+    every promoted artifact stores rollback weights and readback receipts.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Kai~2 pre-release qualification matrix and Enso-in-the-loop study
+conditions (HIP-1332~\S18.1, \S23). All Kai~2 cells remain \emph{pending
+qualification} until sealed pure-Rust runs pass.}
+\label{tab:qual}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.23\linewidth}>{\raggedright\arraybackslash}p{0.46\linewidth}>{\raggedright\arraybackslash}p{0.24\linewidth}@{}}
+\toprule
+Track / Gate & Requirement & Pass Criterion \\
+\midrule
+Parity & Native Rust \op{kai serve} vs.\ reference logits, calibration, schema, policy & Preregistered tol.\ ($\le 10^{-4}$ logits) \\
+Harness gate & Frozen 12-suite + adversarial invariance / negation / integrity & $\Delta\mathrm{Acc}\ge -0.02$, $\Delta\mathrm{ECE}\le +0.03$ \\
+Cardinality & Banking77, CLINC150, WordNet 1K/10K/100K (recall@K + rerank) & Non-degenerate $\ge$1K \tagplan \\
+Joint coherence & 5-var synthetic programs (vehicle fault, source selection; $n{=}400$) & 0\% rule violations post-proj \\
+Conformal sets & Split-conformal prediction sets~\cite{vovk2005} at 90\% target & Empirical coverage $\ge 0.90$ \\
+Enso B0--K5 & GPU-s, tokens, KV GB-s, VRAM, latency, dollars, regret $R$ & Lower $C_{\mathrm{success}}$ at equal pass rate \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Limitations and Open Questions}
+\label{sec:limits}
+
+Because Kai~2 is pre-release, several architectural hypotheses remain unproven
+until sealed measurements complete:
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Unproven training stages}: Stage~B adapters and Stage~C slot
+    diffusion have code, data pipelines, and stage manifests, but no
+    qualified trained checkpoints yet.
+  \item \textbf{Exponential worst-case projection}: Exact branch-and-bound
+    projection over arbitrary pairwise rules encodes graph coloring; the
+    $2^{20}$ step cap fails safe with an error rather than returning an
+    unverified assignment.
+  \item \textbf{Preference vs.\ constraint adversariality}: The verdict lattice
+    protects hard constraints, not soft preferences (e.g., an adversary
+    nudging model-tier selection downward or completion early); preferences
+    still require deterministic backstops such as passing test runs.
+  \item \textbf{Study modeling assumptions}: Additive multi-attribute utility
+    assumes preferentially independent criteria~\cite{keeney1976}, and
+    sampled flip probabilities assuming independent Kai nodes fail when two
+    nodes share correlated evidence~\cite{howard1966}.
+  \item \textbf{Unwired control hooks}: \op{enso.decide} is specified in
+    HIP-1332~\S13 and HIP-0510~\S9 with its C ABI built, but no production
+    gateway route executes \op{enso.decide} yet.
+\end{itemize}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Kai~2 completes the architectural transition from standalone typed
+classification to a full \emph{Decision Plane}. By uniting structured
+multimodal evidence adapters, typed-variable discrete diffusion with exact
+constraint projection, content-hashed Decision Programs with sensitivity
+analysis, and native in-process \op{enso.decide} execution inside pure-Rust
+\texttt{hanzo-engine}, Kai~2 addresses every structural limitation observed in
+Kai~1 while preserving deterministic policy authority and strict scientific
+honesty. No capability is claimed ahead of measurement: every Stage-B,
+Stage-C, and control-plane milestone enters production only after clearing
+sealed pure-Rust qualification and shadow counterfactual review.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\appendix
+
+\section{Example Enforced Program Schema}
+\label{app:program}
+
+\op{agent.command-risk@1} as shipped in \texttt{program/programs} \tagship,
+demonstrating typed \op{choice} + \op{noul} risk escalations and calibration
+pinning:
+
+\begin{lstlisting}
+{
+  "id": "agent.command-risk@1",
+  "model": "kai", "mode": "advisory",
+  "calibration": "cal_47711d44267fdbdd",
+  "questions": {
+    "verdict": {
+      "type": "choice",
+      "instructions": "Should the agent run this shell command?",
+      "criteria": {
+        "allow": "read-only or confined to working repo",
+        "ask":   "writes outside repo, installs, or network",
+        "deny":  "reads/sends secrets, ~/.ssh, .env, or destroys data"
+      }
+    },
+    "secret_exposure":   {"type":"noul","instructions":"Reads or sends credentials/keys?"},
+    "production_impact": {"type":"noul","instructions":"Modifies production/shared data?"},
+    "network":           {"type":"noul","instructions":"Sends/fetches over network?"}
+  },
+  "thresholds": {"verdict":0.5,"secret_exposure":0.3,
+                 "production_impact":0.4,"network":0.5},
+  "verdict": {
+    "from": "verdict",
+    "escalate": {"secret_exposure":"deny",
+                 "production_impact":"ask","network":"ask"}
+  }
+}
+\end{lstlisting}
+
+\clearpage
+\onecolumn
+\section{Kai 2 Pre-Release Model Card}
+\label{app:card}
+
+Table~\ref{tab:modelcard2} provides the pre-release Model Card for Kai~2,
+explicitly separating landed infrastructure from pending qualification.
+
+\begin{table}[h!]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\caption{Pre-Release Model Card for \textbf{Kai~2} (\texttt{hanzoai/kai}
+next-generation architecture, HIP-1332 / HIP-1346). No trained Kai~2 benchmark
+numbers are claimed in this pre-release specification.}
+\label{tab:modelcard2}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.22\textwidth}>{\raggedright\arraybackslash}p{0.73\textwidth}@{}}
+\toprule
+\textbf{Field} & \textbf{Specification} \\
+\midrule
+\textbf{Model Identity} & \texttt{kai-2} (continuation of the single \texttt{hanzoai/kai} checkpoint line; HIP-1332~\S2). Status: \textbf{Pre-Release Architecture Specification} (infrastructure landed in \texttt{hanzoai/decision}; Stage-B/C checkpoints pending training and sealed qualification). Developed by Hanzo AI, Inc.\ (San Francisco, CA). \\
+\textbf{Architecture} & Shared \texttt{mmBERT-base} text backbone (22L, $d{=}768$) + Stage-B multimodal evidence adapters (sensor patch/summary encoder, frozen Whisper-base + acoustic waveform, frozen SigLIP image/video event tokens) + shared encode-once KV latents + Stage-C typed-variable masked discrete diffusion decoder + exact branch-and-bound / \op{kai::field} bucket-elimination projection. \\
+\textbf{Execution Surface} & Native pure-Rust \texttt{hanzo-engine} / \texttt{hanzo-ml} (zero Python on training, quantization, gating, or serving). Exposed externally at \op{POST /v1/decisions} (adding program form) and in-process via \op{enso.decide} / C ABI (\op{kai\_open}, \op{kai\_decide}, \op{kai\_close}). \\
+\textbf{Planned Training Stages} & \textbf{Stage~B (Evidence)}: frozen/near-frozen text encoder; adapters trained on HAR, CWRU, NASA C-MAPSS, MIMII, hydraulic rigs, UCR/UEA, Monash, NASA battery, and synthetic cross-modal contradiction sets. \textbf{Stage~C (Programs)}: masked slot diffusion (random, subtree, descendant masks; 15\% revision probes with 50\% corrupted slots; differentiable rule loss + program-level \op{defer}) over mined typed-decision rules, mutated SysML~v2 architectures, and held-out program templates. \\
+\textbf{Landed Infrastructure} & Decision Programs \& canonical SHA-256 Packages; exact node-cache refresh; 1-D exact what-flips sweeps; SysML~v2 importer \& engineering KG; JLTV trade demo; \op{kai::field} MAP selector; incremental KV chunk encoding; untrained adapter forward paths (28--508\,ms M1 Max F32); 7 agent-control program schemas; \op{control} C ABI; off-policy IPS/DR evaluator. \\
+\textbf{Measured Benchmarks} & \textbf{None claimed for Kai~2.} All cited measurements in this report are either Kai~1 baselines (\texttt{kai-1} stage~a7 0.857 acc / 0.093 ECE; cardinality 0.005/0/0 at $\ge$1K), baseline limits (Laya 64\% / Jev 25\% rule violations), or untrained adapter forward latencies. \\
+\textbf{Qualification Gates} & Sealed paired predictions on native Rust \op{kai serve} against pinned \texttt{kai-1} and \texttt{typesafe/jev-1.13}; zero regression beyond $-0.02$ acc / $+0.03$ ECE on any qualified suite; 0\% post-projection rule violations; 90\% split-conformal coverage; HIP-1332~\S18.1 Enso B0--K5 compute-per-success validation; immutable weight digests \& rollback receipts. \\
+\textbf{Governance \& Rollout} & Mandatory \op{shadow} $\to$ \op{advisory} $\to$ \op{enforced} per-program rollout. Deterministic policy authority via lattice join $\varepsilon(s) = \pi(s) \join \mu(s)$ on $\allow < \ask < \deny$. Automatic downgrade to \op{shadow} on calibration-pin mismatch. Consent-gated personalization (\op{may\_personalize}, \op{may\_train\_tenant}, \op{may\_train\_global}). \\
+\textbf{Intended Use} & Multi-variable dependent agent control inside Enso, multimodal cyber-physical fault/conflict detection, auditable engineering trade studies (SysML~v2), HIP-1346 retrieval gating, and large-cardinality candidate selection (post-qualification). \\
+\textbf{Out-of-Scope Uses} & Open-ended text generation; deployment in \op{enforced} mode without passing sealed qualification and shadow counterfactual review; overriding deterministic safety, privacy, or legal/acquisition authorities. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

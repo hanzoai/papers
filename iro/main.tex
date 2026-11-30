@@ -1,0 +1,624 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{microtype}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\emergencystretch=2em
+\renewcommand{\topfraction}{0.90}
+\renewcommand{\bottomfraction}{0.88}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.72}
+\renewcommand{\dbltopfraction}{0.90}
+\renewcommand{\dblfloatpagefraction}{0.72}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{7pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{7pt plus 2pt minus 2pt}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{Iro: Layered Image Generation\\ and Deterministic Frame Composition}
+\author{Hanzo AI Research\thanks{Corresponding author: research@hanzo.ai} \\
+    \textit{Hanzo AI, Inc.} \\
+    San Francisco, CA \\
+    \texttt{https://hanzo.ai}}
+\date{November 30, 2026 \quad Hanzo Creative Suite $\cdot$ Technical Report \& Model Card}
+
+\begin{document}
+
+\hanzocoverpage
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  We present \textbf{Iro} (\texttt{iro}, \texttt{iro-1}), the image generation,
+  semantic editing, and layered graphic composition model family of the Hanzo
+  Creative Suite. Grounded in Apache-2.0 rectified-flow and multimodal diffusion
+  transformer foundations (\texttt{Qwen/Qwen-Image}, \texttt{Qwen/Qwen-Image-Edit-2511},
+  \texttt{z-image-turbo}, \texttt{flux.1-schnell}) alongside the open
+  \texttt{zen-artist} / \texttt{zen-artist-edit} lineage, Iro solves the central
+  failure mode of enterprise visual generation: diffusion models produce rich
+  photographic and artistic surfaces but corrupt typography, UI chrome, and
+  editable layer structure. Iro separates visual synthesis from deterministic
+  layout through the \textbf{Hyperframe} API (\texttt{POST /v1/frame} and
+  \texttt{POST /v1/frame/edits}): text and code triggers are stripped prior to
+  diffusion so Iro renders a strictly text-free backdrop (\texttt{background\_b64}),
+  dark hardware/terminal surfaces are auto-detected, and pixel-perfect
+  \texttt{@hanzo/font} (\texttt{Zen} + \texttt{Zen Mono}) typography, pills, and
+  HTML/UI layers are composited on top. Subsequent copy, layout, or theme edits
+  re-composite over the cached backdrop in $\sim 15\text{ ms}$ with zero GPU
+  diffusion cost. Inside Hanzo Studio (\texttt{POST /v1/studio/runs}, HIP-0506),
+  Hanzo Image (HIP-1407), and Hanzo Design (HIP-1416), Iro outputs enter as
+  nondestructive, revisioned layers with explicit color/alpha fidelity,
+  \texttt{zen-guard} safety screening (HIP-0210), Kai quality gating (HIP-1332),
+  and C2PA + NIST FIPS~204 \texttt{ML-DSA-65} provenance manifests (HIP-0005).
+  \end{abstract}
+  \vspace{1.2em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Image synthesis models have achieved photographic realism and strong artistic
+stylization~\cite{rombach2022ldm,esser2024sd3,wu2025qwenimage}. Yet deploying
+text-to-image models inside real product, marketing, photography, and interface
+design workflows exposes three chronic architectural failures:
+
+\begin{enumerate}
+  \item \textbf{Baked-in corrupted typography.} Asking a diffusion model to
+  render headlines, code diffs, badges, or UI panels produces misspelled glyphs,
+  inconsistent kerning, and rasterized text that cannot be edited without
+  regenerating the entire image.
+  \item \textbf{Destructive flattening.} A standalone PNG returned by an image
+  endpoint destroys semantic layer structure: designers cannot move a headline,
+  swap a light/glass/dark theme, mask an edited region without altering
+  unselected pixels, or bind brand design tokens~\cite{hanzo2026hip1407,hanzo2026hip1416}.
+  \item \textbf{Costly micro-iterations.} Fixing a single typo in a launch
+  poster or swapping a call-to-action pill traditionally re-runs a full 20--50
+  step GPU diffusion pass, wasting latency and compute while randomly altering
+  the approved visual backdrop.
+\end{enumerate}
+
+\textbf{Iro} (Japanese: \emph{color}) is Hanzo's canonical image generation,
+semantic editing, and layered frame composition family (\texttt{iro},
+\texttt{iro-1}, aliasing \texttt{zen-image}, \texttt{zen3-image}, and
+\texttt{enso-image}). Rather than fighting diffusion models to spell, Iro
+enforces a clean architectural boundary: \emph{diffusion synthesizes strictly
+text-free visual worlds; deterministic HTML/CSS/vector engines render typography,
+brand tokens, and UI layers.} When paired with \texttt{POST /v1/frame} and
+\texttt{POST /v1/frame/edits}, Iro delivers single-call hero plates, title cards,
+terminal diffs, product mockups, and storyboards that remain editable both by
+humans in Hanzo Image/Design and by autonomous agents in Hanzo Studio.
+
+\section{Open-Weight Lineage and Licensing}
+\label{sec:lineage}
+
+Iro consolidates the open-weight \texttt{zen-artist} (8B text-to-image) and
+\texttt{zen-artist-edit} (7B masked editing/inpainting) technical
+lines~\cite{hanzo2025zenartist,hanzo2025zenartistedit} together with modern
+Apache-2.0 rectified-flow and multimodal diffusion transformer foundations.
+
+\subsection{Zen Modality Lineage}
+
+Earlier Zen image research established two complementary capabilities:
+\begin{itemize}
+  \item \textbf{Zen-Artist} (\texttt{zenlm/zen-artist-8b}, Apache-2.0): An 8B
+  dense transformer diffusion backbone native to $1024\times 1024$ synthesis,
+  quantizable to INT8 (8\,GB) and INT4 (4\,GB) for edge and laptop deployment,
+  extended by \texttt{zenlm/zen3-image}, \texttt{zen3-image-fast}, and
+  \texttt{zen3-image-ssd}~\cite{hanzo2026hip0511}.
+  \item \textbf{Zen-Artist-Edit} (\texttt{zenlm/zen-image-edit}, 7B): An
+  encoder-decoder attention-injection editing backbone supporting masked
+  inpainting, object removal, and style transfer while preserving unselected
+  regions.
+\end{itemize}
+
+\subsection{Apache-2.0 Foundations and License Hygiene}
+
+In Hanzo Studio (\texttt{apps/studio/exec.go}) and the Hyperframe API
+(\texttt{apps/ai/calls.go}), Iro anchors an audited routing set that strictly
+distinguishes permissive Apache-2.0 / MIT foundations from community-licensed
+fallbacks (Table~\ref{tab:iro-lineage}). Per HIP-0506~\S9 and HIP-1406, no
+GPL/AGPL image-editor source code is linked into the Hanzo Creative Suite
+runtime; composition foundations use \texttt{storytold/designcraft} (Apache-2.0)
+and \texttt{hanzoai/flow} (MIT).
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{3.1cm}L{2.2cm}L{3.0cm}L{2.3cm}Y@{}}
+\toprule
+\textbf{Model / Component} & \textbf{Role} & \textbf{Upstream / Lineage} & \textbf{License} & \textbf{API / Studio Status} \\
+\midrule
+\texttt{iro} / \texttt{iro-1} & Canonical Image SKU & Apache-2.0 DiT / Flow foundations + Zen-Artist lineage & Apache-2.0 & Default for \texttt{/v1/frame}, \texttt{image.generate}, \texttt{image.edit} \\
+\texttt{Qwen/Qwen-Image} & T2I Apache-2.0 base & Qwen-Image MMDiT~\cite{wu2025qwenimage} & Apache-2.0 & Allow-listed in \texttt{/v1/frame} \& Studio \\
+\path{Qwen-Image-Edit-2511} & Semantic edit base & Qwen-Image-Edit instruction editor & Apache-2.0 & Allow-listed for \path{image.edit} \& \path{edit_background} \\
+\path{z-image-turbo} & Low-latency distilled & Few-step rectified flow DiT & Apache-2.0 & Allow-listed fast backdrop option in \path{/v1/frame} \\
+\path{flux.1-schnell} & Fast open DiT option & Black Forest Labs FLUX.1-schnell & Apache-2.0 & Allow-listed Apache-2.0 option in Studio \\
+\path{stable-diffusion-3.5-large} & Legacy catalog SKU & \texttt{zen-image} in \path{catalog.yaml}~\cite{esser2024sd3} & Stability Community$^\dagger$ & Live media proxy (\$0.08 cost / \$0.24 retail) \\
+\texttt{zenlm/zen-artist-8b} & Open weights lineage & Zen-Artist 8B / \texttt{zen3-image} & Apache-2.0 & Open weights (SafeTensors, GGUF, MLX) \\
+\bottomrule
+\end{tabularx}
+\caption{Iro open-weight foundation lineage and license audit. $^\dagger$Stability Community License carries revenue/commercial terms distinct from Apache-2.0 and is explicitly separated from pure Apache-2.0 foundations in enterprise compliance profiles.}
+\label{tab:iro-lineage}
+\end{table*}
+
+\section{Architecture: Dual-Plane Synthesis and Hyperframe Composition}
+\label{sec:arch}
+
+Iro's signature architectural contribution is its \textbf{dual-plane pipeline},
+depicted in Figure~\ref{fig:iro-arch}: a continuous latent rectified-flow
+backbone synthesizes strictly text-free imagery, while a deterministic
+compositor layers crisp typography, brand design tokens, and interactive UI
+surfaces on top.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 5.5mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm,
+              inner xsep=4pt, inner ysep=3pt},
+  inb/.style={box, fill=hzblue!10, draw=hzblue!75, text width=27mm},
+  core/.style={box, fill=hzslate!10, draw=hzslate!70, text width=31mm},
+  fast/.style={box, fill=hzgreen!12, draw=hzgreen!75, text width=31mm},
+  sec/.style={box, fill=hzred!10, draw=hzred!70, text width=26mm},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+
+% Input
+\node[inb] (req) {\textbf{Request (\texttt{/v1/frame})}\\ \textit{prompt, layout, theme}\\ \textit{headline, pills, terminal}};
+
+% Sanitizer
+\node[sec, right=of req, text width=28mm] (strip)
+  {\textbf{\texttt{noDiffusionText} + \texttt{zen-guard}}\\ \textit{strip quoted copy \& diffs}\\ \textit{HIP-0210 prompt screen}};
+
+% Diffusion Plane
+\node[core, right=of strip, text width=32mm, minimum height=14mm] (dit)
+  {\textbf{Iro Latent MMDiT}\\ \textit{Rectified Flow Matching}\\ \textit{text-free backdrop pass}\\ \textit{optional mask/image edit}};
+
+% BBox + Clean BG
+\node[core, right=of dit, text width=27mm, minimum height=14mm] (bg)
+  {\textbf{Clean Backdrop}\\ \texttt{background\_b64}\\ \textit{dark-surface bbox}\\ \textit{auto-detector}};
+
+% Deterministic Layer Compositor
+\node[fast, below=9mm of bg, text width=35mm, minimum height=14mm] (comp)
+  {\textbf{Hyperframe Compositor}\\ \texttt{@hanzo/font} (\texttt{Zen} + \texttt{Zen Mono})\\ \textit{W3C DTCG brand tokens}\\ \textit{HTML/CSS/terminal layers}};
+
+% Fast edit loop
+\node[fast, left=8mm of comp, text width=32mm, minimum height=12mm] (edit)
+  {\textbf{\texttt{POST /v1/frame/edits}}\\ \textit{$\sim$15\,ms re-composite}\\ \textit{zero diffusion cost}\\ \textit{optional \texttt{edit\_background}}};
+
+% Output
+\node[inb, right=7mm of comp, text width=27mm, minimum height=22mm] (out)
+  {\textbf{4-Part Output}\\ \texttt{b64\_json} (PNG)\\ \texttt{background\_b64}\\ \texttt{html} + \texttt{layers}\\ \textit{C2PA + \texttt{ML-DSA-65}}};
+
+\draw[arr] (req.east) -- (strip.west);
+\draw[arr] (strip.east) -- (dit.west);
+\draw[arr] (dit.east) -- (bg.west);
+\draw[arr] (bg.south) -- (comp.north);
+\draw[arr] (req.south) |- ([yshift=2mm]comp.west);
+\draw[arr] (edit.east) -- (comp.west);
+\draw[arr] (edit.north) -- node[right, font=\tiny\itshape] {\texttt{edit\_background}} (dit.south);
+\draw[arr] (comp.east) -- (out.west);
+
+\begin{scope}[on background layer]
+  \node[draw=hzblue!40, dashed, rounded corners=3pt,
+        fit=(dit)(bg), inner sep=4.5pt, fill=hzblue!3] (gpu) {};
+  \node[draw=hzgreen!45, dashed, rounded corners=3pt,
+        fit=(edit)(comp), inner sep=4.5pt, fill=hzgreen!4] (cpu) {};
+\end{scope}
+\node[hzblue!80, anchor=south west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=1pt]gpu.north west) {GPU Diffusion Plane (strictly text-free)};
+\node[hzgreen!80, anchor=north west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=-1pt]cpu.south west) {Deterministic Typography \& Layer Plane ($\sim$15\,ms edits)};
+
+\end{tikzpicture}%
+}
+\caption{Iro + Hyperframe (\texttt{/v1/frame}) dual-plane architecture.
+\texttt{noDiffusionText} strips copy and code triggers before GPU rectified-flow
+synthesis so Iro outputs a clean \texttt{background\_b64}. Auto-detected dark
+hardware surfaces anchor pixel-perfect \texttt{@hanzo/font} typography and UI
+layers; \texttt{POST /v1/frame/edits} iterates copy, theme, or layout in
+$\sim 15\text{ ms}$ with zero diffusion cost.}
+\label{fig:iro-arch}
+\end{figure*}
+
+\subsection{Multimodal Rectified-Flow Diffusion Backbone}
+
+Iro's generative core operates in the latent space of a high-fidelity 2D VAE
+($8\times$ spatial compression, 16 latent channels) using a Multimodal Diffusion
+Transformer (MMDiT)~\cite{esser2024sd3,wu2025qwenimage} trained with rectified
+flow matching~\cite{lipman2023flow}. Text conditioning tokens $\mathbf{c}_T$ and
+image latent tokens $\mathbf{z}_t$ attend jointly across dual-stream transformer
+blocks with separate modality-specific projection matrices and shared self-attention:
+\begin{equation}
+  \text{MMDiTAttn}([\mathbf{c}_T; \mathbf{z}_t])
+  = \text{Softmax}\!\left(\frac{\mathbf{Q}\mathbf{K}^\top}{\sqrt{d_k}}\right)\mathbf{V},
+\end{equation}
+where $\mathbf{Q}, \mathbf{K}, \mathbf{V}$ concatenate modality-projected text
+and image queries/keys/values with 2D Rotary Position Embeddings (RoPE) for
+arbitrary aspect ratios (\texttt{1024x1024}, \texttt{1344x768},
+\texttt{1536x1024}, \texttt{1024x1536}). The training objective matches the
+straight-line velocity $\mathbf{v}_\theta(\mathbf{z}_t, t, \mathbf{c}_T) \approx
+\mathbf{z}_1 - \mathbf{z}_0$, permitting clean ODE integration in 4--8 steps
+(distilled fast tier) or 20--32 steps (production quality tier).
+
+\subsection{Mask-Preserving Semantic Editing}
+
+For \texttt{POST /v1/images/edits} and HIP-1407 masked edits, Iro concatenates
+the encoded source latent $\mathbf{z}_{\text{src}}$ and binary/soft spatial mask
+$\mathbf{M} \in [0, 1]^{H' \times W'}$ along the channel or token sequence
+dimension. At every ODE integration step $t$, unmasked pixels are clamped (or
+composited post-decode with feathered alpha blending):
+\begin{equation}
+  \mathbf{I}_{\text{out}} = \mathbf{M}_\alpha \odot \mathcal{D}(\hat{\mathbf{z}}_1)
+  + (1 - \mathbf{M}_\alpha) \odot \mathbf{I}_{\text{src}},
+\end{equation}
+enforcing HIP-1407's normative invariant that an operation on a selected region
+must not alter unselected pixels unless explicitly declared~\cite{hanzo2026hip1407}.
+Studio's \texttt{image.edit} op accepts 1--8 authenticated Library image IDs
+(\texttt{lib\_*}), validates tenant read permissions, and materializes them as
+inline \texttt{data:} URLs before dispatch (\texttt{apps/studio/exec.go}).
+
+\subsection{Prompt Sanitization and Deterministic Layer Compositing}
+
+In \texttt{apps/studio/exec.go} and \texttt{apps/ai/calls.go}, Iro implements a
+deterministic prompt sanitizer (\texttt{noDiffusionText}) that removes quoted
+copy phrases (\texttt{saying "..."}, \texttt{titled "..."}, \texttt{labeled "..."})
+and replaces terminal/diff requests with a blank dark obsidian surface
+instruction, appending an explicit no-text negative directive. The Hyperframe
+pipeline then executes three steps:
+\begin{enumerate}
+  \item \textbf{Backdrop synthesis:} Iro renders a clean visual plate
+  (\texttt{background\_b64}) at the requested aspect ratio (default
+  \texttt{1344x768}).
+  \item \textbf{Surface detection:} A lightweight luminance/contour detector
+  locates dark hardware or monitor bounding boxes (\texttt{terminal\_box}),
+  overridable via explicit percentage coordinates (\texttt{terminal\_box},
+  \texttt{copy\_box}).
+  \item \textbf{Typography \& UI compositing:} The compositor renders
+  \texttt{@hanzo/font} (\texttt{Zen} display/body and \texttt{Zen Mono} code/eyebrow)
+  using the selected layout (\texttt{split-left}, \texttt{split-right},
+  \texttt{center}, \texttt{bottom-left}) and theme (\texttt{light},
+  \texttt{glass}, \texttt{dark}), emitting four synchronized outputs:
+  \texttt{b64\_json} (composited PNG), \texttt{background\_b64} (clean backdrop),
+  \texttt{html} (self-contained Hyperframe HTML), and \texttt{layers} (typed
+  layer stack).
+\end{enumerate}
+
+Calling \texttt{POST} \path{/v1/frame/edits} with \path{background_b64} and
+\texttt{layers} (plus \texttt{instruction} or \path{layer_patches}) bypasses
+the GPU diffusion tier entirely, re-compositing in $\sim 15\text{ ms}$. Setting
+\texttt{edit\_background: true} invokes \texttt{iro} or
+\texttt{qwen-image-edit} to update only the visual backdrop while preserving
+every text and UI layer identically.
+
+\section{API Surface, Studio Graphs, and Editor Integration}
+\label{sec:api}
+
+\subsection{Wire Endpoints and Zero-Cost Edit Iteration}
+
+Listing~\ref{lst:iro-frame} demonstrates generating a launch plate with
+\texttt{POST /v1/frame/generations} and iterating its copy and theme in
+$\sim 15\text{ ms}$ via \texttt{POST /v1/frame/edits}.
+
+\begin{lstlisting}[language=bash, float=t, caption={Generating a layered Hyperframe plate with \texttt{iro} and iterating copy/theme in $\sim 15\text{ ms}$ with zero diffusion cost.}, label={lst:iro-frame}]
+# 1. Generate text-free iro backdrop + @hanzo/font layers
+curl -sS https://api.hanzo.ai/v1/frame/generations \
+  -H "Authorization: Bearer ${HANZO_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "iro",
+    "size": "1344x768",
+    "theme": "dark",
+    "layout": "split-left",
+    "eyebrow": "LAUNCH",
+    "headline": "Ship in one command.",
+    "subhead": "Zero-config inference, storage, and deploy.",
+    "pills": ["api.hanzo.ai/v1", "Apache-2.0"],
+    "prompt": "Minimal obsidian monolith on matte black studio cyclorama, razor rim light"
+  }' > work/frame.json
+
+# 2. Re-composite copy/theme in ~15ms (zero diffusion spend)
+curl -sS https://api.hanzo.ai/v1/frame/edits \
+  -H "Authorization: Bearer ${HANZO_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "background_b64": "'"$(jq -r '.data[0].background_b64' work/frame.json)"'",
+    "theme": "glass",
+    "layout": "center",
+    "headline": "Built for speed."
+  }' > work/frame-v2.json
+\end{lstlisting}
+
+Request validation fails closed before invoking any model
+(\texttt{frameRequestError} in \texttt{apps/ai/calls.go}): empty prompts on
+\texttt{/generations} or missing \texttt{background\_b64}/\texttt{layers} on
+\texttt{/edits} return \texttt{400 Bad Request} with zero billing.
+
+\subsection{Nondestructive Revision Graph in Image, Design, and Studio}
+
+Figure~\ref{fig:iro-revision} shows how Iro integrates with the shared Creative
+Standard Library (HIP-1406)~\cite{hanzo2026hip1406}, Hanzo Image
+(HIP-1407)~\cite{hanzo2026hip1407}, and Hanzo Design
+(HIP-1416)~\cite{hanzo2026hip1416}. Every Iro generation or edit enters a
+\texttt{creative\_document} as a new nondestructive layer bound to an immutable
+\texttt{creative\_asset} digest, preserving optimistic concurrency via
+\texttt{expected\_revision} and grouped agent-turn undo.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=5mm and 6mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm,
+              inner xsep=4pt, inner ysep=3pt},
+  res/.style={box, fill=hzblue!10, draw=hzblue!75, text width=28mm},
+  op/.style={box, fill=hzslate!10, draw=hzslate!70, text width=29mm},
+  gate/.style={box, fill=hzgreen!10, draw=hzgreen!75, text width=27mm},
+  sec/.style={box, fill=hzred!10, draw=hzred!70, text width=27mm},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+
+\node[res] (brand) {\textbf{\texttt{creative\_brand}}\\ \textit{W3C DTCG tokens}\\ \textit{fonts, palette, logos}};
+\node[res, below=of brand] (doc) {\textbf{\texttt{creative\_document}}\\ \textit{stable layer IDs}\\ \textit{\texttt{rev\_41} snapshot}};
+
+\node[op, right=8mm of doc, yshift=6mm] (cmd)
+  {\textbf{Typed Command}\\ \texttt{creative.layer.add}\\ \textit{\texttt{expected\_revision}}\\ \textit{\texttt{idempotency\_key}}};
+
+\node[op, right=8mm of cmd, yshift=11mm] (iroop)
+  {\textbf{Iro Gateway Op}\\ \texttt{image.generate/edit}\\ \textit{in-process ZAP}\\ \textit{immutable \texttt{lib\_*}}};
+\node[op, right=8mm of cmd, yshift=-11mm] (vecop)
+  {\textbf{Design / Render Op}\\ \texttt{render.html} / SVG\\ \textit{HIP-1416 vector/UI}\\ \textit{\texttt{@hanzo/ui/a2ui}}};
+
+\node[gate, right=8mm of iroop, yshift=-11mm] (kai)
+  {\textbf{Kai + \texttt{zen-guard}}\\ \textit{layout / contrast gate}\\ \textit{safety screen}\\ \textit{\texttt{ALLOW < ASK < DENY}}};
+
+\node[sec, right=7mm of kai] (rev)
+  {\textbf{\texttt{creative\_revision}}\\ \textit{\texttt{rev\_42} atomic commit}\\ \textit{C2PA + \texttt{ML-DSA-65}}\\ \textit{grouped undo receipt}};
+
+\draw[arr] (brand.east) -| ([xshift=-3mm]cmd.west) -- (cmd.west);
+\draw[arr] (doc.east) -- (cmd.west);
+\draw[arr] (cmd.east) -- ++(2.5mm,0) |- (iroop.west);
+\draw[arr] (cmd.east) -- ++(2.5mm,0) |- (vecop.west);
+\draw[arr] (iroop.east) -- ++(2.5mm,0) |- (kai.west);
+\draw[arr] (vecop.east) -- ++(2.5mm,0) |- (kai.west);
+\draw[arr] (kai.east) -- (rev.west);
+
+\end{tikzpicture}%
+}
+\caption{Nondestructive revision graph connecting Iro, Hanzo Image (HIP-1407),
+Hanzo Design (HIP-1416), and the Studio Library. Every edit requires an explicit
+revision precondition and idempotency key, preserving original assets, enabling
+grouped agent undo, and committing signed C2PA/\texttt{ML-DSA-65} receipts.}
+\label{fig:iro-revision}
+\end{figure*}
+
+Table~\ref{tab:iro-ops} summarizes Iro's complete API and Studio surface,
+including meter floors and supported formats.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{3.5cm}L{2.0cm}L{1.8cm}L{1.9cm}Y@{}}
+\toprule
+\textbf{Route / Studio Op} & \textbf{Executor} & \textbf{Meter Floor} & \textbf{Latency Class} & \textbf{Primary Outputs \& Semantics} \\
+\midrule
+\texttt{POST} \path{/v1/images/generations} & \texttt{gateway} (\texttt{zen}) & \$0.08 / img$^\dagger$ & GPU diffusion & Text-to-image PNG/JPEG/WebP (\texttt{n}: 1--4, \path{b64_json} or URL) \\
+\texttt{POST} \path{/v1/images/edits} & \texttt{gateway} (\texttt{zen}) & \$0.08 / img & GPU diffusion & Masked / instruction editing over 1--8 authenticated \path{lib_*} images \\
+\texttt{POST} \path{/v1/frame/generations} & \texttt{gateway} + comp. & \$0.08 / frame & GPU + comp. & Text-free \texttt{iro} backdrop + \path{@hanzo/font} PNG, HTML, \texttt{layers} \\
+\texttt{POST} \path{/v1/frame/edits} & compositor (CPU) & \$0.02 / edit & $\sim 15\text{ ms}$ & Zero-diffusion re-composition of copy, theme, layout, or \path{layer_patches} \\
+\texttt{render.html} (Studio) & \texttt{render} (CPU) & \$0.01 / render & Headless Chrome & Exact-pixel posters, type specimens, PDF/PNG/WebP/JPEG exports \\
+\texttt{render.slides} / \texttt{document} & \texttt{render} (CPU) & \$0.01--0.02 & Headless CPU & Branded decks (PPTX/PDF) and documents (PDF/DOCX/MD) with \texttt{iro} plates \\
+\bottomrule
+\end{tabularx}
+\caption{Iro and Hyperframe operational surface across \texttt{api.hanzo.ai/v1} and \texttt{/v1/studio/runs}. $^\dagger$Studio commerce meter floor is \$0.08/unit; standalone Zen catalog retail for \texttt{zen-image} is \$0.24/image (\$0.08 upstream cost $\times$ 3.0$\times$ margin).}
+\label{tab:iro-ops}
+\end{table*}
+
+\subsection{Editorial Conformance Matrix (HIP-1407 \& HIP-1416)}
+
+To satisfy enterprise image and interface design workflows, Iro integrates with
+two normative editor contracts:
+\begin{itemize}
+  \item \textbf{Hanzo Image (HIP-1407):} Canonical command families
+  \path{creative.image.{open, crop, resize, select, mask, composite, adjust, filter, export}}
+  and \path{creative.layer.{add, transform, reorder, remove}}. Native project
+  snapshots remain authoritative; PSD import/export and PNG/JPEG/WebP/TIFF
+  alpha/ICC fidelity carry an explicit compatibility matrix that surfaces
+  warnings rather than silently dropping unsupported blend modes or adjustment
+  layers. Batch product-photo campaigns compile to Studio \texttt{Tasks} fan-out
+  activities with per-item partial failure reporting.
+  \item \textbf{Hanzo Design (HIP-1416):} Retains editable pages, frames,
+  boolean vector geometry, auto-layout constraints, component variants, and
+  W3C DTCG design token bindings~\cite{dtcg2024tokens} resolved from HIP-0504.
+  Vectorizing an Iro raster output creates a linked editable derivative with
+  intact source provenance, and interactive prototypes cannot invoke external
+  side effects without a separate authorized capability grant.
+\end{itemize}
+
+\section{Evaluation Posture and Hardware Envelopes}
+\label{sec:eval}
+
+Following HIP-1406's strict measurement policy, Table~\ref{tab:iro-eval}
+separates published historical numbers for \texttt{zen-artist} and
+\texttt{zen-artist-edit} from unmeasured \texttt{iro-1} production benchmarks
+(\texttt{Pending eval}). The $\sim 15\text{ ms}$ zero-diffusion re-composition
+latency of \texttt{POST} \path{/v1/frame/edits} is verified in the production Hyperframe
+API specification (\path{apps/ai/calls.go}, \path{skills/video/SKILL.md}).
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{3.1cm}L{2.4cm}L{2.4cm}L{2.2cm}Y@{}}
+\toprule
+\textbf{Evaluation Axis / Metric} & \textbf{Scope} & \textbf{Prior Zen Lineage} & \textbf{\texttt{iro-1} (Live SKU)} & \textbf{Verification Basis} \\
+\midrule
+\texttt{/v1/frame/edits} recomposition & Layer/copy/theme edit & --- & $\sim 15\text{ ms}$ & Verified zero-diffusion compositor path (\texttt{ai/calls.go}) \\
+DesignBench & Visual design fidelity & 82.4\% / 87.3\%$^\dagger$ & Pending eval & $^\dagger$Prior \texttt{zen-artist} / \texttt{zen-artist-edit}~\cite{hanzo2025zenartist,hanzo2025zenartistedit} \\
+CLIP Score & Prompt alignment & 84.1\% / 86.6\%$^\dagger$ & Pending eval & Prior \texttt{zen-artist} lineage \\
+GenEval / DPG-Bench & Compositional adherence & --- & Pending eval & Scheduled \texttt{iro-1} qualification suite \\
+OCR Glyph Accuracy (\texttt{/v1/frame}) & Rendered copy exactness & --- & Target: 100\% & Deterministic HTML/CSS \texttt{@hanzo/font} text rendering \\
+HIP-1407 Unselected-Pixel Invariance & Masked edit PSNR & --- & Target: $\infty$ (exact) & Exact pixel preservation outside declared mask \\
+\bottomrule
+\end{tabularx}
+\caption{Iro evaluation posture separating verified compositor behavior and prior \texttt{zen-artist} lineage from pending \texttt{iro-1} model qualification.}
+\label{tab:iro-eval}
+\end{table*}
+
+Table~\ref{tab:iro-hw} lists hardware memory envelopes across deployment formats,
+contrasting verified \texttt{zen-artist-8b} precision footprints with pending
+\texttt{iro-1} production profiles.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\columnwidth}{@{}L{2.2cm}YL{2.1cm}@{}}
+\toprule
+\textbf{Format / Tier} & \textbf{Target Runtime} & \textbf{Memory / Notes} \\
+\midrule
+Prior \texttt{zen-artist-8b} FP16 & SafeTensors (GPU) & 16\,GB VRAM$^\dagger$ \\
+Prior \texttt{zen-artist-8b} INT8 & GGUF / ONNX & 8\,GB VRAM$^\dagger$ \\
+Prior \texttt{zen-artist-8b} INT4 & GGUF Q4\_K\_M / MLX 4-bit & 4\,GB (8\,GB Apple Silicon)$^\dagger$ \\
+Hyperframe CPU compositor & \texttt{/v1/frame/edits} & CPU only, $\sim 15\text{ ms}$ \\
+\texttt{iro-1} BF16 / NVFP4 / MLX & Self-hosted \texttt{hanzo-engine} & Pending eval \\
+\bottomrule
+\end{tabularx}
+\caption{Hardware and precision footprints. $^\dagger$Published \texttt{zen-artist-8b} figures~\cite{hanzo2025zenartist}; \texttt{iro-1} self-hosted NVFP4/MLX qualification is pending.}
+\label{tab:iro-hw}
+\end{table}
+
+\section{Safety, Guardrails, and Post-Quantum Provenance}
+\label{sec:safety}
+
+Iro enforces multi-layer safety and attribution across both raw image synthesis
+and layered Hyperframe exports:
+\begin{itemize}
+  \item \textbf{Prompt and pixel screening (\texttt{zen-guard}):} Input prompts,
+  uploaded edit source images, and generated backdrops are screened against
+  HIP-0210 categories (zero tolerance for CSAM, NCII, graphic violence,
+  hate symbols, and counterfeit identity documents)~\cite{hanzo2025hip0210}.
+  \item \textbf{Enso routing \& Kai quality gating:} Enso honors tenant ZDR
+  (\texttt{X-Hanzo-ZDR}) and residency constraints; Kai
+  (\texttt{POST /v1/decisions}, HIP-1332) optionally scores candidate crops,
+  WCAG contrast ratios, and text-box legibility before committing a Studio plate,
+  deferring ambiguous assets to human review under deterministic policy
+  ($\texttt{ALLOW} < \texttt{ASK} < \texttt{DENY}$).
+  \item \textbf{C2PA + \texttt{ML-DSA-65} provenance:} Every generated PNG,
+  backdrop, and Hyperframe HTML layer bundle binds its SHA-256 hash, model ID,
+  pinned checkpoint digest, seed (where supported), source \texttt{lib\_*}
+  lineage, and brand token version into a C2PA~v2.1~\cite{c2pa2024spec}
+  ingredient manifest signed with NIST FIPS~204 \texttt{ML-DSA-65}
+  (HIP-0005)~\cite{nist2024fips204,hanzo2024hip0005}. When a user edits copy via
+  \texttt{/v1/frame/edits}, the derivative manifest records the immutable
+  backdrop as a parent ingredient so downstream verifiers distinguish diffusion
+  pixels from deterministic typography layers.
+\end{itemize}
+
+\section{Iro Model Card}
+\label{sec:modelcard}
+
+Table~\ref{tab:iro-card} provides the structured Model Card for Iro.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabularx}{\textwidth}{@{}L{3.2cm}Y@{}}
+\toprule
+\textbf{Model Card Field} & \textbf{Specification} \\
+\midrule
+\textbf{Model Name \& IDs} & \textbf{Iro} --- canonical SKU \texttt{iro} (\texttt{iro-1}); aliases: \texttt{zen-image}, \texttt{zen3-image}, \texttt{enso-image} \\
+\textbf{Organization} & Hanzo AI, Inc.\ (\texttt{https://hanzo.ai}, \texttt{research@hanzo.ai}) \\
+\textbf{Modality} & Image generation (T2I), masked/instruction image editing (I2I), and layered Hyperframe graphic composition (\texttt{/v1/frame}) \\
+\textbf{Architecture} & Dual-plane pipeline: Rectified-Flow Multimodal Diffusion Transformer (MMDiT) over 16-ch 2D VAE (text-free backdrop) + deterministic HTML/CSS \texttt{@hanzo/font} (\texttt{Zen} / \texttt{Zen Mono}) layer compositor \\
+\textbf{Open-Weight Foundations} & Apache-2.0: \texttt{Qwen/Qwen-Image}, \texttt{Qwen/Qwen-Image-Edit-2511}, \texttt{z-image-turbo}, \texttt{flux.1-schnell}, \texttt{zenlm/zen-artist-8b} / \texttt{zen3-image}; legacy catalog fallback \texttt{stable-diffusion-3.5-large} (Stability Community License, tracked separately) \\
+\textbf{License} & Apache-2.0 (primary open foundations \& adapters); \texttt{hanzoai/zen} dual \texttt{MIT OR Apache-2.0}; zero GPL/AGPL editor linkage \\
+\textbf{Inputs} & Text \texttt{prompt}, optional 1--8 source \texttt{images} (\texttt{lib\_*}), \texttt{size} (\texttt{1024x1024}, \texttt{1344x768}, \texttt{1536x1024}, \texttt{1024x1536}), \texttt{n} (1--4), Hyperframe fields (\texttt{layout}, \texttt{theme}, \texttt{eyebrow}, \texttt{headline}, \texttt{subhead}, \texttt{pills}, \texttt{terminal}, \texttt{layers}, \texttt{layer\_patches}, \texttt{background\_b64}) \\
+\textbf{Outputs} & PNG/JPEG/WebP (\texttt{b64\_json} or URL); Hyperframe returns 4-part bundle: \texttt{b64\_json}, clean \texttt{background\_b64}, self-contained \texttt{html}, and editable \texttt{layers} \\
+\textbf{API Endpoints} & \texttt{POST /v1/images/generations}, \texttt{POST /v1/images/edits}, \texttt{POST /v1/frame/generations}, \texttt{POST /v1/frame/edits}; Studio \texttt{image.generate}, \texttt{image.edit}, \texttt{frame.generate}, \texttt{frame.edit}, \texttt{render.html} \\
+\textbf{Editor Integration} & Hanzo Image (HIP-1407), Hanzo Design (HIP-1416), Hanzo Studio (HIP-0506), Shared Creative Library (HIP-1406), A2UI (HIP-1415) \\
+\textbf{Routing \& Quality Gate} & Enso capability/ZDR routing (HIP-0510/0511); Kai typed layout/contrast gating (\texttt{POST /v1/decisions}, HIP-1332); Policy (\texttt{ALLOW < ASK < DENY}) \\
+\textbf{Safety \& Provenance} & \texttt{zen-guard} prompt/pixel screening (HIP-0210); C2PA~v2.1 ingredient graph + NIST FIPS~204 \texttt{ML-DSA-65} signatures (HIP-0005) \\
+\textbf{Benchmark Status} & \texttt{/v1/frame/edits} $\sim 15\text{ ms}$ zero-diffusion edit verified; \texttt{iro-1} GenEval / DPG-Bench / latency suite: \textbf{Pending eval} \\
+\textbf{Known Limitations} & Raw diffusion (\texttt{/v1/images/generations}) should not be used for dense typography or UI diffs---use \texttt{/v1/frame}; PSD round-trip reports unsupported proprietary adjustment layers rather than silently flattening \\
+\textbf{Intended Use} & Launch keynotes, hero plates, terminal showcases, product photography, storyboards for Koma, brand-token marketing campaigns, nondestructive design assets \\
+\textbf{Out-of-Scope / Prohibited} & CSAM, NCII, forged government/financial documents, non-consensual likeness manipulation, trademark/copyright infringement \\
+\bottomrule
+\end{tabularx}
+\caption{Canonical Model Card for \textbf{Iro} (\texttt{iro} / \texttt{iro-1}).}
+\label{tab:iro-card}
+\end{table*}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Iro demonstrates that production-grade generative imagery is not merely a better
+diffusion sampler---it is a clean separation of concerns between neural visual
+synthesis and deterministic graphic engineering. By combining Apache-2.0
+rectified-flow diffusion backbones with prompt text-stripping, dark-surface
+detection, \texttt{@hanzo/font} layer composition, $\sim 15\text{ ms}$
+zero-diffusion frame iteration, nondestructive HIP-1407/1416 revision graphs,
+and post-quantum \texttt{ML-DSA-65} C2PA provenance, Iro gives both human
+designers and Studio agents crisp, brand-exact, infinitely editable visual
+assets.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

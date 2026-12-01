@@ -1,0 +1,575 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{microtype}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\emergencystretch=2em
+\renewcommand{\topfraction}{0.90}
+\renewcommand{\bottomfraction}{0.88}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.72}
+\renewcommand{\dbltopfraction}{0.90}
+\renewcommand{\dblfloatpagefraction}{0.72}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{7pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{7pt plus 2pt minus 2pt}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{Koe: Expressive Speech Synthesis, Streaming ASR, and Provenanced Voice}
+\author{Hanzo AI Research\thanks{Corresponding author: research@hanzo.ai} \\
+    \textit{Hanzo AI, Inc.} \\
+    San Francisco, CA \\
+    \texttt{https://hanzo.ai}}
+\date{December 1, 2026 \quad Hanzo Creative Suite $\cdot$ Technical Report \& Model Card}
+
+\begin{document}
+
+\hanzocoverpage
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  We present \textbf{Koe} (\texttt{koe}, \texttt{koe-1}), the unified speech
+  synthesis, expressive narration, consented zero-shot voice cloning, and
+  streaming automatic speech recognition (ASR) / forced-alignment family of the
+  Hanzo Creative Suite. Served natively on Hanzo's self-hosted audio engine
+  (\texttt{engine.hanzo.ai/v1}) with zero third-party voice data egress and
+  backed by Apache-2.0 open-weight foundations (\texttt{zenlm/zen3-tts*},
+  \texttt{zenlm/zen3-asr*}, \texttt{hanzoai/zen-voice}, and the ZAudio /
+  Zen-Scribe lineage), Koe bridges sub-150\,ms real-time conversational speech
+  and sample-accurate studio narration. On the synthesis path, Koe combines a
+  multilingual G2P/phoneme encoder, a 3-level Hierarchical Speaker Encoder (HSE)
+  with adversarial phoneme disentanglement, a flow-matching DiT Prosody Transfer
+  Module (PTM) modeling joint $(f_0, e, d)$, and an 8-codebook streaming Neural
+  Codec Vocoder (NCV) at 24\,kHz (mastered to 48\,kHz / $-14\text{ LUFS}$ for
+  video). On the recognition path, a causal streaming RVQ encoder with
+  CTC-Attention hybrid decoding produces word-timed transcripts directly
+  consumable by Hanzo Clips (HIP-1410) and Hanzo Sound (HIP-1411). Critically,
+  Koe enforces a strict architectural separation between lock-free real-time
+  Rust DSP callbacks (HIP-1413) and durable Studio workflows
+  (\texttt{POST /v1/studio/runs}, HIP-0506), and embeds an always-on 128-bit
+  neural anti-deepfake watermark paired with explicit voice-owner consent
+  attestation, protected-voice ECAPA-TDNN blocklisting, \texttt{zen-guard}
+  screening (HIP-0210), and C2PA + NIST FIPS~204 \texttt{ML-DSA-65} provenance
+  receipts (HIP-0005).
+  \end{abstract}
+  \vspace{1.2em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Voice sits at the intersection of creative storytelling, editorial accessibility,
+and real-time human-computer interaction. Inside a multimedia creative suite,
+speech models must simultaneously serve four distinct workloads that are
+traditionally fragmented across incompatible vendors:
+
+\begin{enumerate}
+  \item \textbf{Studio narration and dubbing:} High-intelligibility, expressive
+  voiceovers synchronized to video scripts (\texttt{koma} / \texttt{film}
+  templates) with exact LUFS mastering and music ducking alongside \texttt{uta}
+  and \texttt{oto}.
+  \item \textbf{Transcript-driven editing:} Sample-accurate ASR and forced word
+  alignment so cutting a sentence in Hanzo Clips (HIP-1410) maps deterministically
+  to rational source timestamps without destructive re-encoding~\cite{hanzo2026hip1410}.
+  \item \textbf{Real-time DAW safety:} Audio callbacks inside Hanzo Sound
+  (HIP-1411) and Hanzo Audio (HIP-1413) execute under hard sub-10\,ms deadlines
+  and must never block on model inference, network I/O, or durable workflow
+  APIs~\cite{hanzo2026hip1411,hanzo2026hip1413}.
+  \item \textbf{Consent and anti-deepfake accountability:} Voice cloning carries
+  severe fraud and impersonation risks. Every synthetic voice call must enforce
+  consent verification, protected-speaker screening, imperceptible audio
+  watermarking, and post-quantum cryptographic provenance~\cite{hanzo2026zenvoice,hanzo2024hip0005}.
+\end{enumerate}
+
+\textbf{Koe} (Japanese: \emph{voice}) is the canonical speech family of the
+Hanzo Creative Suite (\texttt{koe}, \texttt{koe-1}, aliasing \texttt{zen-voice},
+\texttt{zen-voice-mini}, and \texttt{zen3-tts}, and paired with the
+\texttt{zen3-asr} / \texttt{zen-scribe} recognition lineage). Because Koe runs
+on Hanzo's self-hosted inference engine (\path{engine.hanzo.ai/v1} in
+\path{hanzoai/zen/catalog.yaml}), voice audio and speaker references never
+leave authorized infrastructure.
+
+\section{Open-Weight Lineage and Licensing}
+\label{sec:lineage}
+
+Koe unifies two open-weight Zen speech research tracks---the expressive zero-shot
+synthesis architecture of \textbf{Zen-Voice}~\cite{hanzo2026zenvoice} and the
+universal audio tokenization / streaming ASR framework of \textbf{Zen Audio
+Architecture (ZAudio)}~\cite{hanzo2025zaudio}---together with the Apache-2.0
+\texttt{zenlm/zen3-tts*} and \texttt{zenlm/zen3-asr*} open-weight model family
+(HIP-0511)~\cite{hanzo2026hip0511}.
+
+Table~\ref{tab:koe-lineage} audits every model checkpoint, serving component,
+and open license in the Koe ecosystem. All core weights and runtime crates use
+permissive Apache-2.0 or MIT licenses; zero copyleft DSP or editor libraries are
+linked into the Hanzo Audio / Sound stack (HIP-0506~\S9, HIP-1413).
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{2.8cm}L{2.2cm}L{3.2cm}L{2.1cm}Y@{}}
+\toprule
+\textbf{Model / Component} & \textbf{Role} & \textbf{Upstream / Lineage} & \textbf{License} & \textbf{Serving / Status} \\
+\midrule
+\texttt{koe} / \texttt{koe-1} & Canonical Speech SKU & Zen-Voice + \texttt{zen3-tts} / \texttt{zen3-asr} Apache-2.0 lineage & Apache-2.0 & Served on \texttt{/v1/audio/voice} \& \texttt{/v1/audio/speech} \\
+\texttt{zen-voice} & Catalog TTS SKU & Self-hosted \texttt{engine.hanzo.ai/v1} (\texttt{catalog.yaml}) & Apache-2.0 & Live media proxy (\$0.015 cost / \$0.045 retail) \\
+\texttt{zenlm/zen3-tts*} & Open TTS weights & \texttt{zen3-tts}, \texttt{0.6B}, \texttt{custom-voice}, \texttt{voice-design} & Apache-2.0 & Open weights (HIP-0511) \\
+\texttt{zenlm/zen3-asr*} & Open ASR \& Aligner & \texttt{zen3-asr}, \texttt{0.6B}, \texttt{zen3-asr-aligner}, \texttt{zen-scribe} & Apache-2.0 & Open weights; backs Clips/Sound transcription \\
+\texttt{zenlm/zen-dub-live} & Live dubbing lineage & Streaming speech-to-speech translation & Apache-2.0 & Open weights (HIP-0511) \\
+\path{hanzoai/zen-voice-detect} & Watermark verifier & Open 128-bit neural watermark detector~\cite{hanzo2026zenvoice} & Apache-2.0 & Public forensic verification tool \\
+\texttt{hanzoai/audio} & Real-time DSP core & Portable lock-free Rust DSP (HIP-1413) & MIT OR Apache-2.0 & Normative real-time core for Sound, DJ, Film, Clips \\
+\bottomrule
+\end{tabularx}
+\caption{Koe open-weight foundation lineage, serving components, and license audit (HIP-0511, HIP-0506~\S9, HIP-1413).}
+\label{tab:koe-lineage}
+\end{table*}
+
+\section{Model Architecture}
+\label{sec:arch}
+
+Figure~\ref{fig:koe-arch} illustrates Koe's bidirectional speech architecture,
+uniting expressive TTS / consented voice cloning with low-latency streaming ASR
+and forced word alignment over shared neural audio codec primitives.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 5mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=8.5mm,
+              inner xsep=3.5pt, inner ysep=2.5pt},
+  inb/.style={box, fill=hzblue!10, draw=hzblue!75, text width=25mm},
+  core/.style={box, fill=hzslate!10, draw=hzslate!70, text width=28mm},
+  asr/.style={box, fill=hzgreen!10, draw=hzgreen!75, text width=28mm},
+  sec/.style={box, fill=hzred!10, draw=hzred!70, text width=26mm},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+
+% Top path: TTS / Voice Cloning
+\node[inb] (txt) {\textbf{Text + Style}\\ \textit{12-lang G2P}\\ \textit{6L Phoneme Trans.}};
+\node[core, right=of txt] (ptm) {\textbf{Flow-Matching PTM}\\ \textit{12L DiT + adaLN-Zero}\\ \textit{predict $(f_0, e, d)$}};
+\node[core, right=of ptm] (ncv) {\textbf{Streaming NCV}\\ \textit{8-RVQ (1024 codes)}\\ \textit{causal HiFi-GAN 24\,kHz}};
+\node[sec, right=of ncv] (wm) {\textbf{128-bit Watermark}\\ \textit{codec-level embed}\\ \textit{C2PA + \texttt{ML-DSA-65}}};
+\node[inb, right=of wm, text width=23mm] (wavout) {\textbf{Audio Output}\\ \textit{24/48\,kHz WAV/MP3}\\ \textit{$-14$ LUFS master}};
+
+% Speaker Encoder branch
+\node[sec, below=6mm of txt] (consent) {\textbf{Consent + Blocklist}\\ \textit{attestation gate}\\ \textit{ECAPA-TDNN check}};
+\node[core, right=of consent] (hse) {\textbf{3-Level HSE}\\ \textit{frame $\rightarrow$ seg $\rightarrow$ utt}\\ \textit{disentangled $\mathbf{e}_{\text{spk}}$}};
+
+% Bottom path: Streaming ASR & Aligner
+\node[inb, below=7mm of consent] (audin) {\textbf{Audio Input}\\ \textit{16\,kHz 80-bin Mel}\\ \textit{400\,ms + 200\,ms VAD}};
+\node[asr, right=of audin] (rvq) {\textbf{Causal RVQ Enc.}\\ \textit{12.5 tok/s (80\,ms)}\\ \textit{KV-cached chunks}};
+\node[asr, right=of rvq] (ctc) {\textbf{CTC-Attn Hybrid}\\ \textit{$\lambda=0.3$ CTC bias}\\ \textit{word forced align}};
+\node[asr, right=of ctc, text width=26mm] (kai) {\textbf{Kai + \texttt{zen-guard}}\\ \textit{PII / safety screen}\\ \textit{routing / defer}};
+\node[inb, right=of kai, text width=23mm] (trout) {\textbf{Transcript}\\ \textit{rational timestamps}\\ \textit{Clips / Film EDL}};
+
+\draw[arr] (txt.east) -- (ptm.west);
+\draw[arr] (ptm.east) -- (ncv.west);
+\draw[arr] (ncv.east) -- (wm.west);
+\draw[arr] (wm.east) -- (wavout.west);
+\draw[arr] (consent.east) -- (hse.west);
+\draw[arr] (hse.north) -- (ptm.south);
+\draw[arr] (hse.east) -| (ncv.south);
+
+\draw[arr] (audin.east) -- (rvq.west);
+\draw[arr] (rvq.east) -- (ctc.west);
+\draw[arr] (ctc.east) -- (kai.west);
+\draw[arr] (kai.east) -- (trout.west);
+
+\begin{scope}[on background layer]
+  \node[draw=hzblue!40, dashed, rounded corners=3pt,
+        fit=(txt)(ptm)(ncv)(wm)(consent)(hse), inner sep=4pt, fill=hzblue!3] (ttsbox) {};
+  \node[draw=hzgreen!45, dashed, rounded corners=3pt,
+        fit=(audin)(rvq)(ctc)(kai), inner sep=4pt, fill=hzgreen!3] (asrbox) {};
+\end{scope}
+\node[hzblue!80, anchor=south west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=1pt]ttsbox.north west) {Expressive Synthesis \& Consented Cloning Path (\texttt{/v1/audio/voice}, \texttt{/v1/audio/speech})};
+\node[hzgreen!80, anchor=north west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=-1pt]asrbox.south west) {Streaming ASR \& Forced Alignment Path (\texttt{/v1/audio/transcriptions})};
+
+\end{tikzpicture}%
+}
+\caption{Koe unified speech architecture. Top: multilingual phoneme encoding,
+consent-gated Hierarchical Speaker Encoder (HSE), flow-matching Prosody Transfer
+Module (PTM), streaming 8-RVQ Neural Codec Vocoder (NCV), and mandatory 128-bit
+codec watermarking + \texttt{ML-DSA-65} provenance. Bottom: causal RVQ streaming
+ASR with CTC-Attention hybrid decoding producing word-aligned timestamps for
+Hanzo Clips and Film.}
+\label{fig:koe-arch}
+\end{figure*}
+
+\subsection{Multilingual Text Encoder and Hierarchical Speaker Encoder}
+
+Input text passes through language-identified Grapheme-to-Phoneme (G2P)
+conversion (12 primary synthesis languages in Zen-Voice: English, Mandarin,
+Japanese, Korean, Spanish, French, German, Portuguese, Italian, Hindi, Arabic,
+Russian), a 6-layer relative-position Phoneme Transformer ($d=512$), and
+optional semantic cross-attention for homograph and emphasis disambiguation.
+
+For consented speaker conditioning (from $\ge 3\text{ s}$ of verified reference
+audio), the \textbf{Hierarchical Speaker Encoder (HSE)}~\cite{hanzo2026zenvoice}
+extracts identity across three temporal scales:
+\begin{enumerate}
+  \item \textbf{Frame level:} Conv1D stack over 80-bin 16\,kHz log-Mel frames
+  (25\,ms window, 10\,ms hop, $d_f=256$) capturing vocal timbre and formants.
+  \item \textbf{Segment level:} 4-layer Transformer over 128-frame windows
+  ($d_s=384$) capturing articulation and coarticulation dynamics.
+  \item \textbf{Utterance level:} Attentive statistics pooling aggregating mean
+  and standard deviation into $\mathbf{e}_{\text{spk}} \in \mathbb{R}^{512}$.
+\end{enumerate}
+
+The HSE optimizes a multi-scale InfoNCE contrastive loss combined with a
+gradient reversal layer (GRL)~\cite{ganin2016domain} that strips phonemic
+content from the speaker embedding:
+\begin{align}
+  \mathcal{L}_{\text{HSE}} &= \sum_{l \in \{\text{frm,seg,utt}\}}
+    \lambda_l \mathcal{L}_l^{\text{InfoNCE}} \nonumber\\
+  &\quad - \gamma \, \mathcal{L}_{\text{phoneme\_clf}}(\mathbf{e}_{\text{spk}}),
+\end{align}
+with $\lambda = (0.2, 0.3, 0.5)$ and $\gamma = 0.1$, allowing independent
+recombination of speaker identity and prosody.
+
+\subsection{Flow-Matching Prosody Transfer and Streaming Codec Vocoder}
+
+Rather than using slow 50-step diffusion or deterministic duration regressors,
+Koe models the joint prosody vector $\mathbf{z}_1 = [f_0, e, d]$ (pitch contour,
+energy envelope, phoneme durations) via conditional flow matching~\cite{lipman2023flow}
+in a 12-layer DiT~\cite{peebles2023dit} with adaLN-Zero conditioning on
+$\mathbf{c} = [\tilde{\mathbf{H}}_{\text{text}}; \mathbf{e}_{\text{spk}}; \mathbf{e}_{\text{style}}]$:
+\begin{align}
+  \mathcal{L}_{\text{PTM}} &= \mathbb{E}_{t, \mathbf{z}_0, \mathbf{z}_1}
+  \Bigl[ \bigl\| \mathbf{v}_\theta((1-t)\mathbf{z}_0 + t\mathbf{z}_1, t, \mathbf{c}) \nonumber\\
+  &\qquad\qquad - (\mathbf{z}_1 - \mathbf{z}_0) \bigr\|_2^2 \Bigr],
+\end{align}
+supporting 10--25 step ODE sampling conditioned on categorical emotions,
+reference prosody audio, or natural-language style prompts (e.g., ``calm,
+measured technical narrator'').
+
+The \textbf{Neural Codec Vocoder (NCV)} predicts 8-codebook Residual Vector
+Quantization (RVQ, 1,024 codes/book)~\cite{defossez2022encodec} using grouped
+decoding (codebooks 1--2 autoregressive, 3--8 parallel) and synthesizes 24\,kHz
+waveforms through a causal streaming HiFi-GAN~\cite{kong2020hifi} generator with
+80\,ms lookahead (2 codec frames) and 32-frame sliding-window attention.
+
+\subsection{Streaming ASR and Forced Alignment}
+
+On the speech-to-text side, Koe inherits the ZAudio~\cite{hanzo2025zaudio} and
+\texttt{zen3-asr} / \texttt{zen3-asr-aligner} design: a causal 12-layer 1D-CNN
+encoder downsampling 16\,kHz 80-bin log-Mel features by $8\times$ to
+$12.5\text{ tokens/s}$ ($80\text{ ms/token}$), processed in 400\,ms chunks with
+200\,ms lookahead and VAD-triggered streaming. Hybrid CTC-Attention decoding
+($\log P(y \mid x) = \lambda \log P_{\text{CTC}} + (1-\lambda)\log P_{\text{attn}}$,
+$\lambda = 0.3$) enforces monotonic alignment and yields word-level rational
+timestamps required by Hanzo Clips transcript-driven cuts (HIP-1410).
+
+\section{API Surface, Real-Time DSP Boundary, and Studio Integration}
+\label{sec:api}
+
+\subsection{Native and OpenAI-Compatible Audio Endpoints}
+
+Koe serves both Hanzo's canonical voice endpoint and OpenAI-compatible speech
+routes through \texttt{hanzoai/zen/media.go} and \texttt{apps/ai/media\_rpc.go}:
+\begin{itemize}
+  \item \texttt{POST /v1/audio/voice} --- native Hanzo voice endpoint (mapped
+  internally to upstream \texttt{/audio/speech} on \texttt{engine.hanzo.ai/v1}).
+  \item \texttt{POST /v1/audio/speech} --- OpenAI-compatible TTS endpoint used
+  by Studio's \texttt{voice.speak} op (\texttt{model: "koe"}, \texttt{input},
+  \texttt{voice}, \texttt{response\_format: "mp3" | "wav"}).
+  \item \texttt{POST} \path{/v1/audio/transcriptions} \& \path{/translations} ---
+  streaming and batch ASR / forced alignment.
+\end{itemize}
+
+Listing~\ref{lst:koe-api} shows a canonical Koe narration call. Inside
+\texttt{apps/ai/limits/limits.go}, speech and transcription SKUs
+(\texttt{koe*}, \texttt{zen-voice*}, \texttt{zen-scribe*}, \texttt{zen3-tts})
+participate in a unified rate-limit and free-allowance class while still
+enforcing validated tenant identity (no anonymous billing bypass).
+
+\begin{lstlisting}[language=bash, float=t, caption={Canonical Koe speech synthesis request against \texttt{api.hanzo.ai/v1}.}, label={lst:koe-api}]
+curl -sS https://api.hanzo.ai/v1/audio/voice \
+  -H "Authorization: Bearer ${HANZO_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "koe",
+    "input": "One API. Every model. Ship today.",
+    "voice": "alloy",
+    "response_format": "wav"
+  }' -o work/voiceover.wav
+\end{lstlisting}
+
+\subsection{The Hard Real-Time DSP vs.\ Durable Studio Boundary}
+
+A defining engineering law of Hanzo Sound (HIP-1411) and Hanzo Audio
+(HIP-1413)~\cite{hanzo2026hip1411,hanzo2026hip1413} is that \emph{an
+interactive audio callback is never a distributed workflow.}
+Figure~\ref{fig:koe-dsp} illustrates the strict isolation between real-time
+audio callbacks and durable Studio / Koe inference.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=5mm and 6mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm,
+              inner xsep=4pt, inner ysep=3pt},
+  rt/.style={box, fill=hzred!10, draw=hzred!75, text width=31mm},
+  ring/.style={box, fill=hzgreen!12, draw=hzgreen!75, text width=27mm},
+  ui/.style={box, fill=hzblue!10, draw=hzblue!75, text width=30mm},
+  dur/.style={box, fill=hzslate!12, draw=hzslate!75, text width=32mm},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+
+\node[rt, minimum height=16mm] (cb)
+  {\textbf{Real-Time Rust DSP Callback}\\ \textit{HIP-1413 (\texttt{hanzoai/audio})}\\ \textit{48\,kHz / 256 frames (5.33\,ms)}\\ \tiny zero alloc, zero locks, zero I/O};
+
+\node[ring, right=8mm of cb] (spsc)
+  {\textbf{Lock-Free SPSC Rings}\\ \textit{preallocated buffers}\\ \textit{smoothed param/event queues}};
+
+\node[ui, right=8mm of spsc, yshift=14.5mm] (a2ui)
+  {\textbf{Hanzo Sound / Clips UI}\\ \textit{\texttt{@hanzo/ui} + \texttt{@hanzo/ui/a2ui}}\\ \textit{HIP-0504 / HIP-1415 chrome}};
+
+\node[dur, right=8mm of spsc, yshift=-14.5mm] (studio)
+  {\textbf{Durable Studio / Tasks}\\ \texttt{/v1/studio/runs} (\texttt{voice.speak})\\ \textit{Koe TTS/ASR + offline mix}\\ \textit{commits \texttt{lib\_*} stem hashes}};
+
+\node[dur, right=8mm of studio, text width=28mm] (master)
+  {\textbf{Master Mix \& Handoff}\\ \textit{$-14$ LUFS / $-1.0$ dBTP}\\ \textit{48\,kHz AAC / WAV}\\ \textit{Film / Clips stem ref}};
+
+\draw[arr] (cb.east) -- (spsc.west);
+\draw[arr] (spsc.west) -- (cb.east);
+\draw[arr] (spsc.east) -- ++(2.5mm,0) |- (a2ui.west);
+\draw[arr] (a2ui.west) -| ([xshift=2.5mm]spsc.east) -- (spsc.east);
+\draw[arr] (a2ui.south) -- (studio.north);
+\draw[arr] (studio.west) -| ([xshift=2.5mm]spsc.east);
+\draw[arr] (studio.east) -- (master.west);
+
+\begin{scope}[on background layer]
+  \node[draw=hzred!45, dashed, rounded corners=3pt,
+        fit=(cb), inner sep=4pt, fill=hzred!3] (rtzone) {};
+  \node[draw=hzslate!45, dashed, rounded corners=3pt,
+        fit=(studio)(master), inner sep=4pt, fill=hzslate!4] (durzone) {};
+\end{scope}
+\node[hzred!80, anchor=south west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=1pt]rtzone.north west) {Hard Real-Time Thread};
+\node[hzslate!80, anchor=north west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=-1pt]durzone.south west) {Non-Real-Time Durable Inference \& Bounce};
+
+\end{tikzpicture}%
+}
+\caption{Strict boundary between the hard real-time Rust DSP audio callback
+(HIP-1413) and durable Koe inference in Studio (HIP-0506, HIP-1411). Audio
+callbacks communicate exclusively through bounded lock-free SPSC parameter rings
+and never wait on UI reconciliation, model inference, or durable Tasks.}
+\label{fig:koe-dsp}
+\end{figure*}
+
+Table~\ref{tab:koe-specs} summarizes Koe's modality I/O, sample-rate standards,
+metering floors, and mastering parameters across Studio and standalone APIs.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{3.6cm}L{2.3cm}L{2.0cm}L{2.1cm}Y@{}}
+\toprule
+\textbf{Path / Studio Op} & \textbf{Sample Rate / Format} & \textbf{Meter Floor} & \textbf{Execution Mode} & \textbf{Notes \& Production Mastering Rules} \\
+\midrule
+\texttt{POST} \path{/v1/audio/voice} & 24\,kHz WAV / MP3 / Opus & \$0.045 / call$^\dagger$ & Self-hosted \texttt{engine} & Native voice synthesis; 80\,ms streaming lookahead \\
+\texttt{POST} \path{/v1/audio/speech} & 24\,kHz WAV / MP3 & \$0.02 / 1K chars$^\ddagger$ & \path{voice.speak} (Studio) & OpenAI-compatible; billed per 1,000-rune block \\
+\texttt{POST} \path{/v1/audio/transcriptions} & 16\,kHz mono PCM/WAV & Metered / free tier & Self-hosted \texttt{engine} & Causal 400\,ms chunks, word-level rational timestamps \\
+Video Master Mix (\texttt{video.edit}) & 48\,kHz stereo, AAC 192k & \$0.05 / edit & \texttt{studio-render} CPU & $-14\text{ LUFS}$, $-1.0\text{ dBTP}$; ducks \texttt{uta} bed to $0.12\text{--}0.15$ \\
+Real-Time DAW Core (HIP-1413) & 48\,kHz / 256-frame block & Local (zero cloud) & Rust lock-free DSP & Target: 0 underruns/30\,min, callback p99 $<$ 50\% deadline \\
+\bottomrule
+\end{tabularx}
+\caption{Koe audio I/O specifications, sample rates, and metering across API, Studio, and DAW surfaces. $^\dagger$Standalone Zen catalog retail (\$0.015 upstream cost $\times$ 3.0$\times$ margin). $^\ddagger$Studio \texttt{voice.speak} floor (\texttt{apps/studio/graph.go}, \texttt{exec.go}).}
+\label{tab:koe-specs}
+\end{table*}
+
+\section{Evaluation Posture and Hardware Envelopes}
+\label{sec:eval}
+
+Per HIP-1406 and HIP-1413, we separate historical measurements published in the
+predecessor \textbf{Zen-Voice}~\cite{hanzo2026zenvoice} and
+\textbf{ZAudio}~\cite{hanzo2025zaudio} technical reports from unmeasured
+production evaluations of the unified \texttt{koe-1} serving build
+(\texttt{Pending eval} / \texttt{Target}).
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{2.9cm}L{2.6cm}L{2.3cm}L{2.3cm}Y@{}}
+\toprule
+\textbf{Benchmark / Axis} & \textbf{Metric} & \textbf{Prior Zen Lineage} & \textbf{\texttt{koe-1} (Live SKU)} & \textbf{Provenance \& Qualification Scope} \\
+\midrule
+LibriTTS \texttt{test-clean} (3s ref) & Nat.\ MOS / Sim.\ MOS / WER & 4.38 / 4.21 / 2.7\%$^\dagger$ & Pending eval & $^\dagger$Prior \texttt{zen-voice} report~\cite{hanzo2026zenvoice} \\
+VCTK Speaker Verification & EER (3s / 10s ref) $\downarrow$ & 3.4\% / 2.1\%$^\dagger$ & Pending eval & ECAPA-TDNN verifier (\texttt{zen-voice}) \\
+ZenVoice-Eval (12 langs) & Mean Nat.\ MOS / WER & 4.24 / 3.8\%$^\dagger$ & Pending eval & Multilingual TTS evaluation (\texttt{zen-voice}) \\
+LibriSpeech ASR (no LM) & WER \texttt{clean} / \texttt{other} $\downarrow$ & 1.8\% / 3.2\%$^\ddagger$ & Pending eval & $^\ddagger$Prior ZAudio-Large 1.8B~\cite{hanzo2025zaudio} \\
+CommonVoice (15 langs) & Mean WER $\downarrow$ & 6.4\%$^\ddagger$ & Pending eval & Prior ZAudio multilingual ASR \\
+Streaming Latency & First-audio TTS / ASR & 148\,ms / 180\,ms & Pending eval & Prior A10G (TTS) / A100 (ASR); \texttt{koe-1} pending \\
+128-bit Watermark Detection & Binary Acc.\ / SWR & 99.7\% / 38.2\,dB$^\dagger$ & Pending eval & Prior \texttt{zen-voice} robustness suite \\
+HIP-1413 DSP Conformance & 30-min 48\,kHz/256f session & --- & Target: 0 underruns & Callback p99 $<$ 50\% of 5.33\,ms deadline \\
+\bottomrule
+\end{tabularx}
+\caption{Koe evaluation matrix distinguishing archived prior Zen-Voice and ZAudio results from unmeasured \texttt{koe-1} unified production evaluations (\texttt{Pending eval} / \texttt{Target}).}
+\label{tab:koe-eval}
+\end{table*}
+
+\section{Anti-Deepfake Watermarking, Consent, and Provenance}
+\label{sec:safety}
+
+Voice cloning and expressive speech synthesis present unique security and legal
+hazards---including social engineering, financial impersonation, and
+non-consensual likeness cloning. Koe enforces four non-optional safeguards
+derived from HIP-0210, HIP-1410, HIP-1411, and HIP-0005:
+
+\begin{enumerate}
+  \item \textbf{Mandatory 128-bit Neural Codec Watermark:} Embedded inside
+  codec tokens prior to HiFi-GAN waveform decoding
+  ($\tilde{\mathbf{q}} = \mathbf{q} + W_{\text{enc}}(\mathbf{q}, \mathbf{m})$),
+  carrying four 32-bit fields (Table~\ref{tab:koe-wm}) trained under
+  differentiable MP3/Opus/AAC compression, noise, resampling, pitch-shift, and
+  room-impulse-response augmentations~\cite{hanzo2026zenvoice,sanroman2024audioseal}.
+  The watermark cannot be disabled by API callers; the matching verifier
+  (\texttt{hanzoai/zen-voice-detect}) is open-sourced under Apache-2.0.
+  \item \textbf{Consent Attestation \& No Silent Capture:} Per HIP-1410 and
+  HIP-1411 Security Considerations, voice cloning requires documented
+  voice-owner authorization and intended-use scope; local and browser runtimes
+  prohibit silent microphone activation or ambient stream sharing.
+  \item \textbf{Protected-Voice Blocklist \& \texttt{zen-guard}:} Reference
+  audio embeddings extracted by ECAPA-TDNN~\cite{desplanques2020ecapa} are
+  matched at inference time against protected-voice registries before
+  synthesis, while text scripts are screened by \texttt{zen-guard} against
+  scam/phishing/impersonation harms (HIP-0210)~\cite{hanzo2025hip0210}.
+  Deterministic policy ($\texttt{ALLOW} < \texttt{ASK} < \texttt{DENY}$)
+  remains authoritative over any Kai routing decision.
+  \item \textbf{C2PA + \texttt{ML-DSA-65} Provenance:} Every Studio voice asset
+  (\texttt{lib\_*}) binds its SHA-256 digest, model ID, speaker-profile hash,
+  script digest, and consent token reference into a C2PA~v2.1~\cite{c2pa2024spec}
+  manifest signed with NIST FIPS~204 \texttt{ML-DSA-65}
+  (HIP-0005)~\cite{nist2024fips204,hanzo2024hip0005}.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\columnwidth}{@{}L{1.5cm}L{2.0cm}Y@{}}
+\toprule
+\textbf{Bit Range} & \textbf{Field} & \textbf{Cryptographic / Forensic Role} \\
+\midrule
+Bits 1--32 & Model ID \& version & Binds exact \texttt{koe} checkpoint hash \\
+Bits 33--64 & Unix timestamp & Second-precision synthesis epoch \\
+Bits 65--96 & Caller fingerprint & Tenant / API key attribution token \\
+Bits 97--128 & Truncated HMAC & HMAC-SHA256 integrity over bits 1--96 \\
+\bottomrule
+\end{tabularx}
+\caption{Mandatory 128-bit imperceptible codec watermark payload embedded in Koe synthesized waveforms~\cite{hanzo2026zenvoice}.}
+\label{tab:koe-wm}
+\end{table}
+
+\section{Koe Model Card}
+\label{sec:modelcard}
+
+Table~\ref{tab:koe-card} presents the canonical structured Model Card for Koe.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}
+\begin{tabularx}{\textwidth}{@{}L{3.2cm}Y@{}}
+\toprule
+\textbf{Model Card Field} & \textbf{Specification} \\
+\midrule
+\textbf{Model Name \& IDs} & \textbf{Koe} --- canonical SKU \texttt{koe} (\texttt{koe-1}); aliases: \texttt{zen-voice}, \texttt{zen-voice-mini}, \texttt{zen3-tts}; ASR sibling lineage \texttt{zen3-asr*}, \texttt{zen-scribe}, \texttt{zen-dub-live} \\
+\textbf{Organization} & Hanzo AI, Inc.\ (\texttt{https://hanzo.ai}, \texttt{research@hanzo.ai}) \\
+\textbf{Modality} & Expressive Text-to-Speech (TTS), consented zero-shot voice cloning, streaming ASR, and word-level forced alignment \\
+\textbf{Architecture} & TTS: 12-lang G2P + 6L Phoneme Trans.\ + 3-level Hierarchical Speaker Encoder (HSE) + 12L Flow-Matching DiT Prosody Transfer (PTM) + streaming 8-RVQ HiFi-GAN Neural Codec Vocoder (24\,kHz). ASR: Causal 12.5\,tok/s RVQ encoder + CTC-Attention hybrid ($\lambda=0.3$) \\
+\textbf{Open-Weight Foundations} & Apache-2.0: \texttt{zenlm/zen3-tts*}, \texttt{zenlm/zen3-asr*}, \texttt{zenlm/zen-dub-live}, \texttt{hanzoai/zen-voice}; self-hosted on \texttt{engine.hanzo.ai/v1} (zero external voice egress) \\
+\textbf{License} & Apache-2.0 (model weights, inference \& watermark detector); \texttt{hanzoai/audio} \& \texttt{hanzoai/zen} dual \texttt{MIT OR Apache-2.0} \\
+\textbf{Inputs} & TTS: UTF-8 text \texttt{input}, \texttt{voice} preset or consented $\ge 3\text{ s}$ reference audio, optional emotion/style guidance, \texttt{response\_format} (\texttt{wav}/\texttt{mp3}/\texttt{opus}). ASR: 16\,kHz audio stream or file \\
+\textbf{Outputs} & TTS: 24\,kHz watermarked waveform (48\,kHz / $-14\text{ LUFS}$ in Studio mixes). ASR: UTF-8 transcript + rational word-level timestamps \\
+\textbf{API Endpoints} & \texttt{POST /v1/audio/voice}, \texttt{POST /v1/audio/speech}, \texttt{POST /v1/audio/transcriptions}; Studio \texttt{voice.speak} \\
+\textbf{Editor Integration} & Hanzo Sound (HIP-1411), Hanzo Audio DSP (HIP-1413), Hanzo Clips (HIP-1410), Hanzo Film (HIP-1408), Hanzo Studio (HIP-0506) \\
+\textbf{Routing \& Quality Gate} & Enso capability/ZDR router (HIP-0510/0511); Kai typed script/quality/escalation gates (\texttt{POST /v1/decisions}, HIP-1332); Policy (\texttt{ALLOW < ASK < DENY}) \\
+\textbf{Safety \& Provenance} & Mandatory 128-bit neural codec watermark; voice-owner consent gate; ECAPA-TDNN protected-voice blocklist; \texttt{zen-guard} (HIP-0210); C2PA~v2.1 + NIST FIPS~204 \texttt{ML-DSA-65} (HIP-0005) \\
+\textbf{Benchmark Status} & Prior \texttt{zen-voice} / ZAudio lineage archived; unified \texttt{koe-1} production MOS/WER/EER/latency suite: \textbf{Pending eval} \\
+\textbf{Known Limitations} & Not designed for singing synthesis (use \textbf{Uta}); references $< 3\text{ s}$ degrade speaker fidelity; cross-lingual cloning may exhibit accent drift; never invoked inside real-time DSP audio callbacks (HIP-1413) \\
+\textbf{Intended Use} & Studio narration, podcast/video voiceover, accessibility captions, transcript-driven video editing, consented dubbing, real-time voice assistants \\
+\textbf{Out-of-Scope / Prohibited} & Unconsented voice cloning, impersonation/vishing fraud, bypassing protected-voice blocklists or removing 128-bit watermarks, covert audio capture \\
+\bottomrule
+\end{tabularx}
+\caption{Canonical Model Card for \textbf{Koe} (\texttt{koe} / \texttt{koe-1}).}
+\label{tab:koe-card}
+\end{table*}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Koe delivers expressive neural speech synthesis, consented voice cloning, and
+word-aligned streaming ASR as a sovereign, Apache-2.0 foundation within the
+Hanzo Creative Suite. By pairing self-hosted inference on
+\texttt{engine.hanzo.ai/v1} with lock-free Rust DSP isolation (HIP-1413),
+twice-durable Studio pipelines (HIP-0506), always-on 128-bit codec watermarking,
+consent and blocklist enforcement, and post-quantum \texttt{ML-DSA-65} C2PA
+provenance, Koe provides production-grade voice capabilities built for both
+real-time performance and verifiable institutional trust.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

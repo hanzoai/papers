@@ -1,0 +1,643 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\usepackage{xcolor}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{microtype}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+\definecolor{hzamber}{rgb}{0.72,0.45,0.05}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\tcode}[1]{\texttt{\scriptsize #1}}
+\setlength{\emergencystretch}{3em}
+\setlength{\columnsep}{16pt}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{Oto: Synchronized Foley, UI Sound Design, and Spatial Ambisonics in the Hanzo Creative Suite}
+\author{Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \textit{Hanzo AI, Inc.} \textperiodcentered{} San Francisco, CA \\
+    \texttt{https://hanzo.ai}}
+\date{December 3, 2026 \quad Technical Report \& Model Card}
+
+\begin{document}
+
+% Cover page: raise multi-line title cleanly above the horizontal rule
+\title{\raisebox{0.6cm}{\parbox{10.8cm}{\centering\fontsize{16}{21}\selectfont\bfseries Oto: Synchronized Foley, UI Sound Design, and Spatial Ambisonics in the Hanzo Creative Suite}}}
+\hanzocoverpage
+
+% Restore standard title for \maketitle on page 2
+\title{Oto: Synchronized Foley, UI Sound Design, and Spatial Ambisonics in the Hanzo Creative Suite}
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \small\noindent
+  We present \textbf{Oto} (canonical SKU \code{oto}, aliases \code{oto-1},
+  \code{zen-foley}), the Foley, sound-effects (SFX), and spatial-audio
+  generation model of the Hanzo Creative Suite. Designed around permissive
+  Apache-2.0 open-weight multimodal latent flow-matching and audio-VAE
+  foundations and executed within Hanzo's pure-Rust inference and DSP stack
+  (\code{hanzo-engine}, \code{HIP-1413}), Oto synthesizes transient-accurate UI
+  accents, physical impacts, transitions, video-synchronized Foley cues, and
+  First-Order Ambisonics (FOA) spatial beds. Building on the earlier Zen-Foley
+  and Zen Audio Architecture research specifications, Oto unifies three
+  conditioning paths---text-to-SFX, causal sliding-window video-to-audio (V2A)
+  cross-attention aligned to visual motion onsets, and 3D directional B-format
+  Ambisonics encoding---above a shared $44.1$/$48\,\text{kHz}$ neural vocoder
+  and pure-Rust ITU-R BS.1770-4 loudness and true-peak limiter. We detail
+  Oto's integration across \code{POST /v1/audio/foley}, the unified internal
+  \code{ai\_media} plane, durable \code{POST /v1/studio/runs} graphs,
+  beat-aligned \code{POST /v1/frame} motion reveals ($0.0$--$0.1\,\text{s}$
+  motion-start lead), and real-time Hanzo Sound (\code{HIP-1411}) and Hanzo
+  Audio (\code{HIP-1413}) isolation contracts. All east-west service hops use
+  zero-copy Native Binary Pure-PQ ZAP (\code{0x82}--\code{0x84}) over
+  \code{ML-KEM-1024} and \code{ML-DSA-65}/\code{87} mutual TLS across
+  \code{.zt} addressing, every generated asset is signed with a FIPS~204
+  \code{ML-DSA-65} cryptographic provenance receipt, and prompts plus acoustic
+  envelopes are gated by \code{zen-guard} and deterministic safety limiters.
+  We maintain strict scientific honesty---reporting verified system contracts
+  and declared conformance gates with zero fabricated benchmark scores---and
+  conclude with a complete standalone Model Card.
+  \end{abstract}
+  \vspace{1.2em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Sound effects and Foley are the primary perceptual glue connecting visual
+motion to physical credibility. In product launch films, software UI demos,
+interactive games, and cinema post-production, a subtle mechanical switch click
+aligned to a terminal command reveal, a low-end riser anticipating a scene
+transition, or footsteps matched to a camera move makes visual cuts feel
+tangible. Conversely, a sound effect that lands even $100\,\text{ms}$ late,
+clips past $-1.0\,\text{dBTP}$, or carries mismatched spatial acoustics
+immediately breaks immersion.
+
+Traditional SFX workflows rely on static stock libraries that repeat
+identically across scenes and cannot adapt to exact shot timing or surface
+physics. Meanwhile, early neural video-to-audio models struggled with onset
+jitter, lacked deterministic loudness bounds, operated inside heavy Python
+stacks incompatible with multi-tenant low-latency APIs, and offered no
+cryptographic provenance or safety checks against deceptive emergency or
+weapon audio.
+
+\textbf{Oto} addresses these gaps as the dedicated SFX and Foley model of the
+Hanzo Creative Suite alongside \textbf{Koma} (video), \textbf{Iro} (image),
+\textbf{Koe} (voice), \textbf{Uta} (music), and \textbf{Mori} (3D assets and
+scenes)~\cite{hip0506}. Following Hanzo's Apache-2.0 / MIT foundation rule
+(\code{HIP-0506}~\S9, \code{HIP-1406}), Oto synthesizes micro-accents
+($0.2$--$3\,\text{s}$), long environmental soundscapes (up to $30\,\text{s}$),
+video-synchronized Foley, and 4-channel First-Order Ambisonics beds while
+integrating natively into Hanzo Studio, Hanzo Sound (\code{HIP-1411}), and
+Hanzo Audio (\code{HIP-1413}).
+
+\paragraph{Contributions.}
+This report and Model Card provides:
+\begin{enumerate}
+  \item \textbf{Tri-modal Foley architecture (\S\ref{sec:arch}):} Formal
+    specification of Oto's text-to-SFX, causal sliding-window V2A
+    synchronization, and First-Order Ambisonics (FOA) spatial encoding over
+    permissive open-weight latent flow-matching and HiFi-GAN foundations,
+    coupled with pure-Rust ITU-R BS.1770-4 metering.
+  \item \textbf{Production API, Studio, and \code{/v1/frame} wiring
+    (\S\ref{sec:studio}):} Exact route contracts (\code{POST /v1/audio/foley},
+    \code{ai\_media}), Studio durable graph composition with \code{/v1/frame}
+    keyframe beats and \code{uta} music beds, free-tier audio allowance policy,
+    and strict \code{HIP-1413} real-time DSP isolation.
+  \item \textbf{Zero-copy PQ ZAP, \code{ML-DSA-65}, and \code{zen-guard}
+    (\S\ref{sec:security}):} Post-quantum east-west binary audio transport,
+    cryptographic provenance receipts binding video/text inputs to output
+    digests, and semantic + acoustic safety gating.
+  \item \textbf{Honest verification and conformance protocol
+    (\S\ref{sec:conformance}):} Verified code contracts separated cleanly from
+    pending sealed-holdout AVSync, FAD, CLAP, and FOA evaluations, with zero
+    fabricated numbers.
+  \item \textbf{Standalone Model Card (\S\ref{sec:modelcard}):} Comprehensive
+    reporting of intended uses, acoustic hazards, IP governance, hardware
+    residency, and lifecycle controls~\cite{mitchell2019modelcards}.
+\end{enumerate}
+
+\section{Architecture and Spatial Audio Foundations}
+\label{sec:arch}
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  box/.style={rectangle, draw=hzslate, fill=hzblue!8, rounded corners=2pt,
+    minimum height=1.05cm, text width=2.55cm, align=center, font=\scriptsize},
+  enc/.style={box, fill=hzslate!10, draw=hzslate},
+  core/.style={box, fill=hzblue!15, draw=hzblue, thick, text width=3.45cm, minimum height=2.95cm},
+  dec/.style={box, fill=hzgreen!10, draw=hzgreen, text width=2.95cm, minimum height=1.20cm},
+  safe/.style={box, fill=hzred!8, draw=hzred, text width=2.50cm, minimum height=1.20cm},
+  arr/.style={-{Stealth[length=2.2mm]}, thick, hzslate}
+]
+  \node[safe] (guard) at (0, 1.05) {\textbf{zen-guard Gate}\\Text/SFX policy \&\\hazard filter};
+  \node[enc]  (txt)   at (3.55, 1.05) {\textbf{Text \& Cue Enc.}\\Semantic tags, material,\\attack/decay cues};
+  \node[enc]  (vid)   at (0, -1.05) {\textbf{Visual Sync Enc.}\\8\,fps ViT + temporal\\event tokens $e_v^{t'}$};
+  \node[enc]  (spat)  at (3.55, -1.05) {\textbf{Spatial Trajectory}\\Azimuth $\theta(t)$,\\elevation $\phi(t)$};
+
+  \node[core] (flow)  at (7.95, 0)
+    {\textbf{Multimodal Latent Flow /\\Diffusion Backbone}\\[4pt]
+     Causal V2A cross-attn ($W{=}0.5\,\text{s}$)\\
+     Audio latents @ $50\,\text{Hz}$ (64 ch)\\
+     Rectified-flow Euler ODE};
+
+  \node[dec]  (voc)   at (12.45, 1.05)
+    {\textbf{Audio VAE + HiFi-GAN}\\$44.1$/$48\,\text{kHz}$ stereo\\or FOA $(W,X,Y,Z)$};
+  \node[dec]  (dsp)   at (12.45, -1.05)
+    {\textbf{BS.1770-4 + Safety Limiter}\\$-1.0\,\text{dBTP}$ ceiling, DC HPF,\\\code{ML-DSA-65} receipt};
+
+  \draw[arr] (guard.east) -- (txt.west);
+  \draw[arr] (txt.east) -- ([yshift=1.05cm]flow.west);
+  \draw[arr] (spat.east) -- ([yshift=-1.05cm]flow.west);
+  \draw[arr] (vid.south) -- ++(0,-0.38) -| ([xshift=-0.45cm]flow.south);
+  \draw[arr] ([yshift=1.05cm]flow.east) -- (voc.west);
+  \draw[arr] (voc.south) -- (dsp.north);
+\end{tikzpicture}}
+\caption{Oto multimodal Foley and spatial SFX pipeline. Text prompts, optional
+sampled video event tokens, and spatial trajectory coordinates condition a
+continuous latent audio flow backbone decoded through a HiFi-GAN vocoder and
+pure-Rust ITU-R BS.1770-4 true-peak safety stage.}
+\label{fig:oto-arch}
+\end{figure*}
+
+\subsection{Permissive Open-Weight Foundation Lineage}
+
+Oto synthesizes lessons from open multimodal audio synthesis
+literature---including SpecVQGAN~\cite{iashin2021taming},
+Diff-Foley~\cite{luo2023difffoley}, FoleyCrafter~\cite{zhang2024foleycrafter},
+Synchformer~\cite{iashin2024synchformer}, and joint multimodal flow matching
+in MMAudio~\cite{cheng2025mmaudio}---together with Hanzo's internal Zen-Foley
+and Zen Audio Architecture designs. In accordance with \code{HIP-0506}~\S9 and
+\code{HIP-1406}, Oto's production runtime admits exclusively Apache-2.0 / MIT
+model weights and permissive pure-Rust DSP primitives (\code{hanzo-engine},
+\code{hanzo-audio}), sharing vocoder and loudness infrastructure with Uta.
+
+\subsection{Latent Audio Representation and Flow Backbone}
+
+Raw $44.1\,\text{kHz}$ or $48\,\text{kHz}$ waveform synthesis is intractable
+for low-latency interactive cues. Oto operates in the compact continuous latent
+space of a pretrained neural audio variational autoencoder (VAE) that compresses
+multi-band log-mel spectrograms into a $50\,\text{Hz}$ latent sequence
+($20\,\text{ms}$ per latent frame) with $C_z = 64$ channels, yielding an
+over-$40\times$ reduction in temporal dimensionality while preserving sharp
+percussive transients (clicks, glass breaks, mechanical switches) that
+coarse discrete codecs smear.
+
+Given noise $z_0 \sim \mathcal{N}(0, I)$ and target clean audio latent $z_1$,
+the backbone learns a conditional velocity field $v_\theta(z_t, t, c)$ along
+the linear flow trajectory $z_t = (1 - t) z_0 + t z_1$~\cite{lipman2023flow}:
+\begin{equation}
+  \mathcal{L}_{\text{FM}}(\theta) = \mathbb{E}_{t, z_0, z_1, c}\!\left[
+    \big\| v_\theta(z_t, t, c) - (z_1 - z_0) \big\|_2^2
+  \right],
+\end{equation}
+where $c = (c_{\text{text}}, c_{\text{vis}}, c_{\text{spat}})$ aggregates text,
+optional video, and optional spatial embeddings. Decoded latents map back to
+mel spectrograms and are reconstructed into PCM waveforms by a HiFi-GAN
+vocoder~\cite{kong2020hifigan}. Table~\ref{tab:oto-specs} summarizes the
+verified architectural contract.
+
+\begin{table}[t]
+\centering
+\caption{Oto architectural and runtime specification.}
+\label{tab:oto-specs}
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+\textbf{Component} & \textbf{Specification} \\
+\midrule
+Foundation Rule & Apache-2.0 / MIT open-weight lineage (\code{HIP-0506}~\S9) \\
+Canonical Modes & Text-to-SFX, Video-to-Audio (V2A), Spatial FOA \\
+Audio Latent Space & $50\,\text{Hz}$ temporal rate ($20\,\text{ms}$/frame), 64 ch \\
+Visual Sync Path & 8\,fps ViT frames + 4-layer temporal event encoder \\
+Sync Attention Window & Causal sliding window $|t - t'| \le W = 0.5\,\text{s}$ \\
+Spatial Representation & First-Order Ambisonics (4-ch B-format $W, X, Y, Z$) \\
+Waveform Vocoder & HiFi-GAN neural vocoder ($44.1$/$48\,\text{kHz}$) \\
+Duration Envelope & $0.2\,\text{s}$ UI micro-cues up to $30\,\text{s}$ beds \\
+Loudness \& Peak Gate & Pure-Rust ITU-R BS.1770-4 (\code{bs1770.rs}), $-1\,\text{dBTP}$ \\
+Timeline Anchor & Integer sample clock + rational timebase (\code{HIP-1406}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Causal Video-to-Audio (V2A) Synchronization}
+
+Video-conditioned Foley requires frame-accurate onset alignment without
+acausal artifacts. For a conditioning clip (e.g., a $24\,\text{fps}$ or
+$30\,\text{fps}$ \code{koma} shot or screen-captured UI interaction), Oto
+samples frames at $8\,\text{fps}$ through a lightweight vision transformer and
+aggregates motion boundaries with a 4-layer temporal transformer to produce
+visual event embeddings $\{e_v^{t'}\}$. Cross-attention couples each $50\,\text{Hz}$
+audio latent token $z^t$ to visual tokens within a bounded temporal window
+$W = 0.5\,\text{s}$:
+\begin{equation}
+  \tilde{z}^t = \text{CrossAttn}\!\big(z^t,\; \{e_v^{t'} : |t - t'| \le W\}\big).
+\end{equation}
+Bounding $W$ enforces tight onset locality for discrete collisions, footsteps,
+and UI state changes while preventing distant visual cuts from leaking spurious
+transients into quiet frames. In scripted motion-graphics pipelines (where
+timestamps are known analytically from a scene table), Studio aligns Oto cues
+to the \emph{start} of visual motion with a $0.0$--$0.1\,\text{s}$ perceptual
+lead rather than the motion endpoint.
+
+\subsection{First-Order Ambisonics (FOA) Spatial Rendering}
+
+For immersive film, VR, and game audio (\code{HIP-1411}, \code{HIP-1468}), Oto
+supports 4-channel First-Order Ambisonics (SN3D/FuMa B-format)~\cite{zotter2019ambisonics}.
+Given a monophonic synthesized event $S(t)$ and a time-varying 3D source
+trajectory with azimuth $\theta(t)$ and elevation $\phi(t)$ relative to the
+camera or listener frame, the four directional channels are encoded as:
+\begin{equation}
+\small
+\begin{aligned}
+  W(t) &= \tfrac{1}{\sqrt{2}} S(t), &
+  X(t) &= S(t)\cos\phi\cos\theta, \\
+  Y(t) &= S(t)\cos\phi\sin\theta, &
+  Z(t) &= S(t)\sin\phi.
+\end{aligned}
+\end{equation}
+FOA outputs rotate cleanly with listener head-tracking or virtual camera
+transforms without re-running neural synthesis and decode downstream to
+binaural HRTF headphones, stereo, or surround arrays inside Hanzo Audio
+(\code{HIP-1413}).
+
+\subsection{Acoustic Safety Limiting and BS.1770-4 Metering}
+
+Raw diffusion vocoders can occasionally emit DC bias, sub-audible infrasonic
+thumps, or unexpected digital overs ($>0\,\text{dBFS}$) on explosive SFX
+prompts. Every Oto waveform passes through a deterministic pure-Rust
+post-processing stage incorporating the ITU-R BS.1770-4~\cite{itu2015bs1770}
+K-weighting filters (\code{hanzo-engine/src/speech\_models/bs1770.rs}: high-shelf
+at $1681.97\,\text{Hz}$, $+4.0\,\text{dB}$; high-pass at $38.14\,\text{Hz}$)
+plus a brickwall true-peak limiter clamped strictly to $-1.0\,\text{dBTP}$,
+protecting downstream headphones, speakers, and broadcast loudness targets.
+
+\section{API Surface, Studio Runs, and \texttt{/v1/frame} Composition}
+\label{sec:studio}
+
+\subsection{Direct Endpoint, \texttt{ai\_media}, and Usage Policy}
+
+Callers generate Foley and UI sound effects via
+\code{POST https://api.hanzo.ai/v1/audio/foley}:
+\begin{lstlisting}[language=JSON,caption={Canonical \code{POST /v1/audio/foley} request payload.}]
+{
+  "model": "oto",
+  "prompt": "Crisp mechanical tactile switch click with subtle low-end thud",
+  "duration_sec": 1.2,
+  "response_format": "wav"
+}
+\end{lstlisting}
+Inside \code{hanzoai/cloud}, \code{cloud/apps/ai/\allowbreak media\_rpc.go} registers
+\code{POST /v1/audio/\allowbreak(speech|\allowbreak music|\allowbreak voice|\allowbreak foley)} on the internal \code{ai\_media}
+RPC plane, giving co-resident Zen inference first refusal on \code{oto} while
+routing tenant authorization and metering through the unified cloud control
+plane. In \code{cloud/apps/ai/limits}, \code{oto} is grouped with speech and
+transcription SKUs (\code{koe}, \code{oto}, \code{zen-voice*}, \code{zen-scribe*})
+for workspace allowance and free-tier daily cap enforcement, ensuring
+predictable budgets for interactive prototyping.
+
+\subsection{Durable Studio Runs and \texttt{/v1/frame} Beat Alignment}
+
+Within Hanzo Studio (\code{HIP-0506}~\cite{hip0506}), \code{oto}, \code{oto-1},
+and \code{zen-foley} are explicitly admitted on the Studio audio allowlists
+(\code{cloud/apps/studio/exec.go}). Figure~\ref{fig:oto-timeline} depicts how
+Oto pairs with \code{POST /v1/frame} typographic plates, \code{koma} video
+clips, and \code{uta} music beds inside a single durable \code{studio.run}
+workflow.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  x=0.88cm, y=0.78cm,
+  lbl/.style={font=\scriptsize\bfseries, anchor=east, text=hzslate}
+]
+  % Time axis (0 to 20s mapped to x=0..8)
+  \draw[-{Stealth[length=2mm]}, hzslate] (0,0) -- (8.7,0) node[right, font=\tiny]{$t$ (s)};
+  \foreach \x/\t in {0/0, 2/5, 4/10, 6/15, 8/20} {
+    \draw[hzslate] (\x,0.10) -- (\x,-0.10) node[below, font=\tiny]{\t};
+  }
+
+  % Visual Track
+  \node[lbl] at (-0.25,2.55) {Visual};
+  \draw[draw=hzblue, fill=hzblue!15, rounded corners=1.5pt] (0,2.25) rectangle (2.2,2.85)
+    node[midway, font=\tiny\bfseries]{\tcode{/v1/frame} Title};
+  \draw[draw=hzblue, fill=hzblue!8, rounded corners=1.5pt] (2.3,2.25) rectangle (5.9,2.85)
+    node[midway, font=\tiny\bfseries]{UI / \tcode{koma} Shot};
+  \draw[draw=hzblue, fill=hzblue!15, rounded corners=1.5pt] (6.0,2.25) rectangle (8.0,2.85)
+    node[midway, font=\tiny\bfseries]{\tcode{/v1/frame} Outro};
+
+  % Oto Track
+  \node[lbl] at (-0.25,1.55) {\code{oto} SFX};
+  \draw[draw=hzred, fill=hzred!15, rounded corners=1.5pt] (0.0,1.25) rectangle (0.85,1.85)
+    node[midway, font=\tiny\bfseries]{Hit};
+  \draw[draw=hzred, fill=hzred!15, rounded corners=1.5pt] (2.2,1.25) rectangle (3.15,1.85)
+    node[midway, font=\tiny\bfseries]{Click};
+  \draw[draw=hzred, fill=hzred!15, rounded corners=1.5pt] (4.7,1.25) rectangle (5.75,1.85)
+    node[midway, font=\tiny\bfseries]{Swell};
+  \draw[draw=hzred, fill=hzred!15, rounded corners=1.5pt] (5.9,1.25) rectangle (6.85,1.85)
+    node[midway, font=\tiny\bfseries]{Lock};
+
+  % Uta Track
+  \node[lbl] at (-0.25,0.60) {\code{uta} Bed};
+  \draw[draw=hzgreen, fill=hzgreen!12, rounded corners=1.5pt] (0.0,0.30) rectangle (8.0,0.90)
+    node[midway, font=\tiny\bfseries]{Soundtrack Bed (0.32 gain, $-14\,\text{LUFS}$ master)};
+
+  % Lead alignment guide lines
+  \draw[dashed, hzred!75] (2.28,1.85) -- (2.28,2.25);
+  \draw[dashed, hzred!75] (5.98,1.85) -- (5.98,2.25);
+\end{tikzpicture}}
+\caption{Beat-synchronized composition in Hanzo Studio. Restrained \code{oto}
+cues (3--6 per $20\,\text{s}$ cut) lead visual entrances from \code{/v1/frame}
+and \code{koma} by $0.0$--$0.1\,\text{s}$ over a ducked \code{uta} bed, mixed
+on rational timebases (\code{HIP-1406}).}
+\label{fig:oto-timeline}
+\end{figure}
+
+Studio enforces exact rational timebases (\code{HIP-1406}) rather than
+accumulating floating-point frame offsets, preventing drift between visual cuts
+and millisecond-accurate Foley cues. As with all Studio runs, each generated
+Foley clip is stored as an immutable Library asset (\code{lib\_*}), tracked via
+\code{GET /v1/studio/runs/\{id\}/events} (SSE), billed atomically once per part
+(\code{studio\_<run>\_<step>\_<item>}), and recovered cleanly from the durable
+\code{parts} table on worker restart.
+
+\subsection{Hanzo Sound (\texttt{HIP-1411}) and Hanzo Audio (\texttt{HIP-1413}) Boundary}
+
+Real-time audio mixing and interactive game audio cannot block on cloud
+inference. Under \code{HIP-1411}~\cite{hip1411} and \code{HIP-1413}~\cite{hip1413},
+Oto executes strictly as an asynchronous offline or pre-buffered stem generator
+via Tasks and Flow graphs. Once rendered and committed to the Library, Foley
+clips and FOA spatial stems play back inside Hanzo Audio's lock-free Rust DSP
+graph with bounded preallocated buffers, zero heap allocations in the audio
+callback, explicit sample-clock alignment, and non-blocking parameter rings for
+\code{@hanzo/ui/a2ui} (\code{HIP-1415}) mix inspectors.
+
+\section{Post-Quantum Transport, Provenance, and Safety Gating}
+\label{sec:security}
+
+\subsection{Pure-PQ ZAP Binary Transport}
+
+UI and Foley workflows frequently issue bursts of short $0.5$--$5\,\text{s}$
+cues ($88\,\text{KiB}$--$1.9\,\text{MiB}$ uncompressed WAV/FOA) during
+interactive storyboard iteration. Routing these bursts through HTTP/1.1+JSON
+base64 or gRPC sidecars inflates wire bytes by a third and introduces tail
+jitter. Inside Hanzo's production cluster, every east-west hop between
+\code{studio}, \code{ai\_media}, \code{hanzo-engine} GPU lanes, and Library S3
+storage uses \textbf{Native Binary PQ ZAP} (\code{0x82}/\code{0x83}/\code{0x84}
+aligned zero-copy framing) over Pure-PQ mTLS~1.3 (\code{ML-KEM-1024}~\cite{fips203},
+\code{ML-DSA-65}/\code{87}~\cite{fips204}) on \code{.zt} zero-trust
+addressing~\cite{hanzo_pq_zap}. Internal plaintext HTTP, gRPC, and NIST~P-256
+curves are disabled fail-closed (\code{ErrP256Forbidden}).
+
+\subsection{\texttt{ML-DSA-65} Cryptographic Provenance Receipts}
+
+Because realistic Foley can be misused to fabricate environmental evidence in
+video recordings, every asset produced by Oto is sealed into an immutable
+\code{creative\_revision} receipt (\code{HIP-1406}) signed with FIPS~204
+\code{ML-DSA-65} ($1{,}952\,\text{B}$ public key, $3{,}309\,\text{B}$
+signature)~\cite{fips204}:
+\begin{equation}
+\begin{aligned}
+  \sigma_{\text{foley}} = \text{ML-DSA-65.Sign}_{sk}\!\Big(&
+    H(\text{wav}) \parallel H(\text{prompt}) \\
+    &\parallel H(\text{video}) \parallel \text{model\_id} \parallel \text{seed} \parallel \tau \Big),
+\end{aligned}
+\end{equation}
+binding output audio bytes, text prompt, optional conditioning video hash,
+pinned model digest, seed, and UTC timestamp. Downstream editors, Studio
+reviewers, and external publication connectors verify $\sigma_{\text{foley}}$
+against the exact revision hash before approval (\code{HIP-0506}~\S5).
+
+\subsection{\texttt{zen-guard} Safety Gating and Acoustic Hazard Controls}
+
+Oto enforces layered semantic and signal-level safety gates:
+\begin{enumerate}
+  \item \textbf{Pre-generation \code{zen-guard} classification:} Prompts and
+    conditioning video captions are evaluated by \code{zen-guard}
+    (\code{zenlm/zen-guard}) across violence/gore, non-consensual sexual
+    content, harassment, self-harm, illegal weapons, and jailbreak attempts.
+  \item \textbf{Deceptive emergency and voice-spoofing blocks:} Requests
+    targeting realistic emergency-broadcast tones (EAS/SAME headers), law-enforcement
+    siren spoofing for public disruption, or unauthorized human speech/voice
+    impersonation are rejected fail-closed; spoken narration is explicitly
+    routed to consent-gated \code{koe} (\code{HIP-1411}).
+  \item \textbf{Signal-level acoustic safety:} Deterministic post-processing
+    enforces DC removal, $-1.0\,\text{dBTP}$ true-peak ceiling, and ultrasonic /
+    high-SPL pure-tone clamping so generated assets cannot act as hearing-damage
+    or hardware-resonance payloads.
+\end{enumerate}
+
+\section{Conformance, Verification, and Honest Evaluation Protocol}
+\label{sec:conformance}
+
+Consistent with \code{HIP-1406} and Hanzo scientific honesty standards, this
+report reports \textbf{zero fabricated AVSync, MOS, FAD, or AudioSet scores}
+for Oto. Table~\ref{tab:oto-conformance} distinguishes verified production
+code contracts from the declared evaluation protocol required before publishing
+empirical quality scorecards.
+
+\begin{table*}[t]
+\centering
+\caption{Oto verification status: verified system contracts vs.\ declared conformance and perceptual evaluation protocol (zero fabricated benchmark scores).}
+\label{tab:oto-conformance}
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}L{2.25cm}L{2.70cm}L{1.80cm}L{2.35cm}Y@{}}
+\toprule
+\textbf{Dimension} & \textbf{Metric / Gate} & \textbf{Status} & \textbf{Authority} & \textbf{Verification Scope \& Reference Methodology} \\
+\midrule
+Route \& Plane Wiring & \tcode{POST /v1/audio/\allowbreak foley} regex & \textcolor{hzgreen}{\textbf{In-Tree Code}} & \tcode{media\_rpc.go} & Exposed on \tcode{ai\_media} plane with co-resident Zen first refusal \\
+Allowlist \& Quotas & Studio allowlist + free-tier cap & \textcolor{hzgreen}{\textbf{In-Tree Test}} & \tcode{exec.go}, \tcode{limits\_test.go} & \tcode{oto}, \tcode{oto-1}, \tcode{zen-foley} gated by Studio pricing and daily caps \\
+Loudness \& Peak Gate & ITU-R BS.1770-4 + $-1\,\text{dBTP}$ & \textcolor{hzgreen}{\textbf{In-Tree Impl.}} & \tcode{bs1770.rs} & Deterministic K-weighting filters and brickwall peak clamping \\
+Real-Time DSP Gate & 0 underruns / 30\,min, p99 $<50\%$ & \textcolor{hzblue}{\textbf{HIP Gate}} & \tcode{HIP-1413} & $48\,\text{kHz}$ / 256-frame callback budget; zero network/model I/O in callback \\
+Studio Durability & Crash/retry idempotency & \textcolor{hzgreen}{\textbf{In-Tree Test}} & \tcode{apps/studio} & \tcode{TestARunKilled\allowbreak MidStepResumes} proves single commit and single debit \\
+Temporal Sync & Onset alignment error (ms) $\downarrow$ & \textcolor{hzamber}{\textbf{Eval Protocol}} & \cite{iashin2024synchformer,chen2020vggsound} & Pending sealed-holdout AVSync / VGGSound discrete-impact onset evaluation \\
+Semantic \& Fidelity & FAD $\downarrow$, CLAP $\uparrow$, AudioSet & \textcolor{hzamber}{\textbf{Eval Protocol}} & \cite{kilgour2019fad,wu2023clap,gemmeke2017audioset} & Pending evaluation across UI SFX, impacts, and environmental ambiences \\
+Spatial Localization & FOA azimuth/elevation error $\downarrow$ & \textcolor{hzamber}{\textbf{Eval Protocol}} & \cite{zotter2019ambisonics} & Pending blind binaural HRTF localization test against ground-truth trajectories \\
+Perceptual MOS & Audio engineer blind rating (1--5) & \textcolor{hzamber}{\textbf{Eval Protocol}} & \tcode{HIP-0506}~\S8 & Naturalness, visual appropriateness, transient crispness, mix readiness \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\paragraph{Reproducibility discipline.}
+Published future scorecards for Oto MUST report exact checkpoint SHA-256
+digests, conditioning mode (text-only vs.\ V2A), video sampling rate, step
+count, audio sample rate, channel layout (stereo vs.\ FOA), hardware device,
+and evaluation date. Prior academic baselines such as Diff-Foley~\cite{luo2023difffoley},
+FoleyCrafter~\cite{zhang2024foleycrafter}, and MMAudio~\cite{cheng2025mmaudio}
+establish evaluation methodology and are never conflated with Oto runtime
+measurements.
+
+\section{Model Card: Oto}
+\label{sec:modelcard}
+
+This standalone Model Card follows Mitchell et~al.~\cite{mitchell2019modelcards}
+and the Hanzo Creative conformance contracts (\code{HIP-0506}, \code{HIP-1406},
+\code{HIP-1411}, \code{HIP-1413}).
+
+\subsection{Model Details}
+
+Table~\ref{tab:oto-card} lists Oto's canonical metadata and runtime contracts.
+
+\begin{table}[t]
+\centering
+\caption{Oto Standalone Model Card Summary.}
+\label{tab:oto-card}
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+\textbf{Field} & \textbf{Specification} \\
+\midrule
+Canonical Model ID & \code{oto} (versioned alias \code{oto-1}) \\
+Compatibility Alias & \code{zen-foley} \\
+Developer & Hanzo AI Research (\code{Hanzo AI, Inc.}) \\
+Contact & \code{research@hanzo.ai} \textperiodcentered{} \code{https://hanzo.ai} \\
+Model Type & Multimodal latent flow-matching SFX / Foley \\
+Foundation License & Apache-2.0 / MIT permissive foundation \\
+Execution Engine & Pure Rust (\code{hanzo-engine} + \code{HIP-1413} DSP) \\
+Primary API & \code{POST /v1/audio/foley} \\
+Studio Integration & \code{POST /v1/studio/runs}, \code{video.edit} mix \\
+Internal Transport & Native Binary PQ ZAP (\code{ML-KEM-1024}) \\
+Provenance Signing & FIPS~204 \code{ML-DSA-65} receipt per asset \\
+Safety Gate & \code{zen-guard} + acoustic peak/hazard limiter \\
+Output Format & $44.1$/$48\,\text{kHz}$ WAV/PCM (stereo or 4-ch FOA) \\
+Release Date & December 3, 2026 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Intended Uses and Out-of-Scope Uses}
+
+\paragraph{Primary intended uses.}
+\begin{itemize}
+  \item Tactile UI clicks, risers, impacts, and transition accents synchronized
+    to \code{/v1/frame} plates and product demo captures in Hanzo Studio.
+  \item Video-conditioned Foley and ambient soundscapes for film post-production
+    and accessibility audio-description enrichment.
+  \item Procedural and spatial First-Order Ambisonics stems exported to Hanzo
+    Sound (\code{HIP-1411}) and Hanzo Games (\code{HIP-1468}).
+\end{itemize}
+
+\paragraph{Out-of-scope and prohibited uses.}
+\begin{itemize}
+  \item Fabricating deceptive forensic, surveillance, or news-event audio
+    presented as authentic field recordings without provenance disclosure.
+  \item Synthesizing emergency alert signals (EAS/SAME), fire/police sirens
+    for public disruption, or hearing-damaging high-SPL pure-tone payloads.
+  \item Human dialogue synthesis or voice cloning (delegated strictly to
+    consent-gated \code{koe}) or blocking real-time audio callbacks.
+\end{itemize}
+
+\subsection{Data, Licensing, and Attribution}
+
+Oto adheres strictly to \code{HIP-0506}~\S1 and~\S9: only permissively licensed
+open-weight foundations (Apache-2.0 / MIT) and audited sound-design corpora
+with clear redistribution rights are admitted. All upstream copyright notices
+and attributions remain preserved in legal manifests. Tenant-uploaded video
+clips and prompts are isolated by IAM and PostgreSQL RLS, expire per workspace
+retention policy, and are never used for unauthorized retraining.
+
+\subsection{Limitations and Mitigations}
+
+\begin{itemize}
+  \item \textbf{Multi-source overlap density:} Complex scenes with five or more
+    simultaneous impacts can cause spectral masking. \emph{Mitigation:}
+    Generate discrete cues per visual beat (3--6 restrained hits per
+    $20\,\text{s}$ cut) and composite on separate tracks in Hanzo Sound or
+    \code{video.edit}.
+  \item \textbf{Micro-timing sensitivity on UI cuts:} Visually abrupt cuts
+    reveal onset lags above $\sim 40\,\text{ms}$. \emph{Mitigation:} Trim
+    leading silence deterministically and align cues $0.0$--$0.1\,\text{s}$
+    ahead of visual motion on rational timelines.
+  \item \textbf{Out-of-distribution physical materials:} Unusual composite
+    materials may default to generic impact timbres. \emph{Mitigation:} Specify
+    explicit physical descriptors (surface, striker, room reverb, duration) in
+    the prompt.
+  \item \textbf{Spatial elevation ambiguity:} First-Order Ambisonics has
+    broader vertical directivity than higher-order arrays. \emph{Mitigation:}
+    Pair FOA cues with room impulse responses and listener HRTF rendering in
+    Hanzo Audio (\code{HIP-1413}).
+\end{itemize}
+
+\subsection{Hardware Placement, Residency, and Security}
+
+Oto executes inside isolated managed worker containers via \code{hanzod} and
+\code{containerd}/K3s with explicit memory and timeout bounds
+(\code{HIP-0506}~\S7). Local-only and residency-constrained projects fail
+closed on placement mismatch rather than silently escalating to external
+clusters. Untrusted video/audio parsers run in bounded sandboxes tested against
+decompression bombs and malformed containers, with zero ambient credentials.
+
+\subsection{Ethics, Provenance, and Lifecycle Governance}
+
+Every generated asset is cryptographically bound via \code{ML-DSA-65} to its
+input hashes, pinned model version, and Studio revision. Approvals and external
+publications validate exact output hashes; any re-generation or trim invalidates
+stale approvals (\code{HIP-0506}~\S5). Model updates, alias promotions, and
+retirements follow \code{HIP-0511}.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Oto brings transient-accurate SFX, video-synchronized Foley, and First-Order
+Ambisonics spatial sound into the unified Hanzo Creative Suite with production
+rigor. By combining permissive Apache-2.0 open-weight latent flow foundations,
+pure-Rust ITU-R BS.1770-4 acoustic safety limiting, doubly durable Studio and
+\code{/v1/frame} beat composition, strict \code{HIP-1413} real-time callback
+isolation, zero-copy Pure-PQ ZAP transport, \code{ML-DSA-65} cryptographic
+provenance, and \code{zen-guard} screening, Oto turns generative sound design
+into an editable, auditable creative primitive. Upcoming milestones include
+publishing sealed-holdout AVSync, FAD, CLAP, and binaural FOA evaluations and
+expanding native GPU-resident Flow graph execution.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

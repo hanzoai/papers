@@ -19,7 +19,7 @@ One way, and it runs on our own stack:
 
 **git.hanzo.ai is canonical; GitHub is a mirror, and refs travel forge to
 GitHub, not the other way.** The forge holds a push mirror on this repo that
-sends `main` to github.com on commit. There is no path back: `.github/workflows/`
+sends `main` to github.com on commit. There is no path back: `.hanzo/workflows/`
 holds no workflow at all — `bb8ad96` ("ci: drop the Gitea mirror-sync nudge")
 removed the `sync.yml` that used to nudge the forge to pull.
 

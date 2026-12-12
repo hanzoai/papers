@@ -4,6 +4,110 @@ import { siteConfig } from '@/config/papers'
 import { Header } from '@/components/Header'
 import { Footer } from '@/components/Footer'
 
+// Product links are editorial context, not additional scientific claims.
+const applications: Record<string, [string, string, string]> = {
+  "hanzo-adaptive-hotpath": [
+    "Evaluate inference performance",
+    "Compare measured latency and throughput before choosing an inference runtime.",
+    "/benchmarks"
+  ],
+  "zen6-ternary-qat": [
+    "Run Zen on your hardware",
+    "Explore open-weight releases and their deployment options.",
+    "/zen"
+  ],
+  "kai-decision-model": [
+    "Give your agents a decision model",
+    "Explore Kai for bounded decisions and policy-aware agent workflows.",
+    "/kai"
+  ],
+  "hanzo-context-memory": [
+    "Build agents with persistent context",
+    "Explore Hanzo Dev and the tools for building agents that maintain context.",
+    "/dev"
+  ],
+  "hanzo-ai-chain": [
+    "Explore decentralized AI compute",
+    "Learn about the network architecture and current participation options.",
+    "/network"
+  ],
+  "hanzo-cloud-economics": [
+    "Plan a sovereign deployment",
+    "Discuss your infrastructure, data residency and migration requirements.",
+    "/enterprise"
+  ],
+  "hanzo-native-stack-thesis": [
+    "Explore private AI",
+    "Choose models and deployment options for your own hardware.",
+    "/zen"
+  ],
+  "hanzo-rocm-inference": [
+    "Evaluate local inference",
+    "Explore models and hardware deployment options.",
+    "/zen"
+  ],
+  "hanzo-cross-backend-inference": [
+    "Compare inference options",
+    "Review measured performance across hardware and runtimes.",
+    "/benchmarks"
+  ],
+  "hanzo-native-training": [
+    "Plan private model training",
+    "Explore training and deployment options with Hanzo.",
+    "/enterprise"
+  ],
+  "hanzo-continuous-learning-privacy": [
+    "Keep intelligence under your control",
+    "Explore private deployment options for your organization.",
+    "/enterprise"
+  ],
+  "hanzo-platform-infra-desktop": [
+    "Run AI on your own device",
+    "Explore desktop and local model options.",
+    "/download"
+  ],
+  "hanzo-unified-tenant-cloud": [
+    "Deploy AI with tenant isolation",
+    "Discuss private and sovereign deployment requirements.",
+    "/enterprise"
+  ],
+  "refutation-driven-perf": [
+    "Evaluate real performance",
+    "Review benchmark workloads, baselines and limitations.",
+    "/benchmarks"
+  ],
+  "evolutionary-schedule-search": [
+    "Explore inference performance",
+    "Compare the measured workloads and methodology.",
+    "/benchmarks"
+  ],
+  "hanzo-router": [
+    "Choose models by workload",
+    "Explore Enso routing for quality, latency and cost.",
+    "/enso"
+  ],
+  "hanzo-dormant-agents": [
+    "Plan your agent workforce",
+    "Explore tools for building and operating agent workflows.",
+    "/dev"
+  ],
+  "hanzo-multi-hop-retrieval": [
+    "Build better retrieval workflows",
+    "Explore agent development tools; this paper reports a negative result, not a product guarantee.",
+    "/dev"
+  ],
+  "locomo-subject-scope": [
+    "Evaluate memory retrieval",
+    "Explore agent development tools and benchmark evidence.",
+    "/dev"
+  ],
+  "network-whitepaper": [
+    "Explore the network",
+    "Learn about decentralized compute and current network participation options.",
+    "/network"
+  ]
+}
+
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
 
 export function generateStaticParams() {
@@ -21,6 +125,12 @@ export default async function PaperPage({
   if (!paper) {
     notFound()
   }
+
+  const [action, explanation, destination] = applications[paper.id] ?? [
+    'Explore Hanzo', 'Discover the products and research behind Hanzo.', '/'
+  ]
+  const productUrl = new URL(destination, 'https://hanzo.ai')
+  productUrl.search = new URLSearchParams({ utm_source: 'papers.hanzo.ai', utm_medium: 'research', utm_campaign: paper.id, utm_content: 'application' }).toString()
 
   // External pdfUrl (http) stays as-is; site-hosted ('/pdfs/...') gets basePath.
   const pdfHref = paper.pdfUrl.startsWith('http')
@@ -124,6 +234,16 @@ export default async function PaperPage({
                 ))}
               </div>
             )}
+
+            <aside className="mb-8 rounded-lg border border-border p-5" aria-label="Apply this research">
+              <p className="text-xs font-mono text-muted-foreground uppercase tracking-wide">From research to application</p>
+              <h2 className="mt-2 text-xl font-semibold">{action}</h2>
+              <p className="mt-2 text-sm text-muted-foreground">{explanation}</p>
+              <div className="mt-4 flex flex-wrap gap-3 items-center">
+                <a href={productUrl.toString()} className="inline-flex items-center rounded-md bg-foreground text-background px-4 py-2 text-sm font-medium">{action} →</a>
+                <a href="https://hanzo.ai/benchmarks" className="text-sm underline underline-offset-4">See evidence and methodology</a>
+              </div>
+            </aside>
 
             <div className="rounded-lg border border-border/60 overflow-hidden bg-card">
               <object

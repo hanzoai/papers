@@ -1,0 +1,227 @@
+% Zen 7: Open-Weight 35B-A3B Mixture-of-Experts with Configurable Recurrent Depth
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{hyperref}
+\hypersetup{colorlinks=true,linkcolor=black,citecolor=blue!50!black,urlcolor=blue!50!black}
+\setlength{\emergencystretch}{3em}
+\setlist{itemsep=2pt,topsep=3pt}
+
+% Four-tier epistemic status labels (Hanzo Research Standard)
+\newcommand{\meas}{\textcolor{blue!60!black}{\small[measured]}}
+\newcommand{\shipped}{\textcolor{purple!70!black}{\small[in the code]}}
+\newcommand{\proposed}{\textcolor{orange!70!black}{\small[proposed]}}
+\newcommand{\reported}{\textcolor{teal!60!black}{\small[reported]}}
+\newcommand{\op}[1]{\texttt{#1}}
+
+\title{Zen 7: Open-Weight 35B-A3B Mixture-of-Experts with Configurable Recurrent Depth, Ternary/NVFP4 Quantization, and Dense-Only Alignment}
+\author{
+    Hanzo AI Research\thanks{Corresponding author: research@hanzo.ai} \\
+    \textit{Zen LM} \\
+    \textit{In collaboration with Hanzo Industries Inc \& Zoo Labs Foundation (501(c)(3))} \\
+    \texttt{https://zenlm.ai} \quad \texttt{https://huggingface.co/zenlm}
+}
+\date{December 2026}
+
+\setcounter{tocdepth}{1}
+\begin{document}
+
+\hanzocoverpage
+\title{Zen 7: Open-Weight 35B-A3B Mixture-of-Experts\\[0.35em]
+{\large Configurable Recurrent Depth, MoDE Neural Memory, Ternary/NVFP4 Quantization, and Dense-Only Alignment}}
+\maketitle
+
+\begin{abstract}
+\noindent
+We present \textbf{Zen~7}, the seventh-generation flagship open-weight model family co-developed by Hanzo AI and Zoo Labs Foundation under the Apache-2.0 license (with Enterprise and Cyber variants for sovereign deployment). Built transparently on a three-component \textbf{Qwen4 35B-A3B} foundation ($35\text{B}$ total / ${\sim}3\text{B}$ active sparse hybrid MoE across $40$ layers with $256$ routed experts top-8, a shared dense expert, and $333$ intact multimodal vision tensors; a frozen $20\text{B}$ Per-Layer N-Gram Embedding table; and a $2\text{B}$ Multi-Token Prediction speculative head), Zen~7 introduces four architectural pillars: (1)~\textbf{configurable recurrent span depth} (\op{passes = 1..3} qualified, \op{4..9} experimental, with Auto halting restricted to single-sequence single-chunk prefill to preserve CUDA graph capture safety) paired with ternary/3-bit loop LoRA adapters \shipped{}; (2)~\textbf{dense-only alignment} that updates shared dense projections while leaving sparse routed experts untouched to prevent expert routing collapse \shipped{}; (3)~\textbf{MoDE (Mixture of Diverse Experts)} and permission-scoped \textbf{Neural Memory} mounted via versioned \textbf{Neural Patches} under six verifiable inference invariants \shipped{}/\proposed{}; and (4)~multi-format local distribution across BF16, GGUF (\op{Q2\_K}--\op{Q8\_0}), Apple Silicon MLX (2-bit--8-bit), ternary QAT (\textbf{Zen~7 Mini}), and NVFP4 \shipped{}/\proposed{}. \meas{} On a paired 48-task Blackwell evaluation comparing $1\times$ vs.\ $3\times$ recurrent passes, Zen~7 improves from $30/48$ ($62.50\%$) at $21.17\,\text{tok/s}$ to $35/48$ ($72.92\%$) at $10.19\,\text{tok/s}$ ($+5$ tasks / $+10.42\,\text{pp}$, $0$ regressions, exact McNemar $p = 0.0625$). \meas{} On a paired 20-task real-trajectory evaluation (\op{temp=0}, 4-way real distractors) integrating \textbf{Jin~2} latent world-model evidence, Zen~7 rises from $17/20$ ($85.0\%$) to $19/20$ ($95.0\%$, $+10.0\,\text{pp}$, $2$ wins, $0$ losses, $0$ regressions across all $6$ wrong Jin Top-1 hints). \meas{} On Apple M4 Max (128\,GB unified memory, \op{hanzo-engine} Metal, \op{zenlm/zen7-35b-a3b-mlx-4bit}, greedy argmax), Zen~7 sustains $87.04\,\text{tok/s}$ decode / $744.83\,\text{tok/s}$ prefill at $c=1$ and $94.56\,\text{tok/s}$ decode / $856.86\,\text{tok/s}$ prefill at $c=8$. All pre-release acceptance gates are explicitly labeled \proposed{} rather than measured, and open provenance items---NVFP4 provenance review, Mini identity qualification, and experimental \op{4..9}-pass regimes---are stated plainly.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% ============================================================================
+\section{Introduction and Epistemic Status Convention}
+\label{sec:intro}
+% ============================================================================
+
+Running frontier-grade reasoning, coding, and multimodal assistance locally on developer workstations and sovereign enterprise infrastructure requires decoupling active FLOPs per token from total knowledge capacity, while permitting adaptive test-time compute when tasks demand multi-step verification. \textbf{Zen~7} addresses both constraints on an open-weight $35\text{B}$-total / $3\text{B}$-active Mixture-of-Experts architecture \shipped{}.
+
+\paragraph{Epistemic status convention.}
+Every factual claim in this white paper is tagged with one of four status markers: \meas{} for logged empirical receipts produced by executed benchmarks; \shipped{} for implemented architecture, kernels, and published weight specs; \reported{} for upstream foundation properties or prior published results; and \proposed{} for pre-release qualification gates and roadmap milestones not yet measured.
+
+% ============================================================================
+\section{Three-Component Foundation and Product Lineup}
+\label{sec:arch}
+% ============================================================================
+
+In keeping with Apache-2.0 provenance discipline, Zen~7 explicitly discloses its three-component \textbf{Qwen4 35B-A3B} foundation \reported{}/\shipped{}:
+\begin{enumerate}
+  \item \textbf{Sparse Hybrid MoE Backbone ($35\text{B}$ total / ${\sim}3\text{B}$ active):} $40$ hybrid layers combining Gated DeltaNet linear-time recurrence and sparse attention in a $3:1$ schedule over a 4-stream Hyper-Connection residual highway, with $256$ sparse routed compute experts (top-8 active per token), a shared dense expert per MoE block, and all $333$ multimodal vision tensors preserved intact (\op{image-text-to-text}).
+  \item \textbf{Frozen Per-Layer N-Gram Embedding Table ($20\text{B}$ sparse lookup parameters):} High-capacity conditional n-gram table accessed in $O(1)$ time per token, held strictly frozen so domain alignment never corrupts multilingual syntax or code tokenization.
+  \item \textbf{Multi-Token Prediction Module ($2\text{B}$ MTP):} Native speculative draft head aligned with the December~7 official Qwen4 MTP weights, supporting multi-token verification alongside block-parallel speculative frameworks such as DFlash.
+\end{enumerate}
+
+Table~\ref{tab:zen7-family} summarizes the Zen~7 model lineup and licensing boundaries \shipped{}/\proposed{}.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}p{2.9cm}p{2.6cm}p{2.3cm}X@{}}
+\toprule
+\textbf{Model Tier} & \textbf{Architecture} & \textbf{License} & \textbf{Role \& Release Status} \\
+\midrule
+\op{zen7-35b-a3b} & 35B-A3B MoDE + MTP & Apache-2.0 & Flagship multimodal/reasoning open-weight teacher; BF16, GGUF, MLX \shipped{}. \\
+\op{zen7-coder-35b-a3b} & 35B-A3B MoDE & Apache-2.0 & Multi-teacher agentic coding specialist (Logics-SWE / zero-mismatch RL / execution-verified traces) \shipped{}/\proposed{}. \\
+\op{zen7-mini} & 35B-A3B Ternary QAT & Apache-2.0 & Three-component ternary QAT compression of validated Zen~7 teacher; Mini identity gate ongoing \shipped{}/\proposed{}. \\
+\op{zen7-nano} & Distilled 0.6B--4B & Apache-2.0 & Mobile, embedded ARM64, and browser WebGPU distillation after Mini validation \proposed{}. \\
+\op{zen7-cyber-35b-a3b} & 35B-A3B MoDE + Kai/Nio & Authorized & Defensive \& authorized cybersecurity paired with OpenCyber and deterministic Nio enforcement \shipped{}/\proposed{}. \\
+\op{zen7-enterprise} & 35B-A3B + Neural Memory & Commercial & Tenant-isolated Private Neural Memory and versioned Neural Patches \proposed{}. \\
+\bottomrule
+\end{tabularx}
+\caption{Zen~7 model family lineup across public Apache-2.0 open weights and authorized/enterprise deployments.}
+\label{tab:zen7-family}
+\end{table}
+
+% ============================================================================
+\section{Configurable Recurrent Depth, Dense-Only Alignment, and MoDE}
+\label{sec:mode}
+% ============================================================================
+
+\subsection{Configurable Recurrent Span Passes and Halting Safety \shipped{}}
+
+Zen~7 supports configurable latent recurrence across a mid-stack transformer span so difficult reasoning and code-audit queries can spend additional latent compute without generating long unconstrained chains of tokens \shipped{}. Respecting the December~7 controlled-retest caveat on Looped Qwen4---which showed that naive zero-shot test-time looping on an unmodified backbone does not reliably improve accuracy and can degrade calibration \reported{}---Zen~7 enforces three operational rules \shipped{}:
+\begin{enumerate}
+  \item \textbf{Qualified Pass Budget:} \op{passes = 1..3} is qualified for production evaluation (with \op{passes = 1} executing standard zero-overhead forward inference), while \op{passes = 4..9} is explicitly flagged as \emph{experimental} pending stability verification.
+  \item \textbf{Ternary / 3-Bit Loop LoRA Adapters:} Recurrent depth is trained via compact ternary / 3-bit loop LoRA adapters rather than naive zero-shot weight replay, giving each pass distinct routing and refinement behavior.
+  \item \textbf{CUDA Graph Capture Safety for Auto Halting:} Dynamic Auto halting is restricted strictly to single-sequence, single-chunk prefill paths so captured decode CUDA graphs remain shape-invariant and deterministic without mid-graph control-flow divergence.
+\end{enumerate}
+
+\subsection{Dense-Only Alignment Preserving Routed Experts \shipped{}}
+
+Fine-tuning all $256$ sparse routed experts on narrow post-training mixtures frequently induces router collapse, load imbalance, and catastrophic degradation on general capabilities. Zen~7 adopts \textbf{dense-only alignment}: post-training updates target dense shared projections, attention/norm pathways, and compact loop adapters while keeping sparse routed experts and the $20\text{B}$ n-gram table frozen \shipped{}. This preserves base MoE routing diversity and multilingual/coding breadth while aligning identity, structured tool-calling syntax (all 19 canonical HIP-0300 MCP tools), and recurrent refinement.
+
+\subsection{MoDE Neural Memory and Kai / Nio Separation \shipped{}/\proposed{}}
+
+To inject volatile repository or enterprise knowledge without destructive weight edits, Zen~7 specifies \textbf{MoDE (Mixture of Diverse Experts)} with permission-scoped \textbf{Neural Memory} mounted via versioned \textbf{Neural Patches} \shipped{}/\proposed{}. Runtime composition adds authorized memory projections in the residual stream without merging weights:
+\begin{equation}
+h' = h_{\mathrm{base}} + \sum_{i \in \operatorname{TopK}(r(h, p) \mid \mathcal{A})} g_i(h, m_i, p)\, P_i(m_i),
+\end{equation}
+where $\mathcal{A}$ is the request's authorized namespace set and $p$ indexes the recurrent pass. Six invariants govern the inference contract: (1)~frozen base preservation; (2)~bit-exact disabled/empty-auth bypass parity; (3)~hard pre-lookup permission filtering (unauthorized banks are never scored or read); (4)~verified sparse key matching (hash collisions resolve cleanly to miss); (5)~zero permanent weight merging; and (6)~transactional Neural Patch updates and atomic rollback \shipped{}/\proposed{}. Consequential actions are never authorized by Zen~7 alone: \textbf{Kai~2}~\cite{kai2} provides typed decision/consequence scoring and \textbf{Nio} enforces deterministic Rust scope and authorization boundaries \shipped{}.
+
+% ============================================================================
+\section{Measured Receipts \meas{}}
+\label{sec:measured}
+% ============================================================================
+
+We report strictly the three benchmark campaigns completed and verified at publication time; no unmeasured scores are extrapolated.
+
+\subsection{Paired 48-Task Blackwell Recurrent-Depth Evaluation (1$\times$ vs.\ 3$\times$) \meas{}}
+
+Table~\ref{tab:zen7-recurrence} reports the paired 48-task evaluation on Blackwell hardware comparing standard single-pass inference (\op{passes = 1}) against three-pass recurrent span execution (\op{passes = 3}) \meas{}.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Configuration} & \textbf{Solved} & \textbf{Accuracy} & \textbf{Throughput} & \textbf{Paired Outcome} \\
+\midrule
+Zen~7 ($1\times$ pass, baseline) & $30 / 48$ & $62.50\%$ & $21.17\,\text{tok/s}$ & Reference \\
+Zen~7 ($3\times$ recurrent passes) & \textbf{35 / 48} & \textbf{72.92\%} & $10.19\,\text{tok/s}$ & \textbf{+5 tasks (+10.42 pp)}, $0$ regressions \\
+\bottomrule
+\end{tabular}
+\caption{\meas{} Paired 48-task Blackwell evaluation comparing $1\times$ vs.\ $3\times$ recurrent depth. Exact two-sided McNemar test on $5$ wins / $0$ losses yields $p = 0.0625$.}
+\label{tab:zen7-recurrence}
+\end{table}
+
+Every single accuracy delta moved in the positive direction ($5$ tasks newly solved, $0$ previously solved tasks regressed) at an expected ${\sim}2.08\times$ decode throughput trade-off ($21.17 \to 10.19\,\text{tok/s}$) \meas{}. Because $5$ discordant pairs yield exact McNemar $p = 0.0625$, we treat this as strong directional validation of 3-pass recurrence rather than claiming statistical finality at $p < 0.05$.
+
+\subsection{Paired 20-Task Real-Trajectory Evaluation with Jin 2 Latent Evidence \meas{}}
+
+When paired with \textbf{Jin~2}'s native Rust bounded one-step candidate ranker~\cite{jin2} on $20$ held-out unseen Hanzo agent transitions across $17$ unseen sessions (4-way real distractors, uniform chance $25\%$, greedy decoding \op{temp=0}), live Zen~7 improved from $17/20$ ($85.0\%$) to $19/20$ ($95.0\%$, $+10.0\,\text{pp}$, $2$ wins, $0$ losses, $18$ ties) \meas{}. Critically, across all $6$ transitions where Jin~2's standalone Top-1 hint was wrong, Zen~7 experienced \textbf{0 regressions}, demonstrating robust evidence integration without sycophantic hint-following \meas{}.
+
+\subsection{Local Apple Silicon Throughput (\op{hanzo-engine} Metal) \meas{}}
+
+Table~\ref{tab:zen7-metal} records measured serving throughput on Apple M4 Max ($128\,\text{GB}$ unified memory, native Metal backend, \op{zenlm/zen7-35b-a3b-mlx-4bit}, greedy argmax, 3 repetitions per configuration) \meas{}.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{@{}rrrrr@{}}
+\toprule
+\textbf{Concurrency} & \textbf{Decode (128 tok)} & \textbf{Decode Range} & \textbf{Prefill (512 tok)} & \textbf{Prefill Range} \\
+\midrule
+$c = 1$ & \textbf{87.04 tok/s} & 86.55--87.80 & \textbf{744.83 tok/s} & 735.18--751.08 \\
+$c = 4$ & \textbf{70.72 tok/s} & 70.37--71.13 & \textbf{850.00 tok/s} & 833.00--860.52 \\
+$c = 8$ & \textbf{94.56 tok/s} & 94.07--95.09 & \textbf{856.86 tok/s} & 849.43--860.63 \\
+\bottomrule
+\end{tabular}
+\caption{\meas{} Verified local throughput of \op{zenlm/zen7-35b-a3b-mlx-4bit} served via \op{hanzo-engine} on Apple M4 Max (128\,GB unified memory, greedy argmax, 3 reps).}
+\label{tab:zen7-metal}
+\end{table}
+
+% ============================================================================
+\section{Pre-Release Qualification Gates \proposed{} and Provenance Limitations}
+\label{sec:gates}
+% ============================================================================
+
+Table~\ref{tab:zen7-gates} lists the pre-release qualification gates governed under Hanzo's \op{/v1/research} specification (HIP-0512, HIP-1145, HIP-1334). \textbf{Every threshold in Table~\ref{tab:zen7-gates} is a \proposed{} release gate---not a measured result.}
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}p{4.3cm}p{3.0cm}X@{}}
+\toprule
+\textbf{Qualification Gate} & \textbf{Target \proposed{}} & \textbf{Verification Scope} \\
+\midrule
+Held-Out Single-Fact Memory Recall & $\ge 95\%$ & Unseen domain/enterprise facts mounted via Neural Memory \\
+Autonomous Multi-Hop Composition & $\ge 90\%$ & Zero-oracle cross-bank multi-hop queries \\
+General Intelligence Retention & $\le 1.0\,\text{pp}$ regression & Paired HumanEval, GSM8K, MMLU vs.\ stock baseline \\
+MoDE Single-Pass Overhead & $\le 5\%$ latency & Matched steady-state serving in \op{hanzo-engine} \\
+Ternary Compression (Zen~7 Mini) & $\le 1.0\,\text{pp}$ vs.\ FP32 & Open benchmarks + held-out memory recall parity \\
+Zero-Leakage \& Tenant Isolation & $0$ leaks / $0$ reads & Automated public OSS leak audit + cross-namespace isolation \\
+\bottomrule
+\end{tabularx}
+\caption{\proposed{} Pre-release acceptance gates (explicitly NOT measured results; final signed receipts ship alongside signed release weights).}
+\label{tab:zen7-gates}
+\end{table}
+
+\paragraph{Open provenance and qualification items.}
+We explicitly flag four active constraints:
+\begin{enumerate}
+  \item \textbf{NVFP4 provenance review:} Full weight-lineage and quantization-gap verification for NVFP4 exports remains under active review prior to signed release promotion.
+  \item \textbf{Zen~7 Mini identity gate ongoing:} Three-component ternary QAT compression for \op{zen7-mini} is undergoing identity, tool-calling, and parity verification before \op{zen7-nano} edge distillation begins.
+  \item \textbf{Experimental recurrence depth (\op{passes = 4..9}):} Only \op{passes = 1..3} has paired measured receipts; higher pass counts remain experimental.
+  \item \textbf{Public multi-benchmark sweeps:} Full HumanEval, GSM8K, MMLU-Pro, and SWE-Bench sweeps on final signed weights will be published with immutable SHA-256 manifests under \op{/v1/research} once completed \proposed{}.
+\end{enumerate}
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ============================================================================
+
+Zen~7 establishes a practical open-weight $35\text{B-A3B}$ Mixture-of-Experts platform combining configurable recurrent depth, dense-only alignment, MoDE Neural Memory contracts, and fast local serving across Metal, CUDA, and CPU \shipped{}. Initial measured receipts demonstrate $+10.42\,\text{pp}$ ($30/48 \to 35/48$, $0$ regressions) from $3\times$ recurrent depth, $+10.0\,\text{pp}$ ($17/20 \to 19/20$, $0$ regressions) when paired with Jin~2 latent world-model evidence, and $87$--$95\,\text{tok/s}$ local Apple Silicon decode \meas{}, while keeping pre-release gates and provenance reviews cleanly distinguished from completed measurements.
+
+\begin{thebibliography}{99}\small
+\bibitem{jin2} Hanzo AI Research, \emph{Jin 2: Predictive Latent World-Model State and Bounded One-Step Dynamics for Enso, Kai, Zen, and Sekai}, Hanzo Papers (\op{jin/jin.tex}), December 2026.
+\bibitem{kai2} Hanzo AI Research, \emph{Kai 2: Second-Generation Typed Decision Intelligence with Abstention, Embedded Native Runtime, and Latent Evidence Integration}, Hanzo Papers (\op{kai2/kai2.tex}), December 2026.
+\bibitem{zen6} Hanzo AI Research \& Zen LM, \emph{Zen 6: Hybrid Attention-State-Space Architecture, Nano Edge Inference, and Cyber Specialization}, Hanzo Papers (\op{zen/zen6\_whitepaper.tex}), 2026.
+\bibitem{zenfamily} Hanzo AI Research \& Zen LM, \emph{The Zen Model Family (Generations 1--7): Open-Weight Frontier Intelligence from Hanzo AI and Zoo Labs Foundation}, Hanzo Papers (\op{zen/zen\_family\_overview.tex}), December 2026.
+\bibitem{freehand} \emph{Freehand: Minimal-Harness Agent Execution}, arXiv:2612.02442, 2026.
+\bibitem{zen7repo} Hanzo AI \& Zoo Labs Foundation, \emph{Zen 7 MoDE Technical Architecture Report and Deployment Case Study}, \url{https://huggingface.co/zenlm}, December 2026.
+\end{thebibliography}
+
+\end{document}

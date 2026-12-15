@@ -51,7 +51,7 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research'],
       tags: ['Jin 2', 'JEPA', 'World Models', 'Latent Dynamics', 'Benchmarks'],
       relatedLinks: [
-        { label: 'Complete Model Catalog', url: 'https://github.com/hanzoai/papers/blob/main/MODEL_CATALOG.md' },
+        { label: 'Jin 2 SDK & Model Card', url: 'https://github.com/hanzoai/jin' },
         { label: 'Jin 2 Direct PDF', url: '/pdfs/jin2.pdf' },
       ],
     },
@@ -117,8 +117,7 @@ export const siteConfig: SiteConfig = {
       tags: ['Zen 7', 'MoE', 'Recurrent Depth', 'MoDE', 'Open Weights', 'Benchmarks'],
       relatedLinks: [
         { label: 'Zen 7 Overview', url: 'https://hanzo.ai/zen7' },
-        { label: 'Zen LM Hugging Face Collection', url: 'https://huggingface.co/zenlm' },
-        { label: 'Zen 1–7 Family Overview', url: '/zen-family-overview' },
+        { label: 'Zen 7 Model Cards on Hugging Face', url: 'https://huggingface.co/zenlm' },
       ],
     },
     {
@@ -149,24 +148,7 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research', 'Zen LM'],
       tags: ['Zen 5', 'MoE', 'Coding', 'Reasoning', 'Open Weights'],
       relatedLinks: [
-        { label: 'Zen 1–7 Family Overview', url: '/zen-family-overview' },
-        { label: 'Zen LM Hugging Face Collection', url: 'https://huggingface.co/zenlm' },
-      ],
-    },
-    {
-      id: 'zen-family-overview',
-      title: 'The Zen Model Family (Generations 1–7): Open-Weight Frontier Intelligence from Hanzo AI and Zoo Labs Foundation',
-      subtitle: 'Unified Generational Lineage and Composition Across Enso 1, Kai 1–2, Jin 2, and Sekai 1',
-      abstract: 'Updates the Zen Model Family overview across all seven open-weight generations co-developed by Hanzo AI and Zoo Labs Foundation—from Zen 1–4 dense, MoE, creative, and Hierarchical Hybrid Attention releases through Zen 5 reasoning specialists, Zen 6 hybrid 3:1 Gated-DeltaNet 1.58-bit ternary edge and cyber models, to Zen 7 35B-A3B MoDE with configurable recurrent depth—and specifies how open-weight Zen generation composes with Enso 1, Kai 1–2, Jin 2, and Sekai 1 under strict four-tier epistemic labeling.',
-      pdfUrl: '/pdfs/zen-family-overview.pdf',
-      latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zen_family_overview.tex',
-      githubUrl: 'https://huggingface.co/zenlm',
-      date: '2026-12-15',
-      authors: ['Hanzo AI Research', 'Zen LM'],
-      tags: ['Zen Family', 'Open Weights', 'Architecture', 'Lineage', 'Zoo Labs'],
-      relatedLinks: [
-        { label: 'Complete Model Catalog', url: 'https://github.com/hanzoai/papers/blob/main/MODEL_CATALOG.md' },
-        { label: 'Zen LM Hugging Face Collection', url: 'https://huggingface.co/zenlm' },
+        { label: 'Zen Models on Hugging Face', url: 'https://huggingface.co/zenlm' },
       ],
     },
     {

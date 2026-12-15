@@ -37,13 +37,8 @@ const applications: Record<string, [string, string, string]> = {
     "/zen"
   ],
   "zen5": [
-    "Explore the Zen generational lineage",
-    "Compare Zen 5 specialists with current Zen 6 and Zen 7 open-weight releases.",
-    "/zen"
-  ],
-  "zen-family-overview": [
-    "Browse Zen 1–7 open weights",
-    "Explore all seven generations of open-weight models co-developed with Zoo Labs Foundation.",
+    "Explore Zen 5 models",
+    "Browse Zen 5 open-weight releases on Hugging Face.",
     "/zen"
   ],
   "hanzo-adaptive-hotpath": [

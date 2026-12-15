@@ -6,6 +6,46 @@ import { Footer } from '@/components/Footer'
 
 // Product links are editorial context, not additional scientific claims.
 const applications: Record<string, [string, string, string]> = {
+  "hanzo-jin": [
+    "Explore predictive latent state",
+    "Review how Jin 2 bounded one-step dynamics compose with Zen 7, Kai 2, and Enso 1.",
+    "/satori"
+  ],
+  "kai2": [
+    "Deploy typed decisions with abstention",
+    "Explore Kai 2 for calibrated choice/score/noul decisions, embedded C ABI, and Nio policy gates.",
+    "/kai"
+  ],
+  "kai": [
+    "Give your agents a decision model",
+    "Explore Kai 1 results and deterministic Nio authorization.",
+    "/kai"
+  ],
+  "enso": [
+    "Route requests across frontier and local arms",
+    "Explore Enso learned routing and Enso Ultra training-free synthesis.",
+    "/enso"
+  ],
+  "zen7": [
+    "Run Zen 7 locally on your hardware",
+    "Explore Zen 7 35B-A3B open weights, recurrent depth, and Hanzo Engine deployment.",
+    "/zen7"
+  ],
+  "zen6": [
+    "Run Zen 6 on edge hardware or enclaves",
+    "Explore Zen 6 ternary Nano open weights and cyber-defense architectures.",
+    "/zen"
+  ],
+  "zen5": [
+    "Explore the Zen generational lineage",
+    "Compare Zen 5 specialists with current Zen 6 and Zen 7 open-weight releases.",
+    "/zen"
+  ],
+  "zen-family-overview": [
+    "Browse Zen 1–7 open weights",
+    "Explore all seven generations of open-weight models co-developed with Zoo Labs Foundation.",
+    "/zen"
+  ],
   "hanzo-adaptive-hotpath": [
     "Evaluate inference performance",
     "Compare measured latency and throughput before choosing an inference runtime.",

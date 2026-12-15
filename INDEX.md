@@ -33,10 +33,12 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `hanzo-vs-claude` | `defense/hanzo-vs-claude.tex` |
 | `hanzo-zap-protocol` | `defense/hanzo-zap-protocol.tex` |
 | `earle-genetic-marketing` | `earle-genetic-marketing/earle-genetic-marketing.tex` |
+| `enso` | `enso/main.tex` |
 | `equality` | `equality/equality.tex` |
 | `evolutionary-schedule-search` | `evolutionary-schedule-search.tex` |
 | `hanzo-4-0-launch` | `hanzo-4-0-launch/hanzo-4-0-launch.tex` |
 | `hanzo-aci` | `hanzo-aci/hanzo-aci.tex` |
+| `hanzo-adaptive-hotpath` | `hanzo-adaptive-hotpath/hanzo-adaptive-hotpath.tex` |
 | `hanzo-adversarial-mean-field-feedback` | `hanzo-adversarial-mean-field-feedback.tex` |
 | `hanzo-agent-grpo` | `hanzo-agent-grpo/hanzo-agent-grpo.tex` |
 | `hanzo-agent-sdk` | `hanzo-agent-sdk/hanzo-agent-sdk.tex` |
@@ -144,7 +146,10 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `hanzo-webhooks` | `hanzo-webhooks/hanzo-webhooks.tex` |
 | `hanzod-attested-compute` | `hanzod-attested-compute.tex` |
 | `hip-0302-replicate` | `hip-0302-replicate/hip-0302-replicate.tex` |
+| `jin` | `jin/jin.tex` |
+| `kai-decision-model` | `kai-decision-model/kai-decision-model.tex` |
 | `kai` | `kai/kai.tex` |
+| `kai2` | `kai2/kai2.tex` |
 | `lightspeed-dex` | `lightspeed-dex/lightspeed-dex.tex` |
 | `locomo-subject-scope` | `locomo-subject-scope/main.tex` |
 | `mechanism` | `mechanism/mechanism.tex` |
@@ -157,6 +162,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `settlement` | `settlement/settlement.tex` |
 | `soundness` | `soundness/soundness.tex` |
 | `surplus` | `surplus/surplus.tex` |
+| `PAPER_TEMPLATE` | `templates/PAPER_TEMPLATE.tex` |
 | `training` | `training/training.tex` |
 | `verus-analytics` | `verus-analytics/verus-analytics.tex` |
 | `training-without-retention` | `zen/training-without-retention.tex` |
@@ -245,5 +251,9 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen4-pro_whitepaper` | `zen/zen4-pro_whitepaper.tex` |
 | `zen4-thinking_whitepaper` | `zen/zen4-thinking_whitepaper.tex` |
 | `zen4-ultra_whitepaper` | `zen/zen4-ultra_whitepaper.tex` |
+| `zen5_whitepaper` | `zen/zen5_whitepaper.tex` |
+| `zen6_whitepaper` | `zen/zen6_whitepaper.tex` |
+| `zen7_whitepaper` | `zen/zen7_whitepaper.tex` |
+| `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 
-**Total**: 243 papers
+**Total**: 251 papers

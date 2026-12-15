@@ -18,8 +18,14 @@ available at [hanzo.ai](https://hanzo.ai).
 
 ## 2026 Highlights
 
-Each claim below is developed in the catalogued papers ([INDEX.md](INDEX.md)):
+See **[MODEL_CATALOG.md](MODEL_CATALOG.md)** for the complete model-to-paper index spanning **Zen 1–7, Enso 1, Kai 1–2, Jin 1–2, and Sekai 1**, and **[INDEX.md](INDEX.md)** for the full auto-generated catalogue of all papers:
 
+- **Complete Hanzo AI & Zen LM Model Suite (December 2026).** Unified five-pillar architecture and generational white papers with strict four-tier epistemic tagging (`[measured]`, `[in the code]`, `[reported]`, `[proposed]`):
+  - **Jin 2** (`jin/jin.pdf`) — Predictive latent world-model state & bounded one-step dynamics (`1,754` real trajectories, `dyn/pers = 0.2457`, standalone `jin rank` `70.0%` Top-1 / `90.0%` Top-2, lifting live Zen 7 from `85.0%` to `95.0%` with `0` regressions; supersedes the archived 2023–2025 Jin 1 draft).
+  - **Kai 1 & Kai 2** (`kai/kai.pdf`, `kai2/kai2.pdf`) — Typed decision intelligence (`POST /v1/decisions`: `choice`, `score`, `noul`) with abstention (`__jin_abstain__`), embedded native C ABI runtime, IAM-only auth, and deterministic Nio authority (`0.857` 12-suite mean on Kai 1; `20/20` valid typed responses at `90.0%` in live Jin 2 integration on Kai 2).
+  - **Enso 1** (`enso/main.pdf`) — Learned per-request routing (`enso`, `enso-flash`) and training-free fan-out synthesis (`enso-ultra`), matching/beating premium frontier arms on GPQA Diamond (`92.9%` at `$11.1/1k tasks`) and validating `20/20` `hanzo.jin.enso_advice.v1` envelopes.
+  - **Zen 1–7 Open-Weight Family** (`zen/zen_family_overview.pdf`, `zen/zen7_whitepaper.pdf`, `zen/zen6_whitepaper.pdf`, `zen/zen5_whitepaper.pdf`, `zen/zen4_whitepaper.pdf`) — Co-developed with Zoo Labs Foundation (501(c)(3)), spanning Zen 1–4 historical releases, Zen 5 reasoning-native MoE, Zen 6 hybrid 3:1 Gated-DeltaNet + Hadamard 1.58-bit ternary QAT (`21` Apache-2.0 HF repos) + oracle-RL Cyber, and Zen 7 `35B-A3B` MoDE with configurable recurrent depth (`30/48 -> 35/48`, `+10.42 pp`, `0` regressions).
+  - **Sekai 1** — Sparse local belief graphs and simulation-only active inference (`[in the code]` core; `[proposed]` Jin 2 ↔ Sekai 1 multi-step composition).
 - **Defense & Reindustrialization suite (16 papers + one-pager).** Positioned for the
   American industrial base — sovereign AI, robotics, post-quantum, and low-latency
   on-chain coordination for factories, vehicles, drones, ships, and contested-edge

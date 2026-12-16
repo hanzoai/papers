@@ -8,7 +8,7 @@ import { Footer } from '@/components/Footer'
 const applications: Record<string, [string, string, string]> = {
   "hanzo-jin": [
     "Explore predictive latent state",
-    "Review how Jin 2 bounded one-step dynamics compose with Zen 7, Kai 2, and Enso 1.",
+    "Review how Jin 2 bounded one-step dynamics compose with Zen 7, Kai 2, and Enso 2.",
     "/satori"
   ],
   "kai2": [
@@ -23,7 +23,7 @@ const applications: Record<string, [string, string, string]> = {
   ],
   "enso": [
     "Route requests across frontier and local arms",
-    "Explore Enso learned routing and Enso Ultra training-free synthesis.",
+    "Explore Enso 2 learned routing and Enso Ultra training-free synthesis.",
     "/enso"
   ],
   "zen7": [

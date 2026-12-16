@@ -257,3 +257,5 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 
 **Total**: 251 papers
+
+- [Zen 7 White Paper (v20261215-nullspace-v2f-r3)](zen/zen7_whitepaper.pdf) — Null-Space Aligned 35B-A3B MoDE Family, 1–9x Loops & Multi-Platform Benchmarks

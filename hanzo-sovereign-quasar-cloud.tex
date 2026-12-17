@@ -1,0 +1,475 @@
+\documentclass[11pt]{article}
+\usepackage{shared/hanzocover}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm,booktabs,tabularx,enumitem}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric,calc}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}{Lemma}
+\newtheorem{proposition}{Proposition}
+\newtheorem{definition}{Definition}
+\newtheorem{invariant}{Invariant}
+
+\title{Sovereign Quasar Cloud: One Post-Quantum Consensus Substrate, Native MicroVMs, and Tri-Network Co-Validation}
+
+\author{
+    Zach Kelling, Hanzo AI Research\textsuperscript{1,2,3}\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \\
+    \textsuperscript{1}\textit{Hanzo Industries Inc (Techstars '17), San Francisco, CA} \quad \texttt{https://hanzo.ai} \\
+    \textsuperscript{2}\textit{Lux Industries Inc} \quad \texttt{research@lux.network} \quad \texttt{https://lux.network} \\
+    \textsuperscript{3}\textit{Zoo Labs Foundation (501(c)(3))} \quad \texttt{research@zoo.ngo} \quad \texttt{https://zoo.ngo}
+}
+
+\date{December 2026}
+
+\begin{document}
+
+\sloppy
+\hanzocoverpage
+
+\maketitle
+
+\begin{abstract}
+Modern cloud infrastructure suffers from four compounding structural defects: (i) \emph{consensus island sprawl}, where Kubernetes, relational databases, key-value stores, columnar datastores, and object storage each maintain independent leader-election protocols that contend for disk \texttt{fsync} bandwidth and fail inconsistently under partitions; (ii) \emph{post-quantum transport fragility}, where classical curve-based TLS and RPC handshakes remain vulnerable to harvest-now-decrypt-later adversaries; (iii) \emph{shared-kernel multi-tenancy}, where untrusted AI agent code and continuous-integration runners execute inside OS containers sharing a single host kernel; and (iv) \emph{multi-network daemon duplication}, where participating in multiple AI and blockchain networks installs competing host daemons, redundant signing keys, and conflicting background timers.
+
+This white paper presents \textbf{Sovereign Quasar Cloud}---the unified open-source architecture codified across \textsc{HIP-1482}, \textsc{HIP-1146}, \textsc{HIP-1350}, and \textsc{HIP-0405}---and teaches \emph{why} its four pillars compose cleanly from a single workstation to a sovereign multi-architecture cluster. First, every stateful control and storage plane rides on \emph{one} shared Quasar consensus log and native Pure Post-Quantum ZAP transport (\texttt{TLS 1.3 + ML-KEM-1024 + ML-DSA-65}) via thin protocol adapters (\texttt{kine} etcd gRPC on \texttt{:2379}, Keeper \texttt{LP-0400}, and the S3 Quasar master), enforcing monotonic write-fencing epochs across ingress, writers, and conditional object storage. Second, a \emph{single} unified node daemon (\texttt{hanzod}/\texttt{luxd}/\texttt{zood}, \texttt{v0.6.5}) co-validates nine chains across Hanzo, Lux, and Zoo simultaneously while auto-discovering across all three desktop applications, contributing open-model Proof-of-AI (\textsc{PoAI}) compute receipts and anchoring shared post-quantum public-goods finality via Lux. Third, hardware-virtualized microVMs (\texttt{/v1/sandbox}) replace shared-kernel containers for untrusted compute and Hanzo Factory runners, backed by AES-256-GCM sealed S3 suspend and Quasar-fenced second-host restore. Fourth, we report an exhaustive, strictly honest empirical ledger from public repositories (\texttt{hanzoai/node}, \texttt{hanzoai/vm}, \texttt{hanzoai/s3}, \texttt{hanzoai/cloud}): every measured benchmark is paired with its exact scope, and every held production cutover or open isolation gap is stated explicitly.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Introduction: Why Conventional Clouds Fail Twice}
+\label{sec:intro}
+
+Engineers building self-hosted or sovereign AI clouds rarely suffer from a lack of open-source components; they suffer from \emph{architectural duplication}. A conventional production cluster that serves Kubernetes workloads, PostgreSQL, Redis/Valkey, ClickHouse, S3 object storage, Git hosting, and CI runners typically runs at least five separate distributed coordination subsystems: \texttt{etcd} for Kubernetes, Patroni or a second Raft cluster for SQL, Sentinel for KV, ZooKeeper or ClickHouse Keeper for columnar analytics, and a bespoke master quorum for object storage. On top of those five consensus islands sit classical TLS stacks, ad-hoc TCP proxies, container runtimes sharing one Linux kernel, and---if the operator also participates in decentralized AI or blockchain networks---separate node daemons and signing identities per network.
+
+This architecture fails twice: first in \emph{correctness under partition}, and second in \emph{operational and security blast radius}.
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Multiplied split-brain and \texttt{fsync} jitter.} Five independent Raft or Paxos logs generate five independent write-ahead log (WAL) \texttt{fsync} streams on every voting node. Under storage latency spikes or asymmetric network partitions, one subsystem elects a new primary while another still believes the old primary owns the lease. Worse, operators routinely confuse \emph{network reachability} (an open TCP port) with \emph{write authority}, allowing a stale or standby node to renew a lease it does not hold.
+    \item \textbf{Conflated crash and Byzantine failure domains.} A three-host cluster tolerates one host failure under crash-fault majority quorum ($Q = \lfloor 3/2 \rfloor + 1 = 2$). Operators frequently place a four-validator Byzantine fault-tolerant (BFT) blockchain ($Q_{\text{BFT}} = 3/4$) onto those same three hosts, unknowingly packing two validators onto one physical machine so that a single power or kernel failure halts the entire ledger.
+    \item \textbf{Shared-kernel execution of hostile code.} AI coding agents, function invocations, and Hanzo Factory CI jobs execute untrusted, model-generated, or third-party code. Executing that code inside OS containers (\texttt{runc}) places only Linux namespaces and seccomp filters between hostile instructions and the host kernel shared by every other tenant.
+    \item \textbf{Multi-network daemon sprawl on desktops and servers.} Running separate daemons for an AI compute network, a post-quantum settlement network, and an open-research network duplicates peer connections, signing keys, local inference weight caches, and OS background timers.
+\end{enumerate}
+
+\paragraph{The Sovereign Quasar Cloud thesis.}
+Rather than adding orchestration glue around incompatible subsystems, Sovereign Quasar Cloud collapses coordination, transport, co-validation, and workload isolation onto four composable invariants:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{One Quasar log, thin protocol adapters:} One durable consensus substrate (\texttt{hanzoai/ha} backed by Quasar) over native Pure-PQ ZAP (\texttt{ML-KEM-1024 + ML-DSA-65}) coordinates all nine canonical planes (\texttt{sql}, \texttt{kv}, \texttt{s3}, \texttt{datastore}, \texttt{pubsub}, \texttt{git}, \texttt{zt}, \texttt{cd}, \texttt{bridge}) via thin stateless adapters instead of secondary consensus islands.
+    \item \textbf{One unified daemon per host:} A single binary (\texttt{hanzod}/\texttt{luxd}/\texttt{zood}) co-validates Hanzo, Lux, and Zoo simultaneously, auto-discovers across all three ecosystem desktop applications, exposes one primary tray brand, and shares local private AI models plus open-model \textsc{PoAI} mining.
+    \item \textbf{One hardware-virtualized compute primitive:} Every untrusted workload runs in a microVM lease (\texttt{/v1/sandbox}, \textsc{HIP-1146}) with three-boundary fencing and portable AES-256-GCM sealed S3 suspend/restore.
+    \item \textbf{Strict separation of proven measurements from held cutovers:} Every claim in this paper distinguishes reproducible hardware and test receipts from production cutovers deliberately held pending operational gates.
+\end{itemize}
+
+\section{One Quasar Consensus Substrate and Native Pure-PQ ZAP}
+\label{sec:quasar}
+
+\subsection{The Protocol-Adapter Boundary}
+
+Why not embed Raft inside SQL, Sentinel inside KV, Keeper inside Datastore, and a custom master quorum inside S3? Because \emph{consensus is a correctness-critical control primitive, whereas storage engines should remain focused on data-plane I/O}. In Sovereign Quasar Cloud (\textsc{HIP-1482}~\cite{hip1482}), every deployment runs exactly one durable Quasar coordination group (\texttt{hanzoai/ha}, backed by \texttt{github.com/luxfi/consensus/protocol/quasar}) communicating exclusively over authenticated native ZAP (\textsc{HIP-0120}~\cite{hip0120}).
+
+Inter-node coordination and service-mesh traffic target the Pure Post-Quantum cryptographic suite \texttt{mlkem1024-mldsa65}: TLS~1.3 key encapsulation using NIST FIPS~203 \texttt{ML-KEM-1024} paired with mutual peer authentication using NIST FIPS~204 \texttt{ML-DSA-65} certificates (\textsc{HIP-1341}~\cite{hip1341}, wired via \texttt{zap-proto v1.9.7} and \texttt{hanzoai/ha v1.1.3} with zero classical \texttt{P-256}/\texttt{ECDSA}/\texttt{RSA} fallback; hybrid \texttt{X25519MLKEM768} is restricted strictly to explicitly pinned transitional peers).
+
+Rather than rewriting upstream Kubernetes or storage engines to speak Quasar natively on day one, Sovereign Quasar Cloud attaches each subsystem through a \emph{thin, stateless protocol adapter} over loopback or local authenticated ZAP:
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{etcd gRPC loopback adapter (\texttt{:2379}, \texttt{hanzoai/kine}):} Translates Kubernetes (\texttt{k3s}) API server watches, leases, and MVCC transactions onto the shared Quasar log. Currently \emph{live} for cluster control-plane state as well as SQL, KV, and Git writer leases.
+    \item \textbf{Keeper \texttt{LP-0400} adapter (\texttt{hanzoai/node\#121}):} Implements the real ZooKeeper / ClickHouse Keeper binary TCP wire protocol (\texttt{daemon/src/ha/keeper\_server.rs} and \texttt{keeper\_adapter.rs}, opt-in via \texttt{HANZO\_HA\_KEEPER\_LISTEN}) directly atop the existing shared Quasar BFT \texttt{StorageBackend}---with \emph{zero NuRaft} and \emph{zero second voting committee}. Shadow-qualified with \textbf{24/24 \texttt{ha::tests}} passing (including 4-voter Full Lux Quasar BFT failover and restart recovery) and \textbf{8/8 live shadow \texttt{ReplicatedMergeTree}} qualification tests passing across two live Datastore \texttt{26.6.1} replicas backed exclusively by three \texttt{hanzod ha-serve} Quasar + \texttt{LP-0400} nodes; live production Datastore cutover remains \emph{held} pending multi-arch image publication and the production cutover runbook.
+    \item \textbf{S3 Quasar master (\texttt{hanzoai/s3}):} Commits versioned placement policies, topology revisions, fenced volume allocations, and conditional \texttt{If-None-Match: *} compare-and-swap (CAS) state directly into Quasar (\texttt{hanzoai/s3\#78}, \texttt{\#79}). Qualified offline under BFT-4 \texttt{ML-DSA-65}; live production cutover on \texttt{010} replication remains \emph{held} pending backup verification and replica reconciliation.
+\end{enumerate}
+
+Figure~\ref{fig:arch} illustrates the layered architecture and the three-boundary write fence.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    node distance=0.55cm and 0.45cm,
+    box/.style={rectangle, draw=black!75, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.85cm, inner sep=4pt, fill=black!3},
+    darkbox/.style={rectangle, draw=black!90, rounded corners=2pt, align=center, font=\footnotesize\bfseries, minimum height=0.95cm, inner sep=5pt, fill=black!12},
+    fence/.style={rectangle, draw=black!80, dashed, rounded corners=2pt, align=center, font=\scriptsize, inner sep=4pt, fill=white},
+    arr/.style={-{Latex[length=2.2mm]}, semithick, draw=black!80}
+]
+% Top layer: 9 planes via Ingress
+\node[darkbox, text width=13.2cm] (ingress) {Boundary 1: \texttt{hanzoai/ingress} (\texttt{quasarHA}) --- L4/L7 Routing \& Active Connection Draining \\ \normalfont\scriptsize All 9 Canonical Planes: \texttt{sql} $\cdot$ \texttt{kv} $\cdot$ \texttt{s3} $\cdot$ \texttt{datastore} $\cdot$ \texttt{pubsub} $\cdot$ \texttt{git} $\cdot$ \texttt{zt} $\cdot$ \texttt{cd} $\cdot$ \texttt{bridge}};
+
+% Middle layer: Protocol Adapters
+\node[box, below left=0.8cm and -4.2cm of ingress, text width=4.0cm] (kine) {\textbf{etcd gRPC Adapter (\texttt{:2379})} \\ \scriptsize \texttt{hanzoai/kine} (live) \\ \scriptsize k3s + SQL / KV / Git leases};
+\node[box, below=0.8cm of ingress, text width=4.0cm] (keeper) {\textbf{Keeper \texttt{LP-0400} Adapter} \\ \scriptsize \texttt{hanzoai/node\#121} (8/8 shadow) \\ \scriptsize Zero NuRaft; cutover held};
+\node[box, below right=0.8cm and -4.2cm of ingress, text width=4.0cm] (s3q) {\textbf{S3 Quasar Master} \\ \scriptsize \texttt{hanzoai/s3\#79} (cutover held) \\ \scriptsize Fenced allocs + \texttt{If-None-Match}};
+
+% Bottom layer: One Quasar Log + Pure-PQ ZAP
+\node[darkbox, below=0.85cm of keeper, text width=13.2cm] (quasar) {One Shared Quasar Consensus Log (\texttt{hanzoai/ha v1.1.3}) + Native Pure-PQ ZAP (\texttt{zap-proto v1.9.7}) \\ \normalfont\scriptsize Durable \texttt{fsync} Term State $\cdot$ Monotonic \texttt{uint64} Fencing Epochs $\cdot$ \texttt{TLS 1.3 + ML-KEM-1024 + ML-DSA-65} mTLS};
+
+% Storage fence note
+\node[fence, below=0.55cm of quasar, text width=13.2cm] (fences) {\textbf{Three-Boundary Write Fence (HIP-1482 \S1.4):} \quad (1) Ingress routes RW only to $\max(\text{epoch})$ and drains superseded sessions $\;\longrightarrow\;$ (2) Local writer verifies authenticated primary probe and local monotonic deadline $(t_{\text{exp}}-\Delta_{\text{skew}})$ $\;\longrightarrow\;$ (3) Storage sink rejects $\text{epoch} < \text{high\_water\_epoch}$ via conditional CAS (\texttt{ERR\_STALE\_EPOCH} / HTTP 409 / 412).};
+
+\draw[arr] (ingress.south -| kine.north) -- (kine.north);
+\draw[arr] (ingress.south) -- (keeper.north);
+\draw[arr] (ingress.south -| s3q.north) -- (s3q.north);
+\draw[arr] (kine.south) -- (quasar.north -| kine.south);
+\draw[arr] (keeper.south) -- (quasar.north);
+\draw[arr] (s3q.south) -- (quasar.north -| s3q.south);
+\end{tikzpicture}
+\caption{Protocol-adapter boundary on one shared Quasar consensus substrate and native Pure-PQ ZAP transport, enforcing three-boundary monotonic write fencing across all nine canonical planes.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Durable Voting, Self-Verified Probing, and Write Fencing}
+
+A subtle bug haunts naive high-availability controllers: node~$A$ probes node~$B$'s TCP port, sees a successful TLS handshake, and renews $B$'s writer lease on $B$'s behalf. If $B$ is actually a read-only replica or a recovering standby, the cluster grants write authority to a node that cannot safely commit writes.
+
+\textsc{HIP-1482} eliminates this defect with two strict rules:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Self-speaking authenticated primary verification.} Each host's \texttt{hanzod} speaks \emph{only} for its own local dataservices. Before acquiring or renewing a lease, it executes a read-only, authenticated local primary check: \texttt{SELECT pg\_is\_in\_recovery() = false} for SQL, \texttt{ROLE == master} for KV, local replica + Quasar session health for Datastore, volume/filer + fenced metadata health for S3, and fenced SQL + active writer lease for Git. A bare TCP/TLS response never proves primary authority.
+    \item \textbf{Persisted terms and monotonic high-water epochs.} Every voter in an HA profile ($N \ge 3$) must refuse to start on volatile \texttt{tmpfs} storage, must \texttt{fsync} its \texttt{(current\_term, voted\_for, commit\_index, high\_water\_epochs)} record before acknowledging any vote, and must reject any coordination read whose epoch regresses below its persisted high-water mark.
+\end{enumerate}
+
+\begin{theorem}[Three-Boundary Fencing Safety]
+\label{thm:fence}
+Suppose a stateful domain issues non-preemptive writer leases $L_1, L_2, \dots$ from a linearizable Quasar log with strictly increasing fencing epochs $e_1 < e_2 < \dots$, bounded duration $\tau_{\text{ttl}}$, and local clock-skew bound $\Delta_{\text{skew}}$. If (i)~\texttt{hanzoai/ingress} routes read-write traffic exclusively to the holder of the highest observed epoch and actively closes existing connections on epoch advance, (ii)~every writer ceases local mutations once its monotonic clock reaches $t_{\text{exp}} - \Delta_{\text{skew}}$, and (iii)~the authoritative storage sink persists \texttt{high\_water\_epoch} and atomically rejects any mutation carrying $e < \text{high\_water\_epoch}$ via conditional CAS, then no paused, garbage-collection-stalled, or network-partitioned former primary ("zombie writer") can commit a mutation after a successor at epoch $e' > e$ has committed any state.
+\end{theorem}
+
+\begin{proof}
+Consider any write $w$ issued by a former primary holding epoch $e$ that arrives at the storage sink after a successor holding epoch $e' > e$ has committed at least one mutation $w'$. By condition~(iii), committing $w'$ atomically advances the sink's durable watermark so that $\text{high\_water\_epoch} \ge e'$. Because epochs are strictly monotonic in the Quasar log ($e < e'$), when $w$ subsequently reaches the sink---even if $w$ bypassed Ingress draining (condition~i) or was already in flight across the kernel network stack before the former primary's local deadline expired (condition~ii)---the storage fence evaluates $e < e' \le \text{high\_water\_epoch}$ and deterministically rejects $w$ with \texttt{ERR\_STALE\_EPOCH} (HTTP~409/412 or ZAP reject). Conversely, if $w$ reaches the sink \emph{before} $w'$, $w$ is linearized before $e'$ takes ownership and the successor must observe $w$ (or fence against it) during takeover. Conditions~(i) and~(ii) bound the window of wasted client work and enforce fail-closed behavior (\texttt{503}) on quorum loss; condition~(iii) guarantees absolute linearizable safety even under arbitrary network delays or process pauses.
+\end{proof}
+
+\subsection{Separating Crash-Fault HA Quorum from BFT Validator Quorum}
+
+A central pedagogical lesson of \textsc{HIP-1482} \S2 is that \emph{infrastructure HA quorum} and \emph{blockchain BFT validator quorum} obey different threshold equations and failure-domain requirements:
+\[
+Q_{\text{crash}} = \left\lfloor \frac{N}{2} \right\rfloor + 1 \quad (f_{\text{crash}} = \lfloor (N-1)/2 \rfloor), \qquad
+Q_{\text{BFT}} = \left\lfloor \frac{2n}{3} \right\rfloor + 1 \quad (n = 3f_{\text{BFT}} + 1).
+\]
+For single-fault tolerance ($f = 1$), crash-fault infrastructure HA requires $N = 3$ independent hosts ($Q = 2/3$), whereas BFT consensus requires $n = 4$ independent failure domains ($Q_{\text{BFT}} = 3/4$).
+
+\begin{theorem}[Failure-Domain Impossibility on Three Hosts]
+\label{thm:pigeonhole}
+Let $V = \{v_1, v_2, v_3, v_4\}$ be four equal-weight BFT validators requiring finality quorum $Q_{\text{BFT}} = 3$. No placement of $V$ across $H = 3$ physical hosts $\{h_1, h_2, h_3\}$ achieves $f = 1$ physical-host fault tolerance.
+\end{theorem}
+
+\begin{proof}
+Let $\phi: V \to \{h_1, h_2, h_3\}$ be any placement map. Because $|V| = 4 > 3 = |H|$, by the Pigeonhole Principle there exists at least one host $h^* \in H$ with $|\phi^{-1}(h^*)| \ge \lceil 4/3 \rceil = 2$. A single failure of physical host $h^*$ removes all validators in $\phi^{-1}(h^*)$ simultaneously, leaving at most $4 - 2 = 2 < 3 = Q_{\text{BFT}}$ live validators. Block finality therefore halts across the entire chain, even while a 3-node crash-fault infrastructure quorum on $\{h_1, h_2, h_3\}$ retains $2/3$ voters and stays live. Achieving $f = 1$ BFT liveness requires at least four independent failure domains (e.g., a fourth physical host or remote witness validator), and validator signing keys must never be replicated across hosts for failover because dual active instances cause equivocation (double-signing).
+\end{proof}
+
+\subsection{Live Shadow Qualification of the \texttt{LP-0400} Keeper Adapter}
+\label{sec:lp0400}
+
+Replacing a standalone ZooKeeper or NuRaft ClickHouse Keeper cluster with a thin protocol adapter over Quasar requires proving that real columnar database replicas tolerate leader crashes, replica crashes, concurrent DDL, and atomic multi-op deduplication without noticing that NuRaft is gone. In \texttt{hanzoai/node\#121} (\texttt{c821fe44}), the binary TCP Keeper wire server (\texttt{keeper\_server.rs} + \texttt{keeper\_adapter.rs}) was wired directly onto \texttt{hanzod}'s shared Quasar BFT \texttt{StorageBackend} (opt-in via \texttt{HANZO\_HA\_KEEPER\_LISTEN}). Unit and 4-voter Full Lux Quasar BFT tests passed \textbf{24/24 \texttt{ha::tests}} (including \texttt{wire\_server\_four\_voter\_quasar\_bft\_failover\_and\_restart\_recovery} and \texttt{lp0400\_keeper\_adapter\_over\_four\_voter\_quasar\_bft}).
+
+Table~\ref{tab:lp0400} records the \textbf{8/8 live shadow \texttt{ReplicatedMergeTree}} qualification suite executed with two live Datastore \texttt{26.6.1} server replicas backed exclusively by three \texttt{hanzod ha-serve} Quasar + \texttt{LP-0400} Keeper nodes (zero ClickHouse Keeper, zero NuRaft). Live production cutover remains explicitly \textbf{held} pending multi-arch image publication and the production cutover runbook.
+
+\begin{table}[ht]
+\centering
+\caption{Live shadow \texttt{ReplicatedMergeTree} qualification of the \texttt{LP-0400} Keeper wire adapter over 3-node Quasar BFT (\texttt{hanzoai/node\#121}, zero NuRaft, 8/8 PASS).}
+\label{tab:lp0400}
+\small
+\begin{tabularx}{\textwidth}{r l X}
+\toprule
+\textbf{\#} & \textbf{Qualification Step} & \textbf{Observed Live Result} \\
+\midrule
+1 & Four-letter commands \& root tree & \texttt{ruok=imok}, \texttt{isro=rw}, \texttt{system.zookeeper} root query verified \\
+2 & \texttt{ReplicatedMergeTree} \texttt{CREATE} & \texttt{is\_readonly=0}, \texttt{active\_replicas=2/2}, \texttt{absolute\_delay=0} \\
+3 & 100-row \texttt{INSERT} + watch sync & Watch-driven replication + \texttt{SYSTEM SYNC REPLICA} exact parity (\texttt{100} rows, sum \texttt{4950}) \\
+4 & Atomic \texttt{multi} block deduplication & Returned \texttt{ZNODEEXISTS} at exact failed op index \\
+5 & Concurrent writes + DDL + merge & 20 concurrent multi-replica inserts + \texttt{ALTER TABLE} DDL + \texttt{OPTIMIZE TABLE FINAL} \\
+6 & Active Keeper failover (\texttt{SIGKILL}) & Both replicas remained RW and replicated 10 additional rows cleanly \\
+7 & Replica crash \& session expiry & 5~s session timeout reaped ephemeral \texttt{is\_active} (\texttt{active\_replicas=1}) \\
+8 & Dual restart recovery & \texttt{is\_readonly=0}, \texttt{active\_replicas=2}, \texttt{absolute\_delay=0}, byte-for-byte parity (\texttt{142} rows, checksum \texttt{6795489018648345347}) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Single-Daemon Tri-Network Co-Validation, Auto-Discovery, and Open AI Mining}
+\label{sec:trinetwork}
+
+\subsection{One Unified Binary per Host Across Hanzo, Lux, and Zoo}
+
+Historically, an engineer or researcher participating in the Hanzo AI compute mesh, the Lux post-quantum settlement network, and the Zoo Labs open-AI research network had to install and supervise three separate binaries, manage three separate sets of peer ports and OS timers, and maintain duplicate signing identities.
+
+Starting with \texttt{hanzoai/node} \texttt{v0.6.5} (\texttt{hanzoai/node\#113}, \texttt{\#117}, \texttt{\#118}, \texttt{\#120}), Sovereign Quasar Cloud replaces that triplication with \textbf{one unified node binary per host}:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Brand parameterization:} The exact same compiled executable runs as \texttt{hanzod}, \texttt{luxd}, or \texttt{zood} via \texttt{HANZO\_BRAND=\{hanzo,lux,zoo\}}.
+    \item \textbf{9-chain simultaneous co-validation:} Enabling \texttt{HANZO\_CHAIN\_MULTI=1} embeds the unified multi-chain validator runtime in-process so a single daemon co-validates all nine canonical networks (\texttt{\{hanzo,lux,zoo\}/\{mainnet,testnet,devnet\}}) inside one shared heterogeneous Quasar BFT committee.
+    \item \textbf{Measured multi-architecture mesh:} Across five heterogeneous hosts spanning Linux ARM64 (Grace-Blackwell class), Linux x86\_64 (Ryzen AI Max+ class), and macOS Apple Silicon workstations, the unified \texttt{v0.6.5} deployment formed one shared Quasar BFT committee (\texttt{quorum=4/5}) with \textbf{36/36 connected peers} across all nine co-validated chains, \textbf{zero duplicate signing identities}, and \textbf{zero standalone user timers} across Linux cluster hosts.
+\end{itemize}
+
+\subsection{Unified Auto-Discovery and the Tri-Brand Desktop Experience}
+
+A critical ergonomics and safety requirement (\textsc{HIP-1482} \S1.1.1 and \textsc{HIP-1350}~\cite{hip1350}) governs how desktop applications and CLIs interact with the host daemon (Figure~\ref{fig:trid}):
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Discover before launching.} Hanzo App, Lux App, Zoo App, and their companion CLIs MUST probe the local host before starting any background service by inspecting (a)~the loopback health endpoint \texttt{:3690/health} (\texttt{brand} and \texttt{service} fields) and (b)~OS service labels (\texttt{ai.hanzo.hanzod}, \texttt{network.lux.luxd}, \texttt{ai.zoo.zood}).
+    \item \textbf{Bind, never duplicate.} Whichever brand daemon is already installed or running on the host is adopted as the \emph{sole} host node. No second daemon is spawned and no duplicate validator or device signing key is minted.
+    \item \textbf{One primary menu-bar/tray brand, uniform local AI.} Each machine shows \emph{one} primary menu-bar or system-tray icon matching the user's chosen primary network while co-validating Hanzo, Lux, and Zoo concurrently. The daemon's embedded or supervised local private AI engine (\texttt{hanzo-engine}, \texttt{hanzoai/node\#113}) and connected peer-mesh models are exposed uniformly to all three apps and across all of the owner's linked devices (\texttt{/v1/devices}, \texttt{/v1/machines}, \texttt{hanzoai/node\#118}, \texttt{\#120}) without copying weights or moving private credentials off the device.
+\end{enumerate}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    node distance=0.55cm and 0.45cm,
+    app/.style={rectangle, draw=black!75, rounded corners=2pt, align=center, font=\footnotesize, minimum width=3.8cm, minimum height=0.8cm, fill=black!3},
+    daemon/.style={rectangle, draw=black!90, rounded corners=2pt, align=center, font=\footnotesize\bfseries, text width=12.6cm, minimum height=1.15cm, fill=black!10},
+    sub/.style={rectangle, draw=black!65, rounded corners=2pt, align=center, font=\scriptsize, minimum width=3.85cm, minimum height=0.9cm, fill=white},
+    arr/.style={-{Latex[length=2.2mm]}, semithick, draw=black!80}
+]
+\node[app] (happ) {\textbf{Hanzo App / CLI} \\ \scriptsize Primary or companion};
+\node[app, right=0.55cm of happ] (lapp) {\textbf{Lux App / CLI} \\ \scriptsize Primary or companion};
+\node[app, right=0.55cm of lapp] (zapp) {\textbf{Zoo App / CLI} \\ \scriptsize Primary or companion};
+
+\node[daemon, below=0.9cm of lapp] (node) {Sole Host Daemon (\texttt{hanzod} $\mid$ \texttt{luxd} $\mid$ \texttt{zood}, \texttt{v0.6.5}) --- 1 Primary Tray Brand, 1 Signing Identity \\ \normalfont\scriptsize Auto-Discovered via \texttt{:3690/health} (\texttt{brand}/\texttt{service}) \& OS Labels (\texttt{ai.hanzo.hanzod} / \texttt{network.lux.luxd} / \texttt{ai.zoo.zood})};
+
+\node[sub, below=0.65cm of node.south west, anchor=north west] (coval) {\textbf{9-Chain Co-Validation} \\ \texttt{HANZO\_CHAIN\_MULTI=1} \\ \texttt{\{hanzo,lux,zoo\}/\{main,test,dev\}}};
+\node[sub, below=0.65cm of node.south, anchor=north] (ai) {\textbf{Local Private AI + Peer Mesh} \\ Embedded \texttt{hanzo-engine} \\ Open Zen / Enso / Kai models};
+\node[sub, below=0.65cm of node.south east, anchor=north east] (poai) {\textbf{PoAI \& PQ Public Goods} \\ \texttt{ML-DSA-65} compute receipts \\ Lux Quasar PQ finality};
+
+\draw[arr] (happ.south) -- (node.north -| happ.south);
+\draw[arr] (lapp.south) -- node[right, font=\scriptsize] {\texttt{:3690/health} bind} (node.north);
+\draw[arr] (zapp.south) -- (node.north -| zapp.south);
+\draw[arr] (node.south -| coval.north) -- (coval.north);
+\draw[arr] (node.south) -- (ai.north);
+\draw[arr] (node.south -| poai.north) -- (poai.north);
+\end{tikzpicture}
+\caption{Unified single-daemon auto-discovery and tri-brand experience (\textsc{HIP-1482} \S1.1.1, \textsc{HIP-1350}): any desktop app or CLI binds to the sole installed host daemon without duplicating processes, signing identities, or local AI model caches.}
+\label{fig:trid}
+\end{figure}
+
+\subsection{Shared Open AI Mining (PoAI) and Post-Quantum Public-Goods Security}
+
+Co-validation aligns economic incentives across all three networks without turning AI compute into wasteful hash-grinding:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Shared open AI mining on open models.} Nodes serving verified inference, embedding, or training work over open Zen, Enso, and Kai models emit canonical \texttt{hanzo.poai.receipt/v1} records (\textsc{HIP-1482} \S4.1), carrying only cryptographic digests (\texttt{workload\_id}, \texttt{model\_hash}) and numeric counters---never raw user prompts or completions---signed with the node's NIST FIPS~204 \texttt{ML-DSA-65} key.
+    \item \textbf{Deterministic epoch sealing and replay defense.} The O11y plane (\textsc{HIP-1240}) verifies signatures and monotonic per-node nonces, seals each closed epoch into a domain-separated binary SHA3-256 Merkle tree archived via \texttt{If-None-Match: *} to S3, and submits the commitment to the Lux A-chain (\textsc{HIP-1479}~\cite{hip1479}).
+    \item \textbf{Post-quantum public-goods finality via Lux.} The Lux A-chain verifies node certificates, quality scores, and epoch caps, emitting a canonical 274-byte strict-PQ attested record (\texttt{lux/poai/record/v2}) settled idempotently by the destination EVM precompile (reverting any replay with \texttt{ErrAlreadyClaimed}). Participating hosts thus simultaneously mine useful open-model AI compute and strengthen post-quantum Quasar BFT security as a shared public good across Hanzo, Lux, and Zoo.
+\end{enumerate}
+
+\section{Hardware-Virtualized MicroVMs and Portable Fenced S3 Suspend/Restore}
+\label{sec:vm}
+
+\subsection{One Compute Primitive: \texttt{/v1/sandbox}}
+
+\textsc{HIP-1146}~\cite{hip1146} collapses function execution, interactive code sandboxes, agentic coding workspaces, and ephemeral Hanzo Factory CI runners into \emph{one} primitive: a timed lease on a hardware-virtualized microVM with its own guest kernel, isolated memory, zero ServiceAccount token, and pod-name-only addressing via the Kubernetes \texttt{exec} subresource.
+
+Workloads are routed strictly by capability contract:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Scratch-only ephemeral jobs} may target Firecracker (\texttt{kata-fc}, which intentionally omits \texttt{virtio-fs}) only when explicitly gated (\texttt{SANDBOX\_KATA\_FC}) on a verified node.
+    \item \textbf{Persistent disks, HIP-1342 Disk leases, and Zero Trust tunnels} MUST remain on Cloud Hypervisor (\texttt{kata-clh}, which provides \texttt{virtio-fs}).
+    \item \textbf{Developer microVM runtime (\texttt{hanzo-vm}):} Provides native Rust VMM backends on Linux ARM64 (\texttt{vm-linux}, custom KVM VMM), Linux x86\_64 (\texttt{vm-ch}, Cloud Hypervisor + KVM), and macOS Apple Silicon (\texttt{vm-darwin}, \texttt{Virtualization.framework}). Because \texttt{hanzoai/vm} does not yet include a \texttt{containerd} shim, it is measured and reported strictly as a developer-mode VMM rather than a certified cluster \texttt{RuntimeClass}.
+\end{itemize}
+
+\subsection{Native MicroVM Hardware Benchmarks}
+
+Table~\ref{tab:vm-bench} summarizes the reproducible hardware benchmark campaign merged in \texttt{hanzoai/vm\#6} and \texttt{\#8} (\texttt{scripts/benchmark-boot.py}): 100 timed iterations per supported mode following warm-up, with a uniform guest shape of \textbf{2 vCPU, 1 GiB RAM, and 4 GiB root disk}, and \textbf{0 failures} across all runs.
+
+\begin{table}[ht]
+\centering
+\caption{Developer-mode native \texttt{hanzo-vm} hardware latency receipts (\texttt{hanzoai/vm\#6}, \texttt{\#8}; 100 timed samples per mode, 2~vCPU / 1~GiB RAM / 4~GiB disk, 0 failures). Reported separately from cluster \texttt{RuntimeClass} certification per HIP-1146 \S R9.}
+\label{tab:vm-bench}
+\footnotesize
+\begin{tabularx}{\textwidth}{l l r r r X}
+\toprule
+\textbf{Hardware Class} & \textbf{Operation} & \textbf{p50} & \textbf{p95} & \textbf{p99} & \textbf{Notes (ms)} \\
+\midrule
+ARM64 Linux KVM & Cold boot & 177.6 & 209.0 & 229.7 & 48.9 MiB primary RSS \\
+(Grace-Blackwell, & Checkpoint reboot & 166.9 & 188.8 & 199.3 & Disk-only reboot \\
+\texttt{vm-linux}) & Pause / resume & 0.77 & 1.01 & 1.10 & In-place vCPU park \\
+\midrule
+x86\_64 CH + KVM & Cold boot & 250.4 & 284.4 & 313.9 & 54.8 MiB primary RSS \\
+(Ryzen AI Max+, & Checkpoint reboot & 253.0 & 283.7 & 329.2 & Disk-only reboot \\
+\texttt{vm-ch}) & \textbf{Mem snap restore} & \textbf{38.9} & \textbf{45.2} & \textbf{48.6} & \textbf{6.4$\times$ vs.\ cold boot} \\
+ & Pause / resume & 3.38 & 4.37 & 7.66 & In-place vCPU park \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Honest measurement boundary.}
+As documented in \textsc{HIP-1146} \S R9.1 and tracked in \texttt{hanzoai/hips\#155}, \texttt{benchmark-boot.py} captures single-process \texttt{/usr/bin/time} maximum RSS on a minimal marker command rather than whole-VM delegated \texttt{cgroup v2} aggregate host charge across helper processes (such as per-mount \texttt{virtiofsd}) or a matched CI build-tree comparison against Kata. Those measurements are fast small-guest developer-mode baselines---not yet a cluster \texttt{RuntimeClass} density proof.
+
+\subsection{Portable AES-256-GCM Sealed S3 Suspend and Quasar-Fenced Restore}
+
+Local snapshots survive neither host loss nor cross-node migration. \textsc{HIP-1146} \S R3.1 and \texttt{hanzoai/vm\#9} (\texttt{vm-store} + \texttt{vm-cli}, \textbf{136/136 tests passing}) implement portable durable suspend and fenced second-host restore directly against Hanzo S3 and the shared Quasar log (Figure~\ref{fig:s3vm}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    node distance=0.45cm and 0.45cm,
+    stepbox/.style={rectangle, draw=black!80, rounded corners=2pt, align=center, font=\scriptsize, minimum height=0.85cm, text width=2.7cm, fill=black!3},
+    store/.style={rectangle, draw=black!90, rounded corners=2pt, align=center, font=\scriptsize\bfseries, minimum height=0.85cm, text width=3.1cm, fill=black!12},
+    arr/.style={-{Latex[length=2mm]}, semithick, draw=black!80}
+]
+\node[stepbox] (s1) {\textbf{1. Freeze \& Seal} \\ Quiesce + AES-256-GCM \\ chunk encryption};
+\node[stepbox, right=0.45cm of s1] (s2) {\textbf{2. Bounded Flush} \\ Concurrent S3 PUT ($c=8$) \\ \textbf{1.92$\times$} faster flush};
+\node[store, right=0.45cm of s2] (s3) {\textbf{3. Fenced Publish} \\ \texttt{PutIfAbsent} manifest \\ + Quasar epoch CAS};
+\node[stepbox, right=0.45cm of s3] (s4) {\textbf{4. Host-2 Restore} \\ Hydrate + \texttt{If-None-Match:*} \\ 1 winner in 6-way race};
+
+\draw[arr] (s1) -- (s2);
+\draw[arr] (s2) -- (s3);
+\draw[arr] (s3) -- (s4);
+\end{tikzpicture}
+\caption{Portable AES-256-GCM sealed S3 suspend and Quasar-fenced second-host restore pipeline (\texttt{hanzoai/vm\#9}, \textsc{HIP-1146} \S R3.1). Staging bytes grants zero restore authority until immutable manifest publication and Quasar CAS succeed.}
+\label{fig:s3vm}
+\end{figure}
+
+Table~\ref{tab:s3vm} records the measured \texttt{hanzoai/vm\#9} verification receipts. Notably, when six concurrent restorers race to claim the same suspended lease, Quasar + S3 \texttt{If-None-Match: *} fencing yields \textbf{strictly one winner} and deterministically rejects all five stale-epoch contenders. On a full 512~MiB RAM + 4~GiB disk guest restored over S3, once the 260.1~MB compressed/sealed payload is hydrated (7.50~s on an empty cache; 850~ms on a warm cache), the guest resumes live \texttt{tmpfs} RAM and \texttt{ext4} disk state in \textbf{27.1~ms} (empty-cache path) to \textbf{30.2~ms} (warm-cache path). Cross-architecture \texttt{DiskOnly} checkpoints (215.9~MB) pushed from Linux ARM64 in 12.26~s and pulled onto Linux x86\_64 in 5.00~s verify bit-exact with stale-writer fencing.
+
+\begin{table}[ht]
+\centering
+\caption{Portable AES-256-GCM S3 suspend and Quasar-fenced restore measurements (\texttt{hanzoai/vm\#9}, 136/136 tests passing).}
+\label{tab:s3vm}
+\footnotesize
+\begin{tabularx}{\textwidth}{p{4.1cm} p{4.2cm} X}
+\toprule
+\textbf{Qualification Axis} & \textbf{Measured Result} & \textbf{Verified Invariant} \\
+\midrule
+Bounded flush ($c=8$) & $1547.5 \to 806.4\text{ ms}$ (\textbf{1.92$\times$}) & Bounded backpressure without memory blow-up \\
+6-way restore race & \textbf{Strictly 1 winner} & \texttt{If-None-Match:*} rejects stale-epoch contenders \\
+512 MiB RAM + 4 GiB disk (empty cache) & 260.1 MB in 7.50 s $\to$ \textbf{27.1 ms} ready & Live \texttt{tmpfs} RAM + \texttt{ext4} disk verified post-thaw \\
+512 MiB RAM + 4 GiB disk (warm cache) & 850 ms hydrate $\to$ \textbf{30.2 ms} ready & Authorized against committed Quasar generation \\
+ARM64 $\to$ x86\_64 \texttt{DiskOnly} & 215.9 MB: push 12.26 s / pull 5.00 s & Bit-exact digest + stale-writer fencing \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Cloud Runtime Gating and Private-Mode MicroVM Isolation}
+
+In \texttt{hanzoai/cloud\#299}, the launcher's \texttt{SANDBOX\_KATA\_FC} gate strictly restricts Firecracker selection to ephemeral scratch-only leases while binding persistent disks and Zero Trust tunnels to Cloud Hypervisor (\texttt{kata-clh}); the full SQLite and PostgreSQL~18.6 test matrix passes (\textbf{297/297 tests, 497 subtests}), and \texttt{hanzoai/cloud\#309} replaces legacy static runner identities with pure native Hanzo IAM repo-scoped build identities for Hanzo Factory.
+
+On private-mode microVM network isolation, cluster \texttt{sandbox-private-only} NetworkPolicy paired with host \texttt{nftables} enforcement passed live verification with \textbf{6/6 egress probes denied}, \texttt{CapEff=0}, \texttt{NoNewPrivs=1}, and \textbf{85/85 sandbox tests passing}. Two explicit guardrails remain open and tracked: (1)~\texttt{SANDBOX\_KATA\_FC} remains \emph{held off} in production pending real-node scratch and Zero Trust qualification (\texttt{hanzoai/cloud\#300}), and (2)~Kata \texttt{runtime-rs} guest \texttt{Seccomp: 0} remains an open hardening gap tracked prior to multi-tenant promotion.
+
+\section{Hanzo S3: Replay Convergence, Zero-Copy Ingest, and Quasar Fencing}
+\label{sec:s3}
+
+Because portable microVM snapshots (\S\ref{sec:vm}), Git LFS/OCI artifacts, and PoAI epoch archives (\S\ref{sec:trinetwork}) all converge on object storage, S3 must simultaneously exhibit near-zero idle overhead, line-rate multi-megabyte ingest, and fail-closed consensus fencing. Three consecutive engineering campaigns in \texttt{hanzoai/s3} (\texttt{\#76}, \texttt{\#77}, \texttt{\#78}, \texttt{\#79}) addressed each requirement directly:
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Clean peer-stream cancellation and replay convergence (\texttt{hanzoai/s3\#76}):} Previously, reconnect storms could leave orphaned peer subscriptions spinning CPU or overwrite newer replicas with stale replayed entries. Giving every reader an independent wakeup lifetime and guarding replay with monotonic versions achieved \textbf{100\% SHA-256 convergence in 0.22~s} across a 4-cycle 3-node reconnect soak, settling to \textbf{0.0047--0.0073 idle CPU cores}, \textbf{0.0~KiB idle disk I/O}, and \textbf{0 duplicate subscriptions}.
+    \item \textbf{Eliminating gateway triple-MD5 and the 4$\to$8~MiB buffer cliff (\texttt{hanzoai/s3\#77}):} Profiling direct 4--16~MiB PUT operations exposed redundant MD5 passes across the S3 gateway and a \texttt{chunkBufferPool} ceiling at 4~MiB that forced heap allocation churn on 8--16~MiB uploads. Eliminating redundant hashing, adding zero-copy multipart streaming, and widening pooled buffers to 8~MiB yielded a \textbf{3.05$\times$ speedup on 8~MiB NVMe} ($314.7 \to 960.1\text{ MB/s}$), \textbf{1,271.3~MB/s on tmpfs} (exceeding the 1.1~GB/s target), and a \textbf{4.14$\times$ speedup on 16~MiB 2-volume PUT} ($222.3 \to 921.1\text{ MB/s}$), while cutting gateway CPU by \textbf{69\%} and volume CPU by \textbf{46\%}.
+    \item \textbf{Pure-PQ ZAP and BFT-4 \texttt{ML-DSA-65} Quasar master (\texttt{hanzoai/s3\#78}, \texttt{\#79}):} Wiring \texttt{zap-proto v1.9.7} + \texttt{hanzoai/ha v1.1.3} and fencing HTTP mutations through the Quasar master delivered \textbf{41.26~ms/op} BFT-4 \texttt{ML-DSA-65} fenced allocations, deterministic placement planning (\texttt{placement\_plan.go}), fail-closed \textbf{HTTP 503} responses on quorum loss, and verified epoch rollback (\texttt{1 $\to$ 2 $\to$ 3}).
+\end{enumerate}
+
+Table~\ref{tab:s3} consolidates these verified object-store measurements.
+
+\begin{table}[ht]
+\centering
+\caption{Hanzo S3 replay, ingest throughput, and Quasar BFT-4 fencing measurements (\texttt{hanzoai/s3\#76}, \texttt{\#77}, \texttt{\#78}, \texttt{\#79}).}
+\label{tab:s3}
+\small
+\begin{tabularx}{\textwidth}{l l X}
+\toprule
+\textbf{Benchmark / Qualification Test} & \textbf{Measured Value} & \textbf{Baseline Comparison / Guarantee} \\
+\midrule
+3-node reconnect soak (4 cycles) & \textbf{0.22 s} (100\% SHA-256) & 0 duplicate subscriptions \\
+Post-reconnect idle efficiency & \textbf{0.0047--0.0073 cores} & 0.0 KiB idle disk I/O \\
+Direct 8 MiB PUT (NVMe) & \textbf{960.1 MB/s} & \textbf{3.05$\times$} over prior 314.7 MB/s \\
+Direct 8 MiB PUT (\texttt{tmpfs}) & \textbf{1,271.3 MB/s} & Exceeds 1.1 GB/s target \\
+Direct 16 MiB PUT (2-volume) & \textbf{921.1 MB/s} & \textbf{4.14$\times$} over prior 222.3 MB/s \\
+CPU efficiency during ingest & \textbf{$-69\%$ GW / $-46\%$ Vol} & Triple-MD5 + buffer-cliff removal \\
+BFT-4 \texttt{ML-DSA-65} fenced alloc & \textbf{41.26 ms/op} & HTTP 503 on quorum loss; rollback epochs $1\to 2\to 3$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Honest Qualification Ledger: Proven vs.\ Held Cutovers}
+\label{sec:ledger}
+
+In systems research, credibility rests as heavily on what a team \emph{refuses} to claim prematurely as on the benchmarks it publishes. Table~\ref{tab:held} enumerates every production cutover and hardening item that remains explicitly \textbf{held} as of this publication, alongside the concrete engineering gate required to release each hold.
+
+\begin{table}[ht]
+\centering
+\caption{Held production cutovers and tracked open gaps (explicitly \emph{not} claimed as live production state).}
+\label{tab:held}
+\small
+\begin{tabularx}{\textwidth}{l l X}
+\toprule
+\textbf{Subsystem / Gate} & \textbf{Status} & \textbf{Required Release Condition} \\
+\midrule
+S3 Quasar master live cutover (\texttt{010} replication) & \textbf{HELD} & Complete backup verification and cross-node replica reconciliation before switching live master authority \\
+Datastore live cutover to Keeper \texttt{LP-0400} & \textbf{HELD} & Shadow-qualified (8/8 live \texttt{ReplicatedMergeTree} pass over Quasar BFT, zero NuRaft, \texttt{hanzoai/node\#121}); live cutover held pending multi-arch image publication and production cutover runbook \\
+\texttt{SANDBOX\_KATA\_FC} production enablement & \textbf{HELD OFF} & Real-node Firecracker scratch qualification, Zero Trust profile clearance, and delegated \texttt{cgroup v2} whole-VM accounting (\texttt{hanzoai/cloud\#300}, \texttt{hanzoai/hips\#155}) \\
+Kata \texttt{runtime-rs} guest \texttt{Seccomp: 0} & \textbf{OPEN GAP} & Enable and verify guest seccomp filtering plus per-mount \texttt{virtiofsd} isolation prior to multi-tenant promotion \\
+\texttt{hanzo-vm} cluster \texttt{RuntimeClass} & \textbf{NOT CERTIFIED} & Implement \texttt{containerd} shim and run matched \textsc{HIP-1146} \S R8/\S R9 cluster cohort comparisons against Kata \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Engineer's Study Guide: Five Invariants to Remember}
+\label{sec:guide}
+
+Engineers adopting or extending Sovereign Quasar Cloud---whether on a single developer laptop (\texttt{local}), a three-node sovereign HA cluster (\texttt{ha-3}), or a four-or-more-domain BFT validator mesh (\texttt{ha-bft})---can reason about the entire system using five simple invariants:
+
+\begin{invariant}[One Log, Thin Adapters]
+Never add a second consensus engine to a cluster that already runs Quasar. Adapt Kubernetes (\texttt{kine}), Datastore (\texttt{LP-0400}), and S3 onto the one durable Quasar log over Pure-PQ ZAP (\texttt{ML-KEM-1024 + ML-DSA-65}).
+\end{invariant}
+
+\begin{invariant}[Self-Verified Leases + Storage CAS]
+A reachable TCP socket never proves primary authority. Require authenticated local primary probes before lease renewal, drain Ingress sessions on epoch advance, and enforce monotonic epoch rejection at the storage sink (Theorem~\ref{thm:fence}).
+\end{invariant}
+
+\begin{invariant}[Respect the Failure-Domain Math]
+Crash-fault HA ($2/3$) lives on three physical hosts; equal-weight 4-validator BFT ($3/4$) requires at least four independent failure domains (Theorem~\ref{thm:pigeonhole}), and validator signing keys are never replicated across hosts.
+\end{invariant}
+
+\begin{invariant}[One Host Daemon, Three Co-Validated Networks]
+Every desktop app and CLI probes \texttt{:3690/health} and OS service labels before starting a node, binds to whichever of \texttt{hanzod}/\texttt{luxd}/\texttt{zood} is present, presents one primary tray brand, co-validates all nine chains (\texttt{HANZO\_CHAIN\_MULTI=1}), and shares local private AI + open-model PoAI mining uniformly.
+\end{invariant}
+
+\begin{invariant}[Hardware Isolation for Untrusted Code, Honesty for Cutovers]
+Run hostile or tenant code inside hardware-virtualized microVMs (\texttt{/v1/sandbox}) rather than shared-kernel containers, fence portable S3 restores with \texttt{If-None-Match: *}, and never conflate developer-mode VMM benchmarks or offline master qualifications with live production cutovers.
+\end{invariant}
+
+\begin{thebibliography}{10}
+
+\bibitem{hip1482}
+Hanzo AI.
+\newblock \emph{HIP-1482: Quasar Infrastructure HA, Fencing, Dataservice Contracts, and O11y-to-PoAI Compute Receipts}.
+\newblock Hanzo Improvement Proposals, \texttt{hanzoai/hips}, 2026.
+
+\bibitem{hip1146}
+Hanzo AI.
+\newblock \emph{HIP-1146: Sandbox --- A Lease on Isolated Compute}.
+\newblock Hanzo Improvement Proposals, \texttt{hanzoai/hips}, 2026.
+
+\bibitem{hip1350}
+Hanzo AI.
+\newblock \emph{HIP-1350: Linked Sources --- Desktops and Browsers, Provider Accounts, Usage and Routing for Hanzo Dev}.
+\newblock Hanzo Improvement Proposals, \texttt{hanzoai/hips}, 2026.
+
+\bibitem{hip0405}
+Hanzo Platform Team.
+\newblock \emph{HIP-0405: S3 CRD}.
+\newblock Hanzo Improvement Proposals, \texttt{hanzoai/hips}, 2026.
+
+\bibitem{hip0120}
+Hanzo AI.
+\newblock \emph{HIP-0120: ZAP Native Transport and gRPC Elimination}.
+\newblock Hanzo Improvement Proposals, \texttt{hanzoai/hips}, 2026.
+
+\bibitem{hip1341}
+Hanzo AI.
+\newblock \emph{HIP-1341: Hanzo CA --- Post-Quantum PKI and Workload Identity}.
+\newblock Hanzo Improvement Proposals, \texttt{hanzoai/hips}, 2026.
+
+\bibitem{hip1342}
+Hanzo AI.
+\newblock \emph{HIP-1342: Disk --- A Filesystem on an Object Store}.
+\newblock Hanzo Improvement Proposals, \texttt{hanzoai/hips}, 2026.
+
+\bibitem{hip1479}
+Hanzo AI.
+\newblock \emph{HIP-1479: Cross-Chain Proof-of-AI Emission and A-Chain Attestation}.
+\newblock Hanzo Improvement Proposals, \texttt{hanzoai/hips}, 2026.
+
+\bibitem{fips203}
+National Institute of Standards and Technology (NIST).
+\newblock \emph{FIPS 203: Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)}.
+\newblock U.S.\ Department of Commerce, August 2024.
+
+\bibitem{fips204}
+National Institute of Standards and Technology (NIST).
+\newblock \emph{FIPS 204: Module-Lattice-Based Digital Signature Standard (ML-DSA)}.
+\newblock U.S.\ Department of Commerce, August 2024.
+
+\end{thebibliography}
+
+\end{document}

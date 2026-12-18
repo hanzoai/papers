@@ -1,0 +1,297 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,tabularx,enumitem,multirow}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric,calc}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{definition}{Definition}
+\newtheorem{invariant}{Invariant}
+\newtheorem{proposition}{Proposition}
+
+\definecolor{codebg}{rgb}{0.96,0.96,0.95}
+\definecolor{codeframe}{rgb}{0.75,0.75,0.75}
+\lstset{
+    backgroundcolor=\color{codebg},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{codeframe},
+    keepspaces=true,
+    showstringspaces=false,
+    tabsize=2
+}
+
+\title{Post-Quantum Native ZAP:\\Zero-Copy Binary RPC with ML-KEM-1024 and FIPS 204 ML-DSA-65}
+
+\author{
+    Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \textit{Hanzo Industries Inc (Techstars '17)} \\
+    San Francisco, California \\
+    \texttt{https://hanzo.ai}
+}
+
+\date{December 2026}
+
+\begin{document}
+
+\sloppy
+\hanzocoverpage
+
+\maketitle
+
+\begin{abstract}
+Conventional cloud microservices treat post-quantum cryptography (PQC) as a performance tax: lattice key encapsulation mechanisms (NIST FIPS~203 ML-KEM) and module-lattice digital signatures (NIST FIPS~204 ML-DSA) carry larger public keys, ciphertexts, and signatures than classical elliptic-curve and RSA primitives. When layered beneath text-based HTTP/1.1+JSON serialization, per-request header parsing, and unpooled frame buffers, operators expect a net regression in latency, memory footprint, and throughput.
+
+We demonstrate empirically that replacing classical HTTP/1.1+JSON (RSA-2048 or ECDSA P-256 TLS~1.3) with \textbf{Post-Quantum Native ZAP}---a zero-copy binary RPC protocol (\texttt{lux.network/zap v1.2.14}) combining fail-closed post-quantum mutual TLS (\texttt{ML-KEM-1024} / \texttt{X25519MLKEM768} + \texttt{ML-DSA-65}) or native \texttt{ZAP-PQ-v1} authenticated encryption with pooled 64--256\,KiB slab buffers---delivers \emph{simultaneous} quantum resistance and decisive steady-state performance gains. Across controlled loopback suites (Apple M1 Max \texttt{arm64}, Go~1.27.1), Post-Quantum Native ZAP cuts 256\,B sequential RPC median latency by $1.64\times$--$2.33\times$ ($66.5\,\mu\text{s} \to 40.6/28.6\,\mu\text{s}$), reduces heap allocation bytes by $69.9\%$--$77.4\%$ and allocation counts by $78.5\%$--$79.4\%$, doubles 32-worker throughput ($1.99\times$--$2.01\times$), and reaches $263.3\,\text{MiB/s}$ on 64\,KiB payloads ($5.17\times$ HTTP+JSON base64, $1.31\times$ raw octet-stream). In \texttt{lux.network/zap v1.2.14}, slab pooling and lazy replay-cache initialization eliminate $99.95\%$ of \texttt{WrapPQ} per-frame allocations and $96.34\%$ of cold-handshake scratch memory. On a live 3-node bare-metal heterogeneous \texttt{arm64}/\texttt{amd64} K3s cluster, encrypted PQ-mTLS ZAP S3 reads (\texttt{:18901}) outperform plaintext HTTP/1.1 (\texttt{:9000}) on the exact same storage pod by $6.48\times$ p50, $12.5\times$ throughput ($84.7$ vs.\ $6.8\,\text{MiB/s}$), and $21.6\times$ p99 while cutting client allocations by $87.8\%$; upgraded 14-RPC volume-backed Pure-PQ mTLS S3 (\texttt{hanzoai/s3\#84}) sustains $716.8\,\text{MB/s}$ on 4\,MiB reads with $49\%$ fewer allocations than HTTP. For identity tokens (\texttt{hanzo.id}), FIPS~204 \texttt{ML-DSA-65} signs OIDC JWTs $3.69\times$ faster than \texttt{RS256} ($1{,}647.2\,\mu\text{s}$ vs.\ $6{,}080.4\,\mu\text{s}$) with $744\times$ faster key generation. We report every post-quantum byte overhead honestly---including the $3{,}309\,\text{B}$ \texttt{ML-DSA-65} signature, $4{,}689\,\text{B}$ JWT, and $13.0$--$20.8\,\text{KiB}$ cold mTLS handshakes---and prove exact session amortization bounds showing break-even at $0$ RPCs on latency and $36$--$101$ RPCs on wire bytes against RSA-2048 mTLS.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Introduction}
+\label{sec:intro}
+
+Distributed systems face an asymmetric cryptographic deadline: ``harvest-now, decrypt-later'' adversaries can record classical TLS~1.3 and RPC traffic today and recover plaintext once fault-tolerant quantum computers execute Shor's algorithm against RSA and elliptic-curve key exchanges. Yet production adoption of NIST FIPS~203 (\texttt{ML-KEM})~\cite{fips203} and FIPS~204 (\texttt{ML-DSA})~\cite{fips204} inside service-to-service data planes has been slowed by a persistent misconception: that migrating to post-quantum security inevitably degrades service latency, wire efficiency, and memory density.
+
+This misconception arises from holding the serialization and framing layer constant. When an organization swaps classical TLS beneath HTTP/1.1+JSON REST endpoints, it pays the full lattice handshake overhead while retaining every inefficiency of text-based protocols: ASCII header parsing, dynamic map allocations, Base64 expansion of binary objects, per-request HMAC authentication (such as AWS SigV4 on internal S3 reads), and garbage-collector churn across dozens of short-lived heap objects per RPC.
+
+This paper presents \textbf{Post-Quantum Native ZAP}, the unified binary RPC transport powering the Hanzo cloud fabric (\texttt{lux.network/zap v1.2.14}, \texttt{zap-proto.io/go}, and \texttt{hanzoai/s3\#84}). Our thesis is architectural: \emph{cryptography and wire framing belong in one co-designed transport layer.} By replacing text HTTP/JSON parsing with fixed-layout zero-copy binary framing, binding mutual post-quantum authentication into persistent multiplexed connections, and eliminating per-frame heap allocations through slab-classed AEAD buffers, Post-Quantum Native ZAP turns the post-quantum migration into a major latency, throughput, and memory win.
+
+\paragraph{Contributions.}
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Zero-copy binary framing with slab-pooled PQ transport (\texttt{lux.network/zap v1.2.14}):} We detail the ZAP binary wire envelope, coalesced header+body writes for \texttt{PQ-TLS} and \texttt{WrapPQ} AEAD sessions, 64--256\,KiB slab pooling, and lazy \texttt{ReplayCache} initialization that cut \texttt{WrapPQ} allocations by $99.95\%$ and cold-handshake scratch memory by $96.34\%$.
+    \item \textbf{Formal amortization model and honest PQ accounting:} We formalize exact latency and wire-byte break-even conditions across cold handshakes and persistent multiplexed RPCs, reporting full lattice key, signature, JWT, and handshake sizes without omission.
+    \item \textbf{Comprehensive local and live production receipts:} We present apples-to-apples benchmarks on Apple M1 Max (\texttt{darwin/arm64}), OIDC JWT signing on \texttt{hanzo.id}, and live read-only probes on a 3-node bare-metal K3s cluster spanning Hanzo S3 (\texttt{:9000} vs.\ \texttt{:18901} and 14-RPC \texttt{hanzoai/s3\#84}), Hanzo Zen, Hanzo Enso, and Hanzo MPC.
+\end{enumerate}
+
+\section{Protocol Architecture and Wire Format}
+\label{sec:architecture}
+
+\subsection{Zero-Copy Binary Framing}
+
+A ZAP message is laid out as a contiguous little-endian binary arena consisting of a fixed 12-byte transport frame prefix (4-byte payload length, 4-byte correlation identifier, 2-byte operation/flags word, 2-byte header metadata) followed by an aligned root struct and relative-offset variable sections (bytes, UTF-8 strings, and nested tables). Readers index fixed fields directly at known byte offsets inside the receive slab without intermediate AST allocation, key-name hashing, or Base64 decoding.
+
+Prior to \texttt{lux.network/zap v1.2.14}, two bottlenecks bounded large-payload and cold-session efficiency:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Record splitting and slab misses on 64\,KiB payloads:} Non-\texttt{net.TCPConn} writers (TLS~1.3 and \texttt{WrapPQ} AEAD wrappers) emitted separate writes for the 4/12-byte frame prefix and payload body, producing two cryptographic records per RPC. Furthermore, 64\,KiB payloads plus ZAP correlation headers ($\approx 65.6\,\text{KiB}$) exceeded smaller buffer pool tiers, triggering fresh heap allocations on every RPC.
+    \item \textbf{Cold-handshake scratch inflation:} The \texttt{ZAP-PQ-v1} handshake eagerly allocated two $16{,}384$-bucket replay-cache maps ($\approx 3.7\,\text{MiB}$) at session construction and unpacked peer \texttt{ML-DSA-65} public keys ($\approx 36\,\text{KiB}$) even when the wire key matched a pinned expected key byte-for-byte.
+\end{enumerate}
+
+Release \texttt{lux.network/zap v1.2.14} (commit \texttt{febde9689}) resolves both paths cleanly:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{128\,KiB and 256\,KiB slab classes (\texttt{bufpool.go}):} 64\,KiB--256\,KiB RPC envelopes and \texttt{MaxPQRecord} plaintext slabs hit lock-free pooled buffers, scrubbed with \texttt{clear()} on release and reclaimed via deadlock-free \texttt{TryLock} cleanup on connection close.
+    \item \textbf{Single-record coalesced framing (\texttt{node.go}, \texttt{handshake/session.go}):} Header and payload are sealed directly into one pooled wire buffer via \texttt{readFramePooled} and \texttt{Session.RecvInto}, emitting one atomic AEAD record per RPC and eliminating $99.95\%$ of \texttt{WrapPQ} allocations.
+    \item \textbf{Lazy replay cache and stack-allocated KDF (\texttt{handshake/replay.go}, \texttt{kdf.go}):} \texttt{ReplayCache} maps allocate on first insertion; HKDF-SHA3-256 single-block expands reuse one stack-allocated HMAC instance; byte-identical pinned responder keys bypass redundant unpack---cutting cold-handshake scratch memory by $96.34\%$.
+\end{itemize}
+
+\subsection{Two Post-Quantum Transport Profiles}
+
+Post-Quantum Native ZAP supports two fail-closed post-quantum transport profiles over standard TCP or Unix-domain sockets, both strictly forbidding classical-only curve fallbacks (\texttt{P-256}/\texttt{RSA}):
+
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{PQ-TLS 1.3 mTLS (\texttt{ML-KEM-1024 + ML-DSA-65} and hybrid \texttt{X25519MLKEM768 + ML-DSA-65}):} Standard TLS~1.3 record framing (\texttt{TLS\_AES\_128\_GCM\_SHA256}) with NIST FIPS~203 key exchange and mutual X.509 certificates signed with FIPS~204 \texttt{ML-DSA-65} (OID \texttt{2.16.840.1.101.3.4.3.18}). Leaf and CA certificates are validated fail-closed on both ends.
+    \item \textbf{Native \texttt{ZAP-PQ-v1} (\texttt{ProfileStrictPQ}):} Purpose-built binary mutual handshake exchanging raw \texttt{X25519+ML-KEM-768} ephemeral keys and raw \texttt{ML-DSA-65} static identities without X.509 ASN.1 certificate chains, followed by length-delimited AEAD data frames (\texttt{WrapPQ}). Eliminating X.509 encoding reduces cold mutual handshake traffic from $20{,}771\,\text{B}$ to $12{,}952\,\text{B}$ ($-37.6\%$).
+\end{enumerate}
+
+Figure~\ref{fig:pq-zap-arch} summarizes the layered protocol stack and zero-copy buffer flow.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    box/.style={rectangle, draw=black!80, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.85cm, inner sep=5pt, fill=black!3},
+    dark/.style={rectangle, draw=black!90, rounded corners=2pt, align=center, font=\footnotesize\bfseries, minimum height=0.9cm, inner sep=5pt, fill=black!12},
+    arr/.style={-{Latex[length=2.2mm]}, semithick, draw=black!80}
+]
+\node[dark, text width=12.6cm] (app) {Typed Service RPC Surface (\texttt{s3:18901}, \texttt{zen:4101}, \texttt{mpc:9801}, \texttt{hanzo-cloud:9653}) \\ \normalfont\scriptsize Zero-Copy Relative-Offset Structs $\cdot$ No JSON Parser $\cdot$ No Per-Request SigV4 HMAC};
+\node[box, below=0.55cm of app, text width=12.6cm] (frame) {\textbf{Coalesced ZAP Binary Framer \& Slab Pool (\texttt{lux.network/zap v1.2.14})} \\ \scriptsize 12\,B Frame Prefix + Aligned Body $\cdot$ 64--256\,KiB Pooled Slabs $\cdot$ \texttt{clear()} Scrubbing $\cdot$ $-99.95\%$ \texttt{WrapPQ} Allocs};
+\node[box, below left=0.6cm and -6.0cm of frame, text width=6.0cm] (pqtls) {\textbf{PQ-TLS 1.3 mTLS Profile} \\ \scriptsize \texttt{ML-KEM-1024} / \texttt{X25519MLKEM768} \\ \scriptsize Mutual \texttt{ML-DSA-65} X.509 (OID \texttt{...3.4.3.18})};
+\node[box, below right=0.6cm and -6.0cm of frame, text width=6.0cm] (zappq) {\textbf{Native \texttt{ZAP-PQ-v1} (\texttt{ProfileStrictPQ})} \\ \scriptsize Raw \texttt{X25519+ML-KEM-768} + \texttt{ML-DSA-65} \\ \scriptsize Zero ASN.1 ($12{,}952\,\text{B}$ wire) $\cdot$ Pooled \texttt{WrapPQ} AEAD};
+\node[dark, below=2.15cm of frame, text width=12.6cm] (net) {Persistent Multiplexed TCP / Unix-Domain Socket Transport \\ \normalfont\scriptsize Fail-Closed Pure-PQ Enforcement (Zero \texttt{P-256}/\texttt{RSA} Fallback) $\cdot$ Lazy \texttt{ReplayCache} ($-96.34\%$ Handshake Mem)};
+
+\draw[arr] (app) -- (frame);
+\draw[arr] (frame.south -| pqtls.north) -- (pqtls.north);
+\draw[arr] (frame.south -| zappq.north) -- (zappq.north);
+\draw[arr] (pqtls.south) -- (net.north -| pqtls.south);
+\draw[arr] (zappq.south) -- (net.north -| zappq.south);
+\end{tikzpicture}
+\caption{Post-Quantum Native ZAP transport architecture (\texttt{lux.network/zap v1.2.14}). Coalesced single-record framing and pooled 64--256\,KiB AEAD slabs amortize post-quantum handshake costs across persistent multiplexed sessions.}
+\label{fig:pq-zap-arch}
+\end{figure}
+
+\section{Formal Amortization Analysis and Security Invariants}
+\label{sec:analysis}
+
+\begin{definition}[Persistent Session Cost Model]
+Let $H_t(P)$ and $H_b(P)$ denote the cold mutual-authentication handshake latency and wire bytes for protocol $P$, and let $r_t(P)$ and $r_b(P)$ denote the steady-state per-RPC latency and wire bytes on an established connection. Over $N$ sequential RPCs on a persistent connection, total latency and wire bytes are:
+\begin{equation}
+T(P, N) = H_t(P) + N \cdot r_t(P), \qquad B(P, N) = H_b(P) + N \cdot r_b(P).
+\end{equation}
+\end{definition}
+
+\begin{theorem}[Post-Quantum Session Break-Even Bound]
+\label{thm:breakeven}
+Let $P_{\mathrm{PQ}}$ be a Post-Quantum Native ZAP profile and $P_{\mathrm{CL}}$ be a classical HTTP/1.1+JSON baseline satisfying $r_t(P_{\mathrm{PQ}}) < r_t(P_{\mathrm{CL}})$ and $r_b(P_{\mathrm{PQ}}) < r_b(P_{\mathrm{CL}})$. Then $P_{\mathrm{PQ}}$ strictly dominates $P_{\mathrm{CL}}$ in cumulative latency for all $N \ge N_t^*$ and in cumulative wire bytes for all $N \ge N_b^*$, where:
+\begin{equation}
+N_t^* = \max\!\left(0,\; \left\lceil \frac{H_t(P_{\mathrm{PQ}}) - H_t(P_{\mathrm{CL}})}{r_t(P_{\mathrm{CL}}) - r_t(P_{\mathrm{PQ}})} \right\rceil\right), \qquad
+N_b^* = \max\!\left(0,\; \left\lceil \frac{H_b(P_{\mathrm{PQ}}) - H_b(P_{\mathrm{CL}})}{r_b(P_{\mathrm{CL}}) - r_b(P_{\mathrm{PQ}})} \right\rceil\right).
+\end{equation}
+\end{theorem}
+
+\begin{proof}
+Immediate by solving $T(P_{\mathrm{PQ}}, N) \le T(P_{\mathrm{CL}}, N)$ and $B(P_{\mathrm{PQ}}, N) \le B(P_{\mathrm{CL}}, N)$ for $N \in \mathbb{Z}_{\ge 0}$. Whenever $H_t(P_{\mathrm{PQ}}) \le H_t(P_{\mathrm{CL}})$ (as observed for PQ-TLS and \texttt{ZAP-PQ-v1} against RSA-2048 mTLS, where lattice signing beats RSA-2048 private-key exponentiation), $N_t^* = 0$: Post-Quantum Native ZAP is faster from the very first RPC.
+\end{proof}
+
+\begin{invariant}[Fail-Closed Pure-PQ Mutual Authentication]
+Every ZAP listener and dialer configured in strict post-quantum mode validates \emph{both} the peer leaf certificate and its issuing CA chain against FIPS~204 \texttt{ML-DSA} OIDs and enforces FIPS~203 key encapsulation (\texttt{ML-KEM-1024} or explicitly pinned \texttt{X25519MLKEM768}). Classical \texttt{RSA} or \texttt{ECDSA P-256} certificates fail closed during the handshake before any application frame is parsed.
+\end{invariant}
+
+\section{Empirical Evaluation}
+\label{sec:eval}
+
+We evaluate Post-Quantum Native ZAP across three complementary environments: (i)~controlled loopback microbenchmarks on Apple M1 Max (10-core \texttt{arm64}, 64\,GiB RAM, macOS, Go~1.27.1), (ii)~production IAM OIDC cryptography (\texttt{hanzo.id}), and (iii)~live read-only probes inside a 3-node bare-metal heterogeneous K3s~v1.35.5 cluster (1$\times$ 20-core \texttt{arm64} 128\,GiB + 2$\times$ 32/56-core \texttt{amd64} 64--128\,GiB) plus live 14-RPC volume-backed S3 benchmarks (\texttt{hanzoai/s3\#84}).
+
+\subsection{Local Loopback RPC Benchmarks (256\,B and 64\,KiB)}
+
+All transports execute over real TCP loopback with persistent connections and exact client+server TCP byte accounting. Body wire sizes for the 256\,B metadata payload are $309\,\text{B}$ JSON vs.\ $284\,\text{B}$ ZAP (request) and $233\,\text{B}$ JSON vs.\ $196\,\text{B}$ ZAP (response).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Transport \& Cipher Suite} & \textbf{p50 ($\mu$s)} & \textbf{p99 ($\mu$s)} & \textbf{Ops/s} & \textbf{Wire B} & \textbf{Alloc B} & \textbf{Allocs} & \textbf{vs.\ RSA} \\
+\midrule
+HTTP/1.1+JSON (RSA-2048 mTLS) & 66.5 & 909.9 & 6,842 & 836 & 10,485 & 97.8 & $1.00\times$ \\
+HTTP/1.1+JSON (ECDSA P-256 mTLS) & 63.5 & 782.8 & 7,927 & 836 & 10,569 & 97.8 & $1.05\times$ \\
+ZAP + PQ-TLS (\texttt{X25519MLKEM768}) & \textbf{40.6} & \textbf{554.1} & \textbf{9,508} & \textbf{658} & \textbf{3,155} & \textbf{20.1} & $\mathbf{1.64\times}$ \\
+ZAP + Pure PQ-TLS (\texttt{ML-KEM-1024}) & \textbf{44.0} & \textbf{614.6} & \textbf{10,204} & \textbf{658} & \textbf{3,125} & \textbf{20.1} & $\mathbf{1.51\times}$ \\
+ZAP + \texttt{ZAP-PQ-v1} (\texttt{StrictPQ}) & \textbf{28.6} & \textbf{340.8} & \textbf{16,403} & \textbf{556} & \textbf{2,373} & \textbf{21.0} & $\mathbf{2.33\times}$ \\
+\bottomrule
+\end{tabular}
+\caption{Sequential 256\,B RPC ($N=10{,}000$, Apple M1 Max \texttt{arm64}, Go~1.27.1). \texttt{go test -bench -benchmem -count=3} medians confirm $1.69\times$--$2.68\times$ speedups ($144.8\,\mu\text{s} \to 85.7/83.8/54.0\,\mu\text{s}$), $-71.0\%$ to $-77.5\%$ \texttt{B/op}, and $-78.4\%$ to $-79.4\%$ \texttt{allocs/op}.}
+\label{tab:rpc-256b-seq}
+\end{table}
+
+Under 32 concurrent workers ($N=10{,}000$, Table~\ref{tab:rpc-256b-conc}), even a \emph{single} multiplexed PQ-TLS ZAP socket outperforms a 32-connection HTTP/1.1 pool by $1.33\times$ ($24{,}182$ vs.\ $18{,}133\,\text{ops/s}$) while cutting allocations by $79.4\%$. With 8 multiplexed PQ-TLS sockets or 32 \texttt{ZAP-PQ-v1} connections, throughput doubles ($36{,}170$--$36{,}370\,\text{ops/s}$, $1.99\times$--$2.01\times$) and p99 latency drops by $2.02\times$--$2.70\times$.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{32-Worker Topology ($N=10{,}000$)} & \textbf{p50 ($\mu$s)} & \textbf{p95 ($\mu$s)} & \textbf{p99 ($\mu$s)} & \textbf{Ops/s} & \textbf{Alloc B} & \textbf{Allocs} \\
+\midrule
+HTTP/1.1+JSON (RSA-2048, 32 conns) & 552.2 & 3,990.2 & 39,156.9 & 18,133 & 10,597 & 97.5 \\
+PQ-TLS ZAP (\texttt{X25519MLKEM768}, 1 conn) & 674.2 & 2,207.5 & 20,210.5 & \textbf{24,182} & \textbf{3,134} & \textbf{20.1} \\
+PQ-TLS ZAP (\texttt{X25519MLKEM768}, 8 conns) & \textbf{343.2} & \textbf{1,394.3} & \textbf{19,361.3} & \textbf{36,170} & \textbf{3,074} & \textbf{20.1} \\
+Pure PQ-TLS ZAP (\texttt{ML-KEM-1024}, 8 conns) & \textbf{363.2} & \textbf{1,235.1} & 47,336.2 & \textbf{21,028} & \textbf{3,141} & \textbf{20.1} \\
+\texttt{ZAP-PQ-v1} (\texttt{StrictPQ}, 32 conns) & \textbf{339.7} & \textbf{1,193.2} & \textbf{14,476.1} & \textbf{36,370} & \textbf{2,383} & \textbf{21.0} \\
+\bottomrule
+\end{tabular}
+\caption{Concurrent 32-worker 256\,B RPC throughput and tail latency.}
+\label{tab:rpc-256b-conc}
+\end{table}
+
+To avoid penalizing HTTP solely with JSON Base64 expansion on binary data, we benchmarked 64\,KiB object RPCs ($N=2{,}000$) against \emph{both} HTTP/1.1+JSON (Base64) and raw HTTP/1.1 \texttt{application/octet-stream}. PQ-TLS ZAP (\texttt{X25519MLKEM768+ML-DSA-65}) achieved \textbf{263.3\,MiB/s} ($137.7\,\mu\text{s}$ p50, $65{,}999\,\text{B}$ wire, $23$ allocs/op) versus $50.9\,\text{MiB/s}$ for HTTP+JSON ($5.17\times$, $929.5\,\mu\text{s}$ p50, $88{,}040\,\text{B}$ wire, $139$ allocs/op) and $200.3\,\text{MiB/s}$ for raw HTTP octet-stream ($1.31\times$, $189.3\,\mu\text{s}$ p50, $89$ allocs/op). Pure PQ-TLS (\texttt{ML-KEM-1024}) sustained $221.0\,\text{MiB/s}$ sequential ($232.52\,\text{MB/s}$ \texttt{-bench} median) with $23$ allocs/op.
+
+\subsection{Honest Cold Handshake and Amortization Break-Even}
+
+Table~\ref{tab:handshake} reports exact cold mutual-TLS handshake measurements ($N=300$) and the resulting Theorem~\ref{thm:breakeven} break-even thresholds. Post-quantum mutual handshakes carry $12.95$--$21.57\,\text{KiB}$ on the wire versus $2.94\,\text{KiB}$ (RSA-2048) and $1.78\,\text{KiB}$ (ECDSA P-256). Crucially, however, all three post-quantum handshakes are \emph{faster} than RSA-2048 mTLS ($3.43$--$3.97\,\text{ms}$ vs.\ $4.23\,\text{ms}$), yielding a $0$-operation latency break-even and $36$--$105$-operation wire break-even against RSA-2048 mTLS.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Handshake Protocol (mTLS)} & \textbf{p50 ($\mu$s)} & \textbf{Wire (B)} & \textbf{Allocs} & \textbf{Lat.\ BE (RSA)} & \textbf{Wire BE (RSA)} & \textbf{Wire BE (P-256)} \\
+\midrule
+TLS~1.3 \texttt{X25519 + RSA-2048} & 4,228.5 & 2,935 & 983 & --- & --- & --- \\
+TLS~1.3 \texttt{X25519 + ECDSA P-256} & 1,129.2 & 1,775 & 1,081 & --- & --- & --- \\
+PQ-TLS \texttt{X25519MLKEM768 + ML-DSA-65} & \textbf{3,623.7} & 20,771 & 939 & \textbf{0 ops} & 101 ops & 107 ops \\
+Pure PQ-TLS \texttt{ML-KEM-1024 + ML-DSA-65} & \textbf{3,430.2} & 21,571 & 912 & \textbf{0 ops} & 105 ops & 112 ops \\
+\texttt{ZAP-PQ-v1} (\texttt{ProfileStrictPQ}) & \textbf{3,966.6} & \textbf{12,952} & \textbf{377} & \textbf{0 ops} & \textbf{36 ops} & \textbf{40 ops} \\
+\bottomrule
+\end{tabular}
+\caption{Cold mutual handshake cost ($N=300$) and persistent-session break-even ($N_t^*, N_b^*$) on 256\,B RPCs. Against ECDSA P-256 mTLS, latency break-even is $81$--$118$ RPCs.}
+\label{tab:handshake}
+\end{table}
+
+\subsection{IAM OIDC Cryptography (\texttt{hanzo.id}: \texttt{ML-DSA-65} vs.\ \texttt{RS256})}
+
+Using 64 distinct \texttt{jti} signing inputs to eliminate deterministic ML-DSA rejection-sampling bias (\texttt{-count=3} medians, Apple M1 Max \texttt{arm64}), production \texttt{hanzo.id} FIPS~204 \texttt{ML-DSA-65} signing (\texttt{luxfi/crypto/pq/mldsa/mldsa65}) outperforms \texttt{RS256} by \textbf{$3.69\times$} on full OIDC JWT issuance and \textbf{$744\times$} on key generation (Table~\ref{tab:iam-crypto}). Honestly reported size tradeoffs: an \texttt{ML-DSA-65} public key is $1{,}952\,\text{B}$ ($7.2\times$ RSA-2048 SPKI $270\,\text{B}$), expanded private key $4{,}032\,\text{B}$ ($32\,\text{B}$ seed), signature $3{,}309\,\text{B}$ ($12.9\times$ RSA $256\,\text{B}$), and full OIDC JWT $4{,}689\,\text{B}$ ($7.6\times$ \texttt{RS256} $616\,\text{B}$).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{IAM Operation} & \textbf{Median ($\mu$s)} & \textbf{Ops/s} & \textbf{vs.\ RSA-2048} & \textbf{B/op} & \textbf{Allocs/op} \\
+\midrule
+KeyGen \texttt{RSA-2048} & 266,739.0 & 3.7 & $1.00\times$ & 500,772 & 4,643 \\
+KeyGen \texttt{Lux ML-DSA-65} & \textbf{358.5} & \textbf{2,789} & $\mathbf{744\times}$ & \textbf{81,957} & \textbf{3} ($-99.94\%$) \\
+OIDC JWT Sign \texttt{RS256} & 6,080.4 & 164 & $1.00\times$ & 4,400 & 48 \\
+OIDC JWT Sign \texttt{MLDSA65} & \textbf{1,647.2} & \textbf{607} & $\mathbf{3.69\times}$ & 20,930 & 51 \\
+OIDC JWT Verify \texttt{RS256} & 173.1 & 5,776 & $1.00\times$ & 4,184 & 56 \\
+OIDC JWT Verify \texttt{ES256} & 226.2 & 4,422 & $0.77\times$ & 3,809 & 69 \\
+OIDC JWT Verify \texttt{MLDSA65} & \textbf{200.3} & \textbf{4,993} & $0.86\times$ ($1.13\times$ ES256) & 6,318 & \textbf{48} ($-14.3\%$) \\
+\bottomrule
+\end{tabular}
+\caption{Production \texttt{hanzo.id} OIDC cryptography benchmarks (64 varied \texttt{jti} inputs, \texttt{-count=3} medians).}
+\label{tab:iam-crypto}
+\end{table}
+
+\subsection{Live Production Cluster Proof (S3, Zen, Enso, MPC)}
+
+Inside an ephemeral read-only \texttt{arm64} probe pod in namespace \texttt{hanzo} on our 3-node bare-metal K3s cluster (mounting the live \texttt{ML-DSA-65} mTLS secret read-only), we benchmarked byte-identical objects against the exact same production \texttt{s3-0} pod (Table~\ref{tab:live-s3}). Live negotiated TLS on \texttt{:18901} was confirmed as \texttt{TLS~1.3}, \texttt{X25519MLKEM768}, \texttt{TLS\_AES\_128\_GCM\_SHA256}, peer \texttt{ML-DSA-65} (cold live handshake p50 $3{,}317.5\,\mu\text{s}$, $21{,}246\,\text{B}$ wire).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrrrrr@{}}
+\toprule
+\textbf{Live Production Operation} & \textbf{$N$} & \textbf{p50 ($\mu$s)} & \textbf{p99 ($\mu$s)} & \textbf{Ops/s} & \textbf{MiB/s} & \textbf{Alloc B} & \textbf{Allocs} \\
+\midrule
+S3 HTTP/1.1 \texttt{GetObject 256B} (\texttt{:9000}) & 500 & 566.9 & 1,381.7 & 1,645.6 & 0.4 & 11,035 & 133.1 \\
+\textbf{S3 PQ-TLS ZAP \texttt{256B} (\texttt{:18901})} & 500 & \textbf{403.9} & \textbf{1,099.6} & \textbf{2,327.3} & \textbf{0.6} & \textbf{1,445} & \textbf{18.0} \\
+S3 HTTP/1.1 \texttt{GetObject 64KiB} (\texttt{:9000}) & 250 & 4,363.5 & 44,737.1 & 108.1 & 6.8 & 148,663 & 148.3 \\
+\textbf{S3 PQ-TLS ZAP \texttt{64KiB} (\texttt{:18901})} & 250 & \textbf{673.5} & \textbf{2,069.2} & \textbf{1,355.0} & \textbf{84.7} & \textbf{74,930} & \textbf{18.1} \\
+\midrule
+Zen HTTP/1.1 \texttt{/health} (\texttt{:8081}) & 500 & 164.8 & 23,873.2 & 1,554.6 & --- & 4,325 & 57.0 \\
+\textbf{Zen Native ZAP \texttt{/health} (\texttt{:4101})} & 500 & \textbf{81.7} & \textbf{245.4} & \textbf{10,123.1} & --- & \textbf{157} & \textbf{3.0} \\
+Zen HTTP/1.1 \texttt{/v1/models} (\texttt{:8081}) & 500 & 563.2 & 1,262.6 & 1,738.2 & --- & 4,351 & 57.1 \\
+\textbf{Zen Native ZAP \texttt{/v1/models} (\texttt{:4101})} & 500 & \textbf{443.6} & \textbf{1,055.1} & \textbf{2,268.4} & --- & \textbf{199} & \textbf{3.0} \\
+\bottomrule
+\end{tabular}
+\caption{Live K3s production benchmarks comparing HTTP/1.1 vs.\ PQ-mTLS / Native ZAP on identical pods. Encrypted S3 PQ-ZAP beats plaintext HTTP by $6.48\times$ p50, $12.5\times$ throughput, and $21.6\times$ p99 while cutting allocations $87.8\%$.}
+\label{tab:live-s3}
+\end{table}
+
+\paragraph{14-RPC Volume-Backed Pure-PQ S3 Upgrade (\texttt{hanzoai/s3\#84}, commit \texttt{3dde3adf4}).}
+Subsequent to the initial cluster probe, \texttt{hanzoai/s3\#84} upgraded \texttt{s3:18901} to all 14 chunked volume-backed Pure-PQ mTLS ZAP RPCs (\texttt{Bucket*}, \texttt{Stat/Get/Put/Delete/ListObjects}, \texttt{Range}, CAS, and \texttt{MultipartUpload}) with full S3/IAM per-bucket authorization parity and 9\,MiB HTTP$\leftrightarrow$ZAP cross-compatibility passing under \texttt{-race}. On a shared live filer+volume instance (\texttt{darwin/arm64}):
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{\texttt{GetObject 64\,KiB}:} ZAP Plain achieved $290.7\,\mu\text{s}$ ($225.45\,\text{MB/s}$, $192$ allocs) vs.\ HTTP \texttt{:9000} at $294.9\,\mu\text{s}$ ($222.22\,\text{MB/s}$, $372$ allocs; $-48\%$ allocs); full Pure-PQ mTLS (\texttt{ML-KEM-1024 + ML-DSA-65}) achieved $357.0\,\mu\text{s}$ ($183.57\,\text{MB/s}$, $189$ allocs).
+    \item \textbf{\texttt{GetObject 4\,MiB}:} Pure-PQ mTLS sustained \textbf{$716.8\,\text{MB/s}$} with $197$ allocations versus $389$ for plaintext HTTP ($-49\%$ allocations).
+\end{itemize}
+
+Why does encrypted PQ-mTLS ZAP outperform plaintext HTTP on live S3 reads by $12.5\times$? Because internal HTTP/1.1 S3 requests re-verify AWS SigV4 HMAC signatures, parse HTTP headers, and traverse gateway streaming middleware on every object read, whereas \texttt{:18901} authenticates peers once during the \texttt{ML-DSA-65} handshake and streams zero-copy ZAP frames directly to the filer and volume stores. Live Hanzo MPC (\texttt{OpMPCStatus} on \texttt{:9801} vs.\ \texttt{/healthz} on \texttt{:9800}) similarly cut client allocation bytes by $68.4\%$ ($4{,}283 \to 1{,}353\,\text{B/op}$) and allocations by $81.5\%$ ($54.1 \to 10.0$), while production service footprints remained minimal (Hanzo Enso $9$--$10\,\text{MiB}$/pod, Hanzo Zen $13$--$16\,\text{MiB}$/pod).
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Post-Quantum Native ZAP resolves the false dichotomy between quantum-safe cryptography and systems efficiency. By coupling NIST FIPS~203 \texttt{ML-KEM} and FIPS~204 \texttt{ML-DSA-65} with zero-copy relative-offset framing and slab-pooled AEAD buffers (\texttt{lux.network/zap v1.2.14}), internal Hanzo cloud services achieve quantum-resistant mutual authentication that is $1.64\times$--$2.33\times$ faster on small RPCs, $3.69\times$ faster on OIDC signing, and up to $12.5\times$ higher throughput on live S3 object reads than classical HTTP/1.1 baselines.
+
+\begin{thebibliography}{9}
+\bibitem{fips203} National Institute of Standards and Technology, \emph{Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)}, FIPS PUB 203, 2024.
+\bibitem{fips204} National Institute of Standards and Technology, \emph{Module-Lattice-Based Digital Signature Standard (ML-DSA)}, FIPS PUB 204, 2024.
+\bibitem{zapv1214} Hanzo AI Research \& Lux Industries, \emph{lux.network/zap v1.2.14: Pooled 64--256\,KiB PQ/AEAD Slab Buffers and Zero-Alloc Handshake Optimization}, Commit \texttt{febde9689}, 2026.
+\bibitem{hanzos384} Hanzo AI Research, \emph{hanzoai/s3\#84: 14-RPC Chunked Volume-Backed Pure-PQ mTLS ZAP Object Storage}, Commit \texttt{3dde3adf4}, 2026.
+\bibitem{hip0120} Hanzo Improvement Proposals, \emph{HIP-0120: ZAP Zero-Copy Binary RPC Transport and Wire Specification}, \texttt{https://hips.hanzo.ai}, 2026.
+\end{thebibliography}
+
+\end{document}

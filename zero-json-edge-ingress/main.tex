@@ -1,0 +1,197 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,tabularx,enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric,calc}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{definition}{Definition}
+\newtheorem{invariant}{Invariant}
+\newtheorem{proposition}{Proposition}
+
+\definecolor{codebg}{rgb}{0.96,0.96,0.95}
+\definecolor{codeframe}{rgb}{0.75,0.75,0.75}
+\lstset{
+    backgroundcolor=\color{codebg},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{codeframe},
+    keepspaces=true,
+    showstringspaces=false,
+    tabsize=2
+}
+
+\title{Zero-JSON Edge:\\Schema-Driven ZAP Transcoding and Composable Stateless Ingress}
+
+\author{
+    Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \textit{Hanzo Industries Inc (Techstars '17)} \\
+    San Francisco, California \\
+    \texttt{https://hanzo.ai}
+}
+
+\date{December 2026}
+
+\begin{document}
+
+\sloppy
+\hanzocoverpage
+
+\maketitle
+
+\begin{abstract}
+Edge tiers in cloud AI platforms typically pay three compounding penalties: (i)~a redundant reverse-proxy hop between the L7 ingress controller and a separate API gateway daemon, (ii)~repeated JSON serialization and deserialization across every internal hop, and (iii)~buffered-until-EOF proxy pipelines that destroy time-to-first-token (TTFT) on Server-Sent Events (SSE) inference streams.
+
+We present \textbf{Zero-JSON Edge}, a schema-driven, stateless ingress architecture deployed across \texttt{hanzoai/gateway v2.16.30} (PR~\texttt{\#70}, \texttt{e6bfbd843}) and \texttt{hanzoai/ingress v1.10.31} (PR~\texttt{\#32}, \texttt{25dd5599f}). Rather than running a standalone gateway tier or authoring duplicate OpenAPI and wire contracts, we treat \texttt{.zap} schemas (\texttt{schema/gateway.zap}) as the single canonical API definition: \texttt{cmd/zap-adapter-gen} generates typed binary operation codecs (\texttt{OpRequest}, \texttt{OpResponse}, \texttt{StreamFrame}), while \texttt{zap-proto.io/zip} derives external OpenAPI specifications for HTTP clients automatically. A framework-free Go package (\texttt{github.com/hanzoai/gateway/v2/edge}) encapsulates CORS, IAM JWKS verification, forged-header stripping, single-charge rate limiting (\texttt{X-Edge-RateLimit-Charged: 1}), and billing hooks with zero Gin/Lura/ha coupling, enabling \texttt{hanzoai/ingress} to compose the entire gateway boundary in-process and speak zero-JSON Pure-PQ ZAP (\texttt{zap+native+pq://}, \texttt{ML-KEM-1024 + ML-DSA-65} / \texttt{WrapPQ}) directly to backend services. Replacing buffered responses with incremental \texttt{pqZapStreamBody} streaming eliminates head-of-line EOF stalls.
+
+In apples-to-apples microbenchmarks, Zero-JSON Edge improves throughput by $3.34\times$--$3.60\times$, cuts allocations by $75.9\%$ \texttt{B/op} and GC pause time by $81.1\%$, and reduces SSE TTFT from $51{,}256\,\mu\text{s}$ to $52\,\mu\text{s}$ ($985\times$). In a live production cutover on \texttt{https://api.hanzo.ai} across a 3-node bare-metal K3s cluster (\texttt{hanzo-inc/universe\#656}), cluster-wide ingress RSS dropped from $1{,}969\,\text{MiB}$ to $223\,\text{MiB}$ ($-88.7\%$, freeing $1.75\,\text{GiB}$), \texttt{GET /v1/models} throughput rose $3.19\times$ ($111.52 \to 355.91\,\text{req/s}$), p50 latency dropped $72.7\%$ ($167.64 \to 45.71\,\text{ms}$), p99 dropped $69.9\%$ ($447.15 \to 134.44\,\text{ms}$), and live SSE TTFT p50 fell $75.2\%$ ($3{,}416.85 \to 848.79\,\text{ms}$).
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Introduction: The Double-Proxy and Double-JSON Tax}
+\label{sec:intro}
+
+Public API gateways must speak HTTPS, JSON, and Server-Sent Events (SSE) to external browsers, SDKs, and CLI clients. Inside the cluster, however, keeping HTTP/1.1+JSON between the ingress controller, API gateway, and application plane imposes severe hidden costs:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Extra network hop and duplicated memory:} Separating L7 TLS termination (\texttt{ingress}) from auth, CORS, rate-limit, and billing policy (\texttt{gateway}) forces every public request through two TCP/TLS terminations, two HTTP parsers, and two resident Go heaps.
+    \item \textbf{JSON encode/decode churn:} An inbound JSON request is parsed at the gateway for auth/billing inspection, re-encoded into JSON for the backend, parsed again by the backend, and re-serialized twice on the return path. Under burst load, JSON reflection and temporary byte buffers dominate garbage-collection pauses.
+    \item \textbf{Buffered streaming stalls:} Generic RPC-to-HTTP bridges that wait for \texttt{FrameEnd} before flushing response headers turn streaming LLM completions into batch responses, inflating time-to-first-token (TTFT) by orders of magnitude.
+\end{enumerate}
+
+Zero-JSON Edge removes all three pathologies by collapsing stateless gateway policy directly into the ingress process as a pure Go library and transcoding external HTTP/JSON into typed binary Pure-PQ ZAP frames exactly once at the cluster perimeter.
+
+\section{Schema-Driven Transcoding and Composable Edge Boundary}
+\label{sec:design}
+
+\subsection{ZAP as Canonical API Schema}
+
+Instead of hand-maintaining OpenAPI YAML alongside Go structs and reverse-proxy route tables, Zero-JSON Edge establishes \texttt{.zap} schemas as the single source of truth:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Code generation (\texttt{cmd/zap-adapter-gen}):} Compiles \texttt{schema/gateway.zap} into zero-allocation binary encoders/decoders (\texttt{edge/gateway\_ops\_gen.go}) for \texttt{OpRequest}, \texttt{OpResponse}, and \texttt{StreamFrame} envelopes carrying binary key-value headers and compact \texttt{EdgeFlags}.
+    \item \textbf{Derived OpenAPI (\texttt{zap-proto.io/zip}):} External HTTP/JSON and OpenAPI~3.1 contracts are mechanically projected from the same typed operations, ensuring public REST documentation and internal binary wire layouts cannot drift.
+\end{itemize}
+
+\subsection{Framework-Free \texttt{hanzoai/gateway/v2/edge}}
+
+Previous gateway implementations coupled edge policy to heavyweight web frameworks (Gin, Lura, and cluster HA packages), making in-process reuse inside \texttt{hanzoai/ingress} impossible without pulling hundreds of transitive dependencies. In \texttt{hanzoai/gateway v2.16.30} (PR~\texttt{\#70}, commit \texttt{e6bfbd843}), we extracted \texttt{github.com/hanzoai/gateway/v2/edge} with \emph{zero} Gin, Lura, \texttt{zip}, or \texttt{ha} dependencies:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{\texttt{CORSPolicy} and \texttt{AuthPolicy + ForwardGate}:} Validates Hanzo IAM JWKS tokens, strips client-forged identity headers (\texttt{X-Org-Id}, \texttt{X-User-Id}) before propagation, and enforces canonical CORS rules once.
+    \item \textbf{Single-charge \texttt{WindowLimiter} / \texttt{RateLimiter}:} Marks verified requests with \texttt{X-Edge-RateLimit-Charged: 1} (or compact \texttt{EdgeFlags} bit in binary ZAP frames) so downstream cloud handlers never double-charge a request's rate-limit quota.
+    \item \textbf{Single-decision \texttt{BillingDecider} and \texttt{Boundary.Wrap}:} Composes the full edge middleware chain as standard \texttt{net/http} middleware imported natively by \texttt{hanzoai/ingress v1.10.31} (PR~\texttt{\#32}, commit \texttt{25dd5599f}) via Kubernetes CRD \texttt{v1alpha1} \texttt{GatewayEdge}.
+\end{itemize}
+
+\subsection{Incremental Streaming and Fail-Closed Pure-PQ Backend}
+
+In \texttt{hanzoai/ingress v1.10.31}, \texttt{pkg/server/service/zap\_backend.go} and \texttt{zap\_native\_pq.go} replace buffered-until-EOF proxying with incremental streaming over \texttt{zap+native://} and \texttt{zap+native+pq://} (\texttt{ML-KEM-1024 + ML-DSA-65} TLS~1.3 or \texttt{lux.network/zap v1.2.14} \texttt{WrapPQ} AEAD):
+\begin{enumerate}[leftmargin=1.5em]
+    \item Upon receiving \texttt{FrameResponseHead}, ingress immediately returns HTTP response headers and wraps the stream in \texttt{pqZapStreamBody} (\texttt{StreamRegistry}, \texttt{StreamSSE}, \texttt{StreamPipe}).
+    \item Downstream TCP/TLS flow control propagates backpressure directly to the upstream ZAP producer; client disconnects cancel the backend stream immediately via \texttt{context.Context}.
+    \item Persistent connections return to the idle pool strictly upon clean \texttt{FrameEnd}, while WebSocket and HTTP \texttt{Upgrade} requests pass through cleanly via the wrapped transport.
+    \item Pure-PQ mTLS enforcement fails closed (\texttt{ErrPurePQRequired}): both leaf and CA PEM certificates in \texttt{Secret/hanzo-pq-zap-tls} are verified against FIPS~204 \texttt{ML-DSA}, rejecting classical \texttt{P-256} credentials outright.
+\end{enumerate}
+
+Figure~\ref{fig:edge-pipeline} shows the end-to-end Zero-JSON Edge datapath.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    box/.style={rectangle, draw=black!80, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.85cm, inner sep=4pt, fill=black!3},
+    dark/.style={rectangle, draw=black!90, rounded corners=2pt, align=center, font=\footnotesize\bfseries, minimum height=0.9cm, inner sep=5pt, fill=black!12},
+    arr/.style={-{Latex[length=2.2mm]}, semithick, draw=black!80}
+]
+\node[box, text width=3.1cm] (client) {\textbf{Public Client} \\ \scriptsize HTTPS / H2 / SSE \\ \scriptsize \texttt{api.hanzo.ai}};
+\node[dark, right=0.55cm of client, text width=4.8cm] (ingress) {\texttt{hanzoai/ingress v1.10.31} \\ \normalfont\scriptsize In-Process \texttt{gateway/v2/edge} \\ \scriptsize CORS $\cdot$ IAM JWKS $\cdot$ Single-Charge RL \\ \scriptsize \texttt{OpRequest} / \texttt{pqZapStreamBody}};
+\node[box, right=0.55cm of ingress, text width=3.6cm] (cloud) {\textbf{\texttt{hanzo-cloud}} \\ \scriptsize Pure-PQ ZAP (\texttt{:9653}) \\ \scriptsize Zero JSON Re-Parse \\ \scriptsize Incremental \texttt{StreamFrame}};
+
+\draw[arr] (client) -- node[above, font=\scriptsize] {TLS 1.3} (ingress);
+\draw[arr] (ingress) -- node[above, font=\scriptsize] {\texttt{zap+native+pq://}} (cloud);
+\end{tikzpicture}
+\caption{Zero-JSON Edge datapath: external HTTP/JSON is terminated, authenticated, rate-limited once, and transcoded into typed binary Pure-PQ ZAP inside \texttt{hanzoai/ingress} with zero intermediate gateway hop.}
+\label{fig:edge-pipeline}
+\end{figure}
+
+\section{Correctness and Streaming Bounds}
+\label{sec:theory}
+
+\begin{invariant}[Single-Charge Rate-Limit Idempotency]
+For every request $q$ admitted by \texttt{GatewayEdge}, the edge sets the binary flag \texttt{EdgeFlagRateLimitCharged} (HTTP header \texttt{X-Edge-RateLimit-Charged: 1}) strictly after stripping any client-supplied value of that header at the untrusted boundary. Downstream handlers observe this authenticated flag over Pure-PQ mTLS ZAP and skip redundant counter increments, guaranteeing exactly-once quota deduction per request.
+\end{invariant}
+
+\begin{proposition}[Zero-Buffering TTFT Bound]
+Let a stream emit $K$ chunks at inter-token intervals $\Delta_1, \dots, \Delta_K$ with per-frame ZAP transport overhead $\delta_{\mathrm{ZAP}}$. A buffered-until-EOF proxy exhibits $\mathrm{TTFT}_{\mathrm{buf}} = \sum_{k=1}^{K} \Delta_k + \delta_{\mathrm{buf}}$, scaling linearly with total generation length $K$. Under incremental \texttt{FrameResponseHead} + \texttt{pqZapStreamBody}, $\mathrm{TTFT}_{\mathrm{inc}} = \Delta_1 + \delta_{\mathrm{ZAP}}$, independent of $K$.
+\end{proposition}
+
+\section{Empirical Evaluation}
+\label{sec:eval}
+
+\subsection{Microbenchmarks (\texttt{hanzoai/gateway\#70} + \texttt{hanzoai/ingress\#32})}
+
+Table~\ref{tab:edge-micro} summarizes the controlled apples-to-apples microbenchmarks (\texttt{pkg/server/service/zap\_bench\_test.go}, commits \texttt{ec81d78e9891} and \texttt{0a1a0c732dba}) comparing legacy HTTP/JSON ingress-to-cloud forwarding against zero-JSON Pure-PQ ZAP with incremental streaming.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Microbenchmark Metric} & \textbf{Before (HTTP/JSON)} & \textbf{After (Zero-JSON PQ ZAP)} & \textbf{Improvement} \\
+\midrule
+Request Throughput (\texttt{req/s}) & $1.00\times$ baseline & $3.34\times$--$3.60\times$ & $\mathbf{3.34\times\text{--}3.60\times}$ \\
+Heap Allocation (\texttt{B/op}) & $100\%$ baseline & $24.1\%$ & $\mathbf{-75.9\%}$ \\
+GC Pause Duration & $100\%$ baseline & $18.9\%$ & $\mathbf{-81.1\%}$ \\
+SSE Time-to-First-Token (TTFT) & $51{,}256\,\mu\text{s}$ & $\mathbf{52\,\mu\text{s}}$ & $\mathbf{985.7\times}$ \\
+\bottomrule
+\end{tabular}
+\caption{Zero-JSON Pure-PQ ZAP ingress$\to$cloud microbenchmark results (\texttt{gateway\#70} + \texttt{ingress\#32}).}
+\label{tab:edge-micro}
+\end{table}
+
+\subsection{Live Production Cutover (\texttt{https://api.hanzo.ai})}
+
+We deployed \texttt{hanzoai/gateway v2.16.30} (\texttt{e6bfbd843}) and \texttt{hanzoai/ingress v1.10.31} (\texttt{25dd5599f}) onto our 3-node bare-metal K3s production cluster (\texttt{hanzo-inc/universe\#656}, commit \texttt{64d2e91b9}) and ran identical TLS~1.3 + HTTP/2 client probes against \texttt{https://api.hanzo.ai} immediately before (\texttt{21:34:21Z}, \texttt{bench\_before.json}) and after cutover (\texttt{22:17:47Z}, \texttt{bench\_after.json}).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Live Production Metric (\texttt{api.hanzo.ai})} & \textbf{Pre-Cutover} & \textbf{Post-Cutover (\texttt{v1.10.31})} & \textbf{Delta} \\
+\midrule
+Ingress Cluster RSS (3 nodes total) & $1{,}969\,\text{MiB}$ & $\mathbf{223\,\text{MiB}}$ & $\mathbf{-88.7\%}$ ($-1.75\,\text{GiB}$) \\
+\quad Node A / Node B / Node C RSS & $673 / 657 / 639\,\text{MiB}$ & $\mathbf{97 / 79 / 47\,\text{MiB}}$ & $-85.6\%$ to $-92.6\%$ \\
+\texttt{GET /v1/models} Throughput ($N=500, c=20$) & $111.52\,\text{req/s}$ & $\mathbf{355.91\,\text{req/s}}$ & $\mathbf{3.19\times}$ ($0$ errors) \\
+\texttt{GET /v1/models} p50 Latency & $167.64\,\text{ms}$ & $\mathbf{45.71\,\text{ms}}$ & $\mathbf{-72.7\%}$ \\
+\texttt{GET /v1/models} p95 Latency & $270.69\,\text{ms}$ & $\mathbf{121.33\,\text{ms}}$ & $\mathbf{-55.2\%}$ \\
+\texttt{GET /v1/models} p99 Latency & $447.15\,\text{ms}$ & $\mathbf{134.44\,\text{ms}}$ & $\mathbf{-69.9\%}$ \\
+\texttt{POST /v1/chat/public} SSE TTFT p50 ($N=5$) & $3{,}416.85\,\text{ms}$ & $\mathbf{848.79\,\text{ms}}$ & $\mathbf{-75.2\%}$ \\
+\texttt{POST /v1/chat/public} SSE TTFT min / max & $703.10 / 21{,}417.45\,\text{ms}$ & $\mathbf{584.02 / 5{,}418.27\,\text{ms}}$ & $-16.9\% / -74.7\%$ \\
+\texttt{GET /v1/health} p50 Latency ($N=500, c=20$) & $109.76\,\text{ms}$ & $\mathbf{79.28\,\text{ms}}$ & $\mathbf{-27.8\%}$* \\
+\bottomrule
+\end{tabular}
+\caption{Live production cutover receipts on \texttt{https://api.hanzo.ai} across 3 bare-metal K3s nodes. *Honest note: on \texttt{GET /v1/health}, the post-cutover unauthenticated $c=20$ burst triggered $51/500$ HTTP \texttt{429} responses ($449$ HTTP \texttt{200}), confirming active single-charge edge rate-limit enforcement inside \texttt{GatewayEdge}.}
+\label{tab:edge-live}
+\end{table}
+
+\paragraph{Honest Observation on Edge Rate-Limit Activation.}
+Table~\ref{tab:edge-live} notes an important operational detail: whereas the pre-cutover \texttt{GET /v1/health} burst returned $500/500$ HTTP \texttt{200} at $109.76\,\text{ms}$ p50, the post-cutover \texttt{GatewayEdge} middleware actively enforced unauthenticated burst ceilings ($449$ HTTP \texttt{200} + $51$ HTTP \texttt{429}), reducing p50 to $79.28\,\text{ms}$ while protecting backend replicas from unauthenticated flood traffic. On the unthrottled \texttt{GET /v1/models} catalog endpoint ($500/500$ HTTP \texttt{200}, zero errors), total elapsed wall time dropped from $4.484\,\text{s}$ to $1.405\,\text{s}$ ($3.19\times$ speedup).
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+By treating \texttt{.zap} schemas as the single API definition, composing framework-free stateless edge policy directly inside \texttt{hanzoai/ingress}, and streaming typed binary Pure-PQ ZAP frames incrementally without EOF buffering, Zero-JSON Edge eliminates an entire proxy tier while cutting live ingress cluster RSS by $88.7\%$, boosting \texttt{/v1/models} throughput $3.19\times$, and slashing live SSE TTFT by $75.2\%$.
+
+\begin{thebibliography}{9}
+\bibitem{gateway70} Hanzo AI Research, \emph{hanzoai/gateway v2.16.30 (PR~\#70): Composable Stateless Edge Boundary and Zero-JSON ZAP Op Adapters}, Commit \texttt{e6bfbd843}, 2026.
+\bibitem{ingress32} Hanzo AI Research, \emph{hanzoai/ingress v1.10.31 (PR~\#32): GatewayEdge Middleware and Zero-JSON Streaming Pure-PQ ZAP v1.2.14}, Commit \texttt{25dd5599f}, 2026.
+\bibitem{universe656} Hanzo AI Research, \emph{hanzo-inc/universe\#656: Production Ingress/Gateway Zero-JSON Pure-PQ ZAP Cutover}, Commit \texttt{64d2e91b9}, 2026.
+\bibitem{hip0119} Hanzo Improvement Proposals, \emph{HIP-0119 / HIP-0128: Canonical \texttt{/v1/<svc>} Service Namespace}, \texttt{https://hips.hanzo.ai}, 2026.
+\end{thebibliography}
+
+\end{document}

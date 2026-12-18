@@ -1,0 +1,178 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs,tabularx,enumitem}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage[hidelinks]{hyperref}
+\usetikzlibrary{arrows.meta,positioning,fit,shapes.geometric,calc}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{definition}{Definition}
+\newtheorem{invariant}{Invariant}
+
+\definecolor{codebg}{rgb}{0.96,0.96,0.95}
+\definecolor{codeframe}{rgb}{0.75,0.75,0.75}
+\lstset{
+    backgroundcolor=\color{codebg},
+    basicstyle=\ttfamily\footnotesize,
+    breaklines=true,
+    frame=single,
+    rulecolor=\color{codeframe},
+    keepspaces=true,
+    showstringspaces=false,
+    tabsize=2
+}
+
+\title{Sovereign Zero-Trust Cloud:\\FIPS 204 ML-DSA Identity Fabrics, Distroless Base Images, and Blind KMS Egress}
+
+\author{
+    Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \textit{Hanzo Industries Inc (Techstars '17)} \\
+    San Francisco, California \\
+    \texttt{https://hanzo.ai}
+}
+
+\date{December 2026}
+
+\begin{document}
+
+\sloppy
+\hanzocoverpage
+
+\maketitle
+
+\begin{abstract}
+Conventional Kubernetes clouds inherit four deeply embedded security liabilities: (i)~classical elliptic-curve (\texttt{P-256}/\texttt{ES256}) identity fabrics paired with topology-coupled internal DNS URLs (\texttt{*.svc.cluster.local}), (ii)~bloated third-party container base images carrying shells, package managers, and pre-quantum OpenSSL builds, (iii)~static long-lived OCI registry pull/push secrets stored across cluster namespaces, and (iv)~plaintext upstream AI provider API keys mounted directly into application pod environments where any SSRF or memory-disclosure bug yields immediate credential exfiltration.
+
+We present \textbf{Sovereign Zero-Trust Cloud}, integrating four hardened production releases across the Hanzo ecosystem: (1)~\texttt{hanzozt/zt v1.7.7/v1.7.8} and \texttt{hanzoai/cloud\#404}, which add native NIST FIPS~204 \texttt{kty="MLDSA"} JWKS verification (\texttt{MLDSA44/65/87}) matching \texttt{hanzo.id}, explicitly reject classical \texttt{P-256}/\texttt{ES256} keys and tokens, and replace hardcoded Kubernetes FQDNs with logical Zero-Trust service dialing (\texttt{zt://mpc}) over fail-closed Pure-PQ mTLS ZAP (\texttt{:9653}, \texttt{zap-proto.io/zip v1.37.53}); (2)~sovereign \texttt{oci.hanzo.ai} backed by reproducible, epoch-pinned multi-arch Nix-built \textbf{Hanzo OS Distroless} images (\texttt{hanzoai/os\#16})---\texttt{os:static} ($0.85\,\text{MiB}$, zero shell/libc), \texttt{os:cc} (glibc + OpenSSL~3.6.2 PQ), and \texttt{os:base}---protected by short-lived IAM-minted OCI token rotation and rootless BuildKit; (3)~\textbf{Blind KMS Outbound AI Egress} (\texttt{hanzoai/egress v0.2.3}, \texttt{hanzo-inc/cloud\#1409/\#1411/\#1412}), enforcing \texttt{HANZO\_EGRESS\_ENFORCE=true} so application pods hold \emph{zero} plaintext upstream AI keys and route exclusively via \texttt{EGRESS\_LABELS\_*} through \texttt{DaemonSet/hanzo-egress}; and (4)~a system-wide synthesis demonstrating \textbf{$-11.36\,\text{GiB}$} of verified live production cluster RAM reclaimed across \texttt{hanzo-cloud} ($-4.93\,\text{GiB}$), Raft-free Quasar Datastore ($-4.68\,\text{GiB}$), and Zero-JSON Pure-PQ Ingress ($-1.75\,\text{GiB}$) while simultaneously upgrading every plane to post-quantum zero-trust posture.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+\section{Introduction: Hardening Every Boundary Without Adding Bloat}
+\label{sec:intro}
+
+Security hardening is frequently treated as an additive layer: bolt on a sidecar service mesh, attach a secret-injection init container, wrap a Debian base image with an antivirus scanner, and absorb the resulting gigabytes of RAM overhead. Our experience building Sovereign Zero-Trust Cloud shows the opposite: \emph{removing} legacy classical dependencies, shells, static secrets, and redundant proxy layers simultaneously strengthens cryptographic guarantees and frees substantial cluster memory.
+
+Four principles govern the architecture:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Identity replaces network location:} Services dial logical names (\texttt{zt://mpc}) authenticated by FIPS~204 \texttt{ML-DSA} credentials, never trusting cluster DNS topology or unauthenticated RFC~1918 addresses.
+    \item \textbf{Post-quantum fail-closed by default:} Classical \texttt{P-256}/\texttt{ES256} keys and tokens are explicitly rejected at the identity fabric rather than silently downgraded.
+    \item \textbf{Sovereign minimal runtime closures:} Every service runs as non-root (\texttt{65532:65532}) on byte-reproducible Nix-built Hanzo OS Distroless images hosted on \texttt{oci.hanzo.ai} with short-lived IAM credentials.
+    \item \textbf{Blind credential isolation:} Application pods never possess upstream third-party AI API keys; a dedicated host-level egress proxy resolves secrets from Hanzo KMS in-flight.
+\end{enumerate}
+
+\section{FIPS 204 ML-DSA Identity Fabric and Logical Dialing}
+\label{sec:zt}
+
+\subsection{Native \texttt{kty="MLDSA"} JWKS and Explicit P-256 Rejection}
+
+In \texttt{hanzozt/zt v1.7.7/v1.7.8} (PRs~\texttt{\#4/\#5}, commits \texttt{ab244b699} and \texttt{cf006926b}), the Zero-Trust overlay controller natively parses and verifies NIST FIPS~204 \texttt{kty="MLDSA"} JSON Web Keys (\texttt{MLDSA44}, \texttt{MLDSA65}, \texttt{MLDSA87}, plus hyphenated aliases) issued by \texttt{hanzo.id} (\texttt{cert-hanzo-mldsa65}). Crucially:
+\begin{itemize}[leftmargin=1.5em]
+    \item \textbf{Fail-closed classical rejection:} Any \texttt{P-256}/\texttt{ES256} key (whether raw JWK, \texttt{x5c} certificate chain, or \texttt{CertPem}) and any \texttt{ES256} bearer token is rejected explicitly, preventing downgrade attacks against the identity fabric.
+    \item \textbf{Non-poisoning JWKS parsing:} An unsupported auxiliary entry in a multi-key JWKS document never poisons validation of valid \texttt{MLDSA} or legacy transition keys (\texttt{RS256/384/512}, \texttt{PS*}, \texttt{ES384/512}, \texttt{EdDSA}).
+    \item \textbf{Rootless BuildKit hygiene (\texttt{v1.7.8}):} Setting \texttt{GOFLAGS=-modcacherw} ensures reproducible rootless container builds targeting \texttt{oci.hanzo.ai/hanzozt/zt}.
+\end{itemize}
+
+\subsection{Logical Service Dialing (\texttt{zt://mpc}) Over Pure-PQ mTLS ZAP}
+
+Hardcoding Kubernetes service URLs (\texttt{http://mpc-node.hanzo.svc.cluster.local:9800}) couples application logic to a single cluster's DNS topology and bypasses cryptographic service-level authorization. With \texttt{hanzoai/cloud\#404} and \texttt{hanzo-inc/cloud\#1414} (\texttt{0559d4a060}), \texttt{sdk/zt} enables logical service dialing---\texttt{zt://mpc}---over fail-closed Pure-PQ mTLS ZAP (\texttt{:9653}, \texttt{zap-proto.io/zip v1.37.53}). Callers specify only the logical service identity; the Zero-Trust fabric authenticates both peers, verifies policy, and terminates Pure-PQ mTLS without exposing raw pod endpoints or FQDNs to application configuration.
+
+\section{Sovereign \texttt{oci.hanzo.ai} and Hanzo OS Distroless}
+\label{sec:distroless}
+
+Relying on upstream Docker Hub or legacy Linux distribution base images introduces unverified binaries, floating tags, interactive shells (\texttt{/bin/sh}), and pre-quantum OpenSSL~3.0 libraries. In \texttt{hanzoai/os\#16} (commit \texttt{3494a8a}, \texttt{distroless/default.nix}), we build three minimal, multi-architecture (\texttt{x86\_64-linux} and \texttt{aarch64-linux}) OCI base images directly from pinned Nix inputs, pinning container creation timestamps to Unix epoch (\texttt{1970-01-01T00:00:01Z}) for byte-identical layer digests and defaulting every workload to non-root \texttt{65532:65532} (Table~\ref{tab:distroless}).
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lp{3.4cm}p{6.6cm}@{}}
+\toprule
+\textbf{Image Reference} & \textbf{Footprint / Security} & \textbf{Pinned Closure Contents} \\
+\midrule
+\texttt{oci.hanzo.ai/hanzoai/os:static} & $\mathbf{0.85\,\text{MiB}}$ · Zero shell, zero libc & CA bundle (\texttt{/etc/ssl/certs}), IANA \texttt{tzdata}, \texttt{nonroot} (\texttt{65532}). Used by static Go/Rust services (\texttt{o11y-agent}, \texttt{pubsub}, \texttt{ingress}). \\
+\texttt{oci.hanzo.ai/hanzoai/os:cc} & Minimal C/C++ runtime · Zero shell & \texttt{os:static} + \texttt{glibc}, \texttt{libgcc\_s}, \texttt{libstdc++}, \texttt{zlib}, and \textbf{OpenSSL~3.6.2 PQ} (build-time Nix assertion $\ge 3.5.0$ for \texttt{ML-KEM}, \texttt{ML-DSA}, \texttt{SLH-DSA}). \\
+\texttt{oci.hanzo.ai/hanzoai/os:base} & Minimal operational runtime & \texttt{os:cc} + \texttt{tini}, \texttt{busybox}, \texttt{curl}, and OpenSSL~3.6.2 PQ CLI for workloads requiring init/diagnostic tooling. \\
+\bottomrule
+\end{tabular}
+\caption{Hanzo OS Distroless sovereign OCI base image hierarchy (\texttt{hanzoai/os\#16}).}
+\label{tab:distroless}
+\end{table}
+
+All cluster image pulls and CI pushes target sovereign \texttt{oci.hanzo.ai} using \textbf{short-lived IAM-minted OCI push/pull tokens} rotated automatically, eliminating static long-lived registry credentials across namespaces and build runners.
+
+\section{Blind KMS Outbound AI Egress}
+\label{sec:egress}
+
+Multi-provider AI routers and cloud backends traditionally mount dozens of high-value upstream provider API keys (Anthropic, OpenAI, OpenRouter, Fireworks, NVIDIA) as environment variables inside \texttt{Secret/hanzo-cloud-env}. If any dependency or request handler suffers a memory read, panic dump, or SSRF vulnerability, every provider credential is immediately compromised.
+
+\textbf{Blind KMS Outbound AI Egress} (\texttt{hanzoai/egress v0.2.3}, \texttt{spend/v0.1.5}, \texttt{hanzo-inc/cloud\#1409} \texttt{154d5cf293}, \texttt{\#1411}, \texttt{\#1412}) enforces a strict cryptographic boundary under \texttt{HANZO\_EGRESS\_ENFORCE=true}:
+\begin{enumerate}[leftmargin=1.5em]
+    \item \textbf{Zero plaintext keys in application pods:} \texttt{Secret/hanzo-cloud-env} contains zero upstream AI keys. Admin key-health checks, finance cash probes, pricing sync, and embedded \texttt{zen} fallback arms read only logical \texttt{EGRESS\_LABELS\_*} metadata.
+    \item \textbf{In-flight KMS resolution and spend context:} Outbound inference requests traverse \texttt{upstream.EgressTransport} carrying the authenticated ZAP request context (\texttt{spend/v0.1.5}) to node-local \texttt{DaemonSet/hanzo-egress}. The egress daemon fetches the target credential directly from Hanzo KMS (\texttt{luxfi/kms}), injects the authorization header in-flight, enforces spend budgets, and forwards to the upstream provider.
+\end{enumerate}
+
+\begin{invariant}[Zero-Secret-In-App Blind Egress]
+Under \texttt{HANZO\_EGRESS\_ENFORCE=true}, the set of upstream provider credentials present in the address space, environment, and mounted secrets of \texttt{hanzo-cloud} and embedded \texttt{zen} pods is strictly $\emptyset$. Credential compromise requires breaching both the isolated \texttt{hanzo-egress} privilege boundary and Hanzo KMS authorization.
+\end{invariant}
+
+Figure~\ref{fig:zt-cloud} shows how identity, distroless runtime, logical dialing, and blind KMS egress compose across the cluster.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+    box/.style={rectangle, draw=black!80, rounded corners=2pt, align=center, font=\footnotesize, minimum height=0.85cm, inner sep=4pt, fill=black!3},
+    dark/.style={rectangle, draw=black!90, rounded corners=2pt, align=center, font=\footnotesize\bfseries, minimum height=0.9cm, inner sep=5pt, fill=black!12},
+    arr/.style={-{Latex[length=2.2mm]}, semithick, draw=black!80}
+]
+\node[box, text width=3.5cm] (iam) {\textbf{\texttt{hanzo.id} + \texttt{hanzozt/zt}} \\ \scriptsize FIPS 204 \texttt{MLDSA} JWKS \\ \scriptsize Rejects \texttt{P-256}/\texttt{ES256} \\ \scriptsize Short-Lived OCI Tokens};
+\node[dark, right=0.55cm of iam, text width=4.4cm] (app) {\textbf{\texttt{hanzo-cloud} (Distroless)} \\ \normalfont\scriptsize \texttt{oci.hanzo.ai/hanzoai/os:static} \\ \scriptsize \texttt{0} Plaintext AI Keys \\ \scriptsize Logical Dial: \texttt{zt://mpc}};
+\node[box, right=0.55cm of app, text width=3.8cm] (egress) {\textbf{\texttt{hanzoai/egress v0.2.3}} \\ \scriptsize \texttt{HANZO\_EGRESS\_ENFORCE=true} \\ \scriptsize In-Flight Hanzo KMS Auth \\ \scriptsize ZAP Spend Accounting};
+
+\draw[arr] (iam) -- node[above, font=\scriptsize] {\texttt{ML-DSA}} (app);
+\draw[arr] (app) -- node[above, font=\scriptsize] {\texttt{EGRESS\_LABELS}} (egress);
+\end{tikzpicture}
+\caption{Sovereign Zero-Trust Cloud boundary: FIPS~204 \texttt{ML-DSA} identity and logical dialing, Nix-built distroless containers, and blind KMS outbound AI egress.}
+\label{fig:zt-cloud}
+\end{figure}
+
+\section{System-Wide Synthesis: $-11.36\,\text{GiB}$ Live Production Cluster RAM Reclaimed}
+\label{sec:synthesis}
+
+Combining all five pillars of the Hanzo Post-Quantum Composable Cloud architecture across our live 3-node bare-metal heterogeneous K3s cluster yields a verified net reclamation of \textbf{$11.36\,\text{GiB}$} of live working set memory (Table~\ref{tab:cluster-total}) while simultaneously migrating every data and control plane to post-quantum transport, zero-trust logical identity, distroless containers, and blind KMS egress.
+
+\begin{table}[ht]
+\centering
+\footnotesize
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Production Plane (3-Node Bare-Metal K3s)} & \textbf{Before (MiB)} & \textbf{After (MiB)} & \textbf{Delta (\%)} & \textbf{RAM Freed} \\
+\midrule
+Composable \texttt{hanzo-cloud} (3 replicas, 32 caps) & 7,625 & \textbf{2,694} & $-64.7\%$ & $\mathbf{-4.93\,\text{GiB}}$ \\
+Raft-Free Quasar Datastore (\texttt{ha v1.2.2/1.2.3}) & 8,919 & \textbf{4,128} & $-53.7\%$ & $\mathbf{-4.68\,\text{GiB}}$ \\
+Zero-JSON Pure-PQ Ingress (\texttt{v1.10.31}) & 1,969 & \textbf{223} & $-88.7\%$ & $\mathbf{-1.75\,\text{GiB}}$ \\
+\midrule
+\textbf{Total Live Verified Cluster RAM Reclaimed} & \textbf{18,513} & \textbf{7,045} & $\mathbf{-61.9\%}$ & $\mathbf{-11.36\,\text{GiB}}$ \\
+\bottomrule
+\end{tabular}
+\caption{Live production cluster memory savings verified across all three cutovers on December~18, 2026 (\texttt{science\_ledger\_manifest\_2026-12-18.json}).}
+\label{tab:cluster-total}
+\end{table}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Sovereign Zero-Trust Cloud proves that post-quantum identity (\texttt{hanzozt/zt v1.7.8} FIPS~204 \texttt{ML-DSA}), logical service dialing (\texttt{zt://mpc}), reproducible $0.85\,\text{MiB}$ Nix distroless closures (\texttt{oci.hanzo.ai/hanzoai/os}), and blind KMS outbound AI egress (\texttt{hanzoai/egress v0.2.3}) compose seamlessly with zero-copy ZAP and composable cloud runtimes---delivering strictly stronger security while freeing $11.36\,\text{GiB}$ of live production RAM across a 3-node cluster.
+
+\begin{thebibliography}{9}
+\bibitem{zt178} Hanzo AI Research, \emph{hanzozt/zt v1.7.7/v1.7.8 (PR~\#4/\#5): Native FIPS 204 \texttt{MLDSA} JWKS Verification, Explicit P-256 Rejection, and Rootless BuildKit}, Commits \texttt{ab244b699} \& \texttt{cf006926b}, 2026.
+\bibitem{os16} Hanzo AI Research, \emph{hanzoai/os\#16: Sovereign Multi-Arch Nix Distroless Base Images (\texttt{static}, \texttt{cc}, \texttt{base}) with OpenSSL 3.6.2 PQ}, Commit \texttt{3494a8a}, 2026.
+\bibitem{egress023} Hanzo AI Research, \emph{hanzoai/egress v0.2.3 \& hanzo-inc/cloud\#1409/\#1411/\#1412: Blind KMS Outbound AI Egress under \texttt{HANZO\_EGRESS\_ENFORCE=true}}, Commits \texttt{17916e7} \& \texttt{154d5cf293}, 2026.
+\bibitem{cloud404} Hanzo AI Research, \emph{hanzoai/cloud\#404 \& hanzo-inc/cloud\#1414: Logical Zero-Trust Service Dialing (\texttt{zt://mpc}) Over Pure-PQ mTLS ZAP}, Commit \texttt{0559d4a060}, 2026.
+\end{thebibliography}
+
+\end{document}

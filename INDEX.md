@@ -13,6 +13,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `coinage` | `coinage/coinage.tex` |
 | `composable-capability-runtime` | `composable-capability-runtime/main.tex` |
 | `cover-hanzo` | `cover-hanzo.tex` |
+| `credential-isolation` | `credential-isolation/credential-isolation.tex` |
 | `crowdstart-commerce` | `crowdstart-commerce/crowdstart-commerce.tex` |
 | `custody` | `custody/custody.tex` |
 | `hanzo-agentic-ai` | `defense/hanzo-agentic-ai.tex` |
@@ -172,6 +173,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `training` | `training/training.tex` |
 | `unified-facts-o11y-science` | `unified-facts-o11y-science/main.tex` |
 | `verus-analytics` | `verus-analytics/verus-analytics.tex` |
+| `zap-binary-transport` | `zap-binary-transport/zap-binary-transport.tex` |
 | `training-without-retention` | `zen/training-without-retention.tex` |
 | `zen_family_overview` | `zen/zen_family_overview.tex` |
 | `ZEN_WHITEPAPER_2025` | `zen/ZEN_WHITEPAPER_2025.tex` |
@@ -264,4 +266,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 259 papers
+**Total**: 261 papers

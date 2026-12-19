@@ -1,0 +1,997 @@
+\documentclass[10pt,letterpaper]{article}
+
+% Set \arxivtrue for a standalone arXiv build without the cover page or
+% ../shared/hanzocover.sty dependency.
+\newif\ifarxiv
+\arxivfalse
+
+\ifarxiv
+  \usepackage[margin=0.85in, headheight=18pt]{geometry}
+\else
+  \usepackage{../shared/hanzocover}
+\fi
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{colortbl}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
+\usepackage{caption}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{listings}
+\usepackage{hyperref}
+
+% --- Color Palette (Monochrome Print & arXiv Safe) ---
+\definecolor{ink}{HTML}{000000}
+\definecolor{accent}{HTML}{000000}
+\definecolor{teal}{HTML}{334155}
+\definecolor{slateBlue}{HTML}{64748B}
+\definecolor{muted}{HTML}{64748B}
+\definecolor{softBg}{HTML}{F8FAFC}
+\definecolor{tintRow}{HTML}{F1F5F9}
+\definecolor{tintTeal}{HTML}{F8FAFC}
+\definecolor{borderGray}{HTML}{CBD5E1}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=ink,
+  citecolor=teal,
+  urlcolor=teal,
+  pdftitle={ZAP: A Binary Transport for Secure, Low-Overhead RPC},
+  pdfauthor={Zach Kelling, Hanzo AI Research}
+}
+
+\ifarxiv\else
+  \geometry{margin=0.85in, headheight=18pt}
+\fi
+\emergencystretch=2em
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{muted}\textsc{ZAP: A Binary Transport for Secure, Low-Overhead RPC}}
+\fancyhead[R]{\footnotesize\color{muted}\textsc{Hanzo AI Research}}
+\fancyfoot[C]{\footnotesize\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{borderGray}\leaders\hrule height \headrulewidth\hfill}}
+
+\captionsetup{font=small, labelfont=sf, margin=6pt}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{softBg},
+  frame=single,
+  rulecolor=\color{borderGray},
+  breaklines=true,
+  columns=fullflexible,
+  xleftmargin=6pt,
+  xrightmargin=6pt
+}
+
+\title{ZAP: A Binary Transport for Secure, Low-Overhead RPC}
+\author{Zach Kelling \\ Hanzo AI Research}
+\date{December 2026}
+
+\begin{document}
+
+\ifarxiv\else
+  \pagenumbering{roman}
+  \hanzocoverpage
+  \pagenumbering{arabic}
+\fi
+
+\thispagestyle{plain}
+\begin{center}
+  {\LARGE\bfseries\color{ink} ZAP: A Binary Transport for Secure, Low-Overhead RPC\par}
+  \vspace{10pt}
+  {\large Zach Kelling\par}
+  \vspace{2pt}
+  {\normalsize\color{muted} Hanzo AI Research\par}
+  \vspace{2pt}
+  {\small\color{muted} December 2026\par}
+\end{center}
+\vspace{8pt}
+
+\begin{abstract}
+\noindent Backend services and streaming language-model gateways move vast numbers of small messages while migrating internal links to post-quantum cryptography. Standard RPC stacks layer JSON or Protocol Buffers atop HTTP/1.1 or HTTP/2 and classical TLS~1.3, allocating dozens of heap objects per call in managed runtimes. We ask whether a binary RPC transport over ordinary OS sockets can enforce pure post-quantum mutual authentication (FIPS~203 ML-KEM-1024 and FIPS~204 ML-DSA-65 under TLS~1.3) while reducing steady-state serialization, allocation, multiplexing, and streaming overhead below classical TLS~1.3 gRPC and HTTP/1.1 with JSON/SSE.
+
+We present ZAP (\texttt{zap-proto.io/go}), combining fixed-offset zero-copy envelopes, symmetric binary framing, size-classed buffer pools, an opportunistic leader-follower write coalescer, non-blocking stream queues, and multi-lane striping. Over switched physical Ethernet between ARM64 and x86\_64 hosts, pure post-quantum ZAP reaches 79,850\,requests/s on 64\,B calls at concurrency 128 (vs.\ 52,911 for gRPC and 44,719 for HTTP/1.1) with 49\,B and 1.0 server allocation per call (98.8\% less server heap than gRPC). Across 256 concurrent 256-token streams, ZAP delivers 2.43\,million tokens/s at 14.0\,ms median time-to-first-token and 0.0\,\textmu s server GC pause (vs.\ 681,200\,tokens/s and 85.9\,ms for gRPC). We also examine where ZAP trails gRPC and quantify post-quantum handshake amortization.
+\end{abstract}
+\vspace{4pt}
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ============================================================================
+
+Every time a Go microservice answers a 64-byte gRPC call, the transport stack parses HTTP/2 frames, decodes HPACK headers, unmarshals Protocol Buffer varints, and allocates roughly fifty heap objects before user code inspects the payload. On a single request, those microseconds disappear into network propagation delay. Across a control plane running thousands of authorization, routing, and quota checks per second---or an inference gateway flushing millions of short token chunks across hundreds of concurrent streams---the transport's per-message allocation and syscall overhead quickly becomes a dominant consumer of CPU time and garbage-collection (GC) tail latency~\cite{dean2013tail}.
+
+At the same time, cluster operators face a cryptographic transition. NIST's standardization of ML-KEM (FIPS~203~\cite{fips203}) and ML-DSA (FIPS~204~\cite{fips204}) makes pure post-quantum mutual TLS~1.3 practical in standard language toolchains, yet lattice public keys, ciphertexts, and certificates expand handshake transcripts by an order of magnitude~\cite{paquin2020pqcrypto}. The resulting engineering question is straightforward: can a general-purpose RPC transport over standard kernel sockets enforce pure post-quantum mutual authentication (ML-KEM-1024 key exchange and ML-DSA-65 certificates) while still running faster, allocating far less memory, and streaming tokens with lower latency than classical TLS~1.3 gRPC and HTTP/1.1?
+
+Existing designs leave an awkward gap in this space. HTTP/1.1 with JSON and Server-Sent Events (SSE)~\cite{hickson2015sse} is easy to inspect, but text parsing and connection-per-stream framing burn CPU and heap under concurrency. gRPC~\cite{grpc2015} brings binary serialization and HTTP/2 multiplexing~\cite{rfc9113}, yet inherits web-oriented framing, header compression, and object-graph marshaling that drive high allocation churn. At the other end of the spectrum, kernel-bypass RPC libraries such as FaSST~\cite{kalia2016fasst} and eRPC~\cite{kalia2019erpc} reach microsecond latencies over RDMA or DPDK, but they omit TLS encryption and require dedicated polled cores that rarely fit ordinary multi-tenant clusters.
+
+We built ZAP (\texttt{zap-proto.io/go}) to occupy the middle ground: standard kernel TCP, Unix domain sockets, and QUIC, mandatory TLS~1.3 encryption, and a wire format designed from scratch to eliminate serialization copies and per-call allocations. ZAP lays out RPC envelopes at fixed byte offsets so receivers read fields directly from pooled frame buffers, multiplexes unary calls and bidirectional streams over a 5-byte frame header, coalesces concurrent small writes with an opportunistic leader-follower loop that adds zero batching delay when a socket is idle, and stripes traffic across multiple TLS lanes (\texttt{DialStripedPurePQ}) to scale across multi-core AES-GCM and NIC receive queues.
+
+This paper makes three contributions:
+\begin{enumerate}[leftmargin=1.6em, itemsep=3pt]
+  \item \emph{Zero-copy binary RPC framing and coalesced multiplexing.} We present the wire layout, buffer pooling, persistent worker dispatch, leader-follower write coalescer, non-blocking per-stream queues, and multi-lane striping in \texttt{zap-proto.io/go}, showing how one transport keeps single-stream latency within 50--72\,\textmu s of the raw Ethernet TCP RTT floor while holding server allocations to 1.0 object per RPC.
+  \item \emph{Post-quantum mTLS~1.3 threat model and handshake economics.} We define the security boundary for fail-closed ML-KEM-1024 + ML-DSA-65 enforcement, check six downgrade-rejection gates, measure cold handshake latency and wire cost over loopback and switched Ethernet (10.53\,ms median and 21.7\,KB wire vs.\ 5.76\,ms and 1.9\,KB classical), confirm near-zero steady-state AEAD overhead, and show how a single undrained stream half-close (\texttt{FrameEnd}) breaks pooling and collapses throughput.
+  \item \emph{Cross-node and loopback empirical evaluation.} Across five-trial physical switched-Ethernet runs (Student-$t$ 95\% CIs, HDR histograms, and open-loop Poisson arrival schedules), we compare ZAP against classical TLS~1.3 gRPC and HTTP/1.1+JSON/SSE on unary RPCs (64\,B--1\,MB), 256-token streaming ($C=1\ldots 256$), open-loop load tiers (11k--40k\,RPS), and connection storms, giving equal weight to workloads where ZAP loses or hits hardware limits.
+\end{enumerate}
+
+Next, Section~\ref{sec:related} reviews related RPC, serialization, and post-quantum TLS work. Section~\ref{sec:design} details ZAP's wire format and transport mechanics, Section~\ref{sec:security} examines the security model and handshake amortization, Section~\ref{sec:eval} presents our cross-node and loopback measurements, Section~\ref{sec:backpressure} covers backpressure, failure recovery, and limitations, and Section~\ref{sec:conclusion} concludes. Artifact provenance and reproduction commands appear in Appendix~\ref{app:repro}.
+
+% ============================================================================
+\section{Related Work}
+\label{sec:related}
+% ============================================================================
+
+ZAP draws on four lines of systems and cryptography research: remote procedure call transports, zero-copy serialization formats, post-quantum TLS performance, and tail-latency measurement methodology.
+
+\subsection{RPC Transports: Kernel-Bypass vs.\ Commodity Web Framing}
+
+Birrell and Nelson~\cite{birrell1984rpc} established the canonical RPC model---stub generation, binding, and lightweight request-response framing over packet networks---to approximate local procedure call semantics across hosts. In modern datacenters, high-performance RPC research has largely targeted kernel bypass and specialized fabrics. FaSST~\cite{kalia2016fasst} demonstrated that two-sided unreliable RDMA datagram RPCs outperform one-sided RDMA transactions by avoiding NIC state-cache thrashing while preserving simple software abstractions. eRPC~\cite{kalia2019erpc} generalized fast RPCs to commodity lossy Ethernet using user-space DPDK networking, reaching 10\,million small RPCs/s per core and 5.5\,\textmu s Raft replication latency. Both FaSST and eRPC assume trusted internal networks without per-connection TLS encryption and require dedicated polled CPU cores and kernel-bypass NIC drivers.
+
+In contrast, general-purpose cloud deployments rely on standard OS sockets and mandatory TLS encryption. gRPC~\cite{grpc2015} layers Protocol Buffers over HTTP/2~\cite{rfc9113}, providing stream multiplexing, header compression (HPACK), and flow control across languages. However, HTTP/2 was designed for browser-to-origin web semantics: every RPC carries HTTP pseudo-headers, passes through 16\,KiB frame fragmentation and per-stream flow-control accounting, and requires marshaling between wire varints and language-native heap structs. QUIC~\cite{rfc9000} and HTTP/3~\cite{rfc9114} replace TCP with UDP-based encrypted multiplexing to eliminate transport-level head-of-line blocking under packet loss; ZAP adopts the same architectural separation by supporting both TCP/TLS byte-pipe multiplexing (\texttt{muxConn}) and native QUIC stream mapping (\texttt{transport/quic}) behind an identical \texttt{Conn} interface.
+
+\subsection{Zero-Copy Serialization and Streaming Formats}
+
+Protocol Buffers and JSON separate wire encoding from in-memory object graphs, requiring a full parse pass and per-field heap allocation on every message. Cap'n Proto~\cite{varda2013capnproto} eliminated the serialization step by aligning wire structures to fixed-offset memory layouts and introduced capability-based promise pipelining so dependent calls can execute without intermediate round trips. ZAP adopts both fixed-offset zero-copy reading and promise pipelining via the \texttt{Target} field in its call envelope (\texttt{rpc/envelope.go}), while coupling the wire format directly to a pooled, coalesced TLS~1.3 transport runtime. For streaming responses, web gateways commonly use Server-Sent Events~\cite{hickson2015sse} over HTTP/1.1, which adds textual \texttt{data:} line framing and JSON serialization per token; ZAP replaces text framing with 9-byte binary stream headers that coalesce directly into TLS~1.3 records.
+
+\subsection{Post-Quantum Transport Layer Security}
+
+TLS~1.3~\cite{rfc8446} reduced handshake round trips to 1-RTT and restricted symmetric protection to AEAD ciphers such as \texttt{TLS\_AES\_128\_GCM\_SHA256}. Following NIST's standardization of ML-KEM (FIPS~203~\cite{fips203}) and ML-DSA (FIPS~204~\cite{fips204}), systems studies have focused on the handshake cost of larger lattice keys and signatures. Paquin, Stebila, and Tamvada~\cite{paquin2020pqcrypto} used Linux \texttt{netem} emulation with Open Quantum Safe to show that multi-packet fragmentation of post-quantum key shares and certificates degrades TLS~1.3 handshake latency noticeably once packet loss exceeds 3--5\%. Schwabe, Stebila, and Wiggers~\cite{schwabe2020kemtls} proposed KEMTLS to eliminate handshake signatures by authenticating via long-term KEM certificates, cutting handshake bandwidth by more than half and server CPU cycles by nearly 90\%. ZAP takes a complementary systems approach using standard, unmodified TLS~1.3 with pure ML-KEM-1024 and ML-DSA-65 certificates: rather than modifying the TLS handshake protocol, ZAP enforces strict fail-closed PQ policy and amortizes the $\approx 10.5$\,ms LAN handshake across long-lived multiplexed and striped connections.
+
+\subsection{Latency Variability and Measurement Methodology}
+
+Dean and Barroso~\cite{dean2013tail} showed that fan-out architectures amplify rare 99th-percentile delays---often induced by garbage collection, queueing, and resource contention---into the common case. Tene~\cite{tene2015latency} formalized coordinated omission, demonstrating that closed-loop load generators mask server stalls by pausing request injection while waiting for responses, and introduced \texttt{HdrHistogram} and open-loop constant-rate generation (\texttt{wrk2}) to capture true queueing latency. Our cross-node evaluation combines closed-loop concurrency sweeps with coordinated-omission-free open-loop Poisson arrival schedules recorded in thread-local HDR histograms, directly exposing GC pauses and write-path saturation.
+
+% ============================================================================
+\section{Protocol and Transport Design}
+\label{sec:design}
+% ============================================================================
+
+ZAP is organized into three decoupled layers in \texttt{zap-proto.io/go}: (1) a fixed-offset binary message format (\texttt{zap.go}), (2) a minimal RPC call and response envelope supporting promise pipelining (\texttt{rpc/envelope.go}, \texttt{rpc/pipeline.go}), and (3) a symmetric multiplexed transport (\texttt{transport/transport.go}, \texttt{stream.go}, \texttt{striped.go}, \texttt{tls.go}) that exposes identical \texttt{Conn} and \texttt{Stream} interfaces over TCP/TLS, Unix domain sockets, and QUIC.
+
+\subsection{Zero-Copy Message Layout and RPC Envelopes}
+
+Every ZAP message begins with a 16-byte little-endian header (\texttt{zap.HeaderSize = 16}): a 4-byte magic prefix (\texttt{"ZAP\textbackslash x00"}), a 2-byte wire version (\texttt{1} or \texttt{2}), a 2-byte flags word carrying the service message-type discriminator in its upper byte (\texttt{MsgTypeRouterBase << 8}), a 4-byte root object offset, and a 4-byte total message length. Fields within structs occupy compile-time fixed offsets, and variable-length byte slices, strings, and nested objects are addressed by 8-byte descriptors containing a 32-bit relative offset (from the descriptor position) and a 32-bit byte length. Parsing a message (\texttt{zap.Parse}) validates only the magic bytes, version, and total length bounds against the backing slice, returning an immutable zero-copy view without allocating per-field objects.
+
+On top of this layout, \texttt{zap-proto.io/go/rpc} defines two fixed-header envelopes whose byte offsets are shared across language runtimes:
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Request envelope (\texttt{RequestHeaderSize = 44\,B}):} the 16-byte ZAP header followed by a 28-byte fixed root struct containing \texttt{Method} (\texttt{uint32} at offset~0), \texttt{PromiseID} (\texttt{uint32} at offset~4), \texttt{Target} (\texttt{uint32} at offset~8, where~0 denotes the root object and a non-zero value pipelines onto an in-flight call's unresolved answer), \texttt{Cap} (8-byte slice descriptor at offset~12 for an optional capability token), and \texttt{Payload} (8-byte slice descriptor at offset~20), immediately followed by contiguous \texttt{Cap} and \texttt{Payload} bytes.
+  \item \emph{Response envelope (\texttt{ResponseHeaderSize = 36\,B}):} the 16-byte ZAP header followed by a 20-byte fixed root struct containing \texttt{Status} (\texttt{uint32} at offset~0, e.g., 200 or 500), \texttt{PromiseID} (\texttt{uint32} at offset~4, echoing the request), and \texttt{Body} (8-byte descriptor at offset~12), followed immediately by contiguous response body bytes.
+\end{itemize}
+
+For hot-path RPCs, \texttt{CallDirect} (client side) and \texttt{CallHandler} (server side) bypass intermediate envelope allocation altogether. On the client, \texttt{writeCallFrame} encodes the 5-byte transport prefix and 44-byte ZAP request header into a stack-allocated 49-byte array and streams \texttt{Cap} and \texttt{Payload} directly into the coalescing writer. On the server, \texttt{CallHandler} receives an \texttt{rpc.Call} whose \texttt{Cap} and \texttt{Payload} slices alias the pooled inbound request buffer; the transport writes the 41-byte response header and returned body slice onto the wire before recycling the request buffer, enabling zero-copy echo or routing handlers to execute with zero intermediate copies.
+
+\subsection{Symmetric Framing, Multiplexing, and the \texttt{FrameEnd} Contract}
+
+Over any byte-oriented \texttt{io.ReadWriteCloser} (TCP, Unix socket, or TLS~1.3), \texttt{muxConn} frames messages with a 5-byte prefix:
+\begin{equation*}
+  \texttt{[ uint32\_le len ][ uint8 dir ][ body (len - 1 bytes) ]}
+\end{equation*}
+where \texttt{len} is bounded by \texttt{maxFrame = 64\,MiB} to prevent hostile length prefixes from triggering unbounded allocations. Five direction tags partition the byte stream symmetrically so either endpoint can both initiate and serve requests on the same socket: \texttt{dirRequest}~(1), \texttt{dirResponse}~(2), \texttt{dirStreamOpen}~(3), \texttt{dirStreamMsg}~(4), and \texttt{dirStreamEnd}~(5).
+
+Unary calls carry no transport-level correlation header; \texttt{muxConn} reads \texttt{PromiseID} directly from the ZAP envelope. Streams use the opener's \texttt{PromiseID} as a 32-bit \texttt{streamID}: \texttt{dirStreamOpen} carries a standard \texttt{rpc.Call} envelope (method ordinal and initial payload), while subsequent \texttt{dirStreamMsg} and \texttt{dirStreamEnd} frames prefix their payload with a 4-byte little-endian \texttt{streamID} (a 9-byte total frame header). Either side may send \texttt{dirStreamMsg} frames until it emits \texttt{dirStreamEnd} (half-close), unifying server-streaming, client-streaming, and bidirectional streaming under three frame types.
+
+Persistent streaming deployments negotiate ALPN \texttt{"zap-stream/1"} on TLS~1.3 multiplexed TCP connections (and \texttt{"zap/1"} on native QUIC transports, where each ZAP call or stream maps directly to a QUIC stream without a direction byte). Because multiplexed TCP framing shares one ordered byte stream across concurrent RPCs and streams, both endpoints must honor the \texttt{FrameEnd} (\texttt{dirStreamEnd}) contract: a stream reader must drain frames until it observes \texttt{dirStreamEnd} (\texttt{io.EOF}) rather than abandoning the stream on an application-level sentinel (such as an SSE \texttt{[DONE]} marker). As Section~\ref{sec:frameend_econ} quantifies, violating this contract forces connection teardown and defeats TLS handshake amortization.
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\sffamily\scriptsize,
+  box/.style={draw=ink, rounded corners=2pt, fill=softBg, minimum height=0.62cm, inner sep=3.5pt, align=center},
+  hdr/.style={draw=ink, fill=tintRow, minimum height=0.55cm, inner sep=2.5pt, align=center},
+  pay/.style={draw=ink, fill=tintTeal, minimum height=0.55cm, inner sep=2.5pt, align=center},
+  lane/.style={draw=teal, rounded corners=2pt, fill=tintTeal!70, minimum width=2.25cm, minimum height=0.52cm, align=center},
+  arr/.style={-{Stealth[length=2mm]}, thick, draw=ink},
+  darr/.style={-{Stealth[length=2mm]}, thick, draw=accent}
+]
+
+% --- Panel (a): Wire Format ---
+\node[anchor=west, font=\sffamily\footnotesize\bfseries, text=ink] at (0, 4.75) {(a) Symmetric Binary Framing (\texttt{muxConn})};
+
+% Unary Request
+\node[anchor=east, text=muted] at (1.55, 4.10) {Unary Req:};
+\node[hdr, anchor=west, minimum width=1.15cm] (r1) at (1.65, 4.10) {4B len};
+\node[hdr, anchor=west, minimum width=1.05cm] (r2) at (r1.east) {1B dir=1};
+\node[hdr, anchor=west, minimum width=2.25cm] (r3) at (r2.east) {16B ZAP hdr (v2)};
+\node[hdr, anchor=west, minimum width=3.55cm] (r4) at (r3.east) {28B Req (Method, PID, Target, ptrs)};
+\node[pay, anchor=west, minimum width=2.60cm] (r5) at (r4.east) {Cap + Payload bytes};
+
+% Unary Response
+\node[anchor=east, text=muted] at (1.55, 3.40) {Unary Resp:};
+\node[hdr, anchor=west, minimum width=1.15cm] (p1) at (1.65, 3.40) {4B len};
+\node[hdr, anchor=west, minimum width=1.05cm] (p2) at (p1.east) {1B dir=2};
+\node[hdr, anchor=west, minimum width=2.25cm] (p3) at (p2.east) {16B ZAP hdr (v2)};
+\node[hdr, anchor=west, minimum width=3.00cm] (p4) at (p3.east) {20B Resp (Status, PID, ptr)};
+\node[pay, anchor=west, minimum width=3.15cm] (p5) at (p4.east) {Body bytes (zero-copy)};
+
+% Stream Message
+\node[anchor=east, text=muted] at (1.55, 2.70) {Stream Msg:};
+\node[hdr, anchor=west, minimum width=1.15cm] (s1) at (1.65, 2.70) {4B len};
+\node[hdr, anchor=west, minimum width=1.05cm] (s2) at (s1.east) {1B dir=4};
+\node[hdr, anchor=west, minimum width=1.80cm] (s3) at (s2.east) {4B streamID};
+\node[pay, anchor=west, minimum width=3.60cm] (s4) at (s3.east) {Token / Message Body};
+\node[anchor=west, text=muted, font=\sffamily\tiny] at ([xshift=6pt]s4.east) {dir=3: Open (Req env) \quad dir=5: FrameEnd (half-close)};
+
+% Divider
+\draw[borderGray, dashed, line width=0.6pt] (0, 2.30) -- (13.6, 2.30);
+
+% --- Panel (b): Leader-Follower Coalescing & Multi-Lane Striping ---
+\node[anchor=west, font=\sffamily\footnotesize\bfseries, text=ink] at (0, 1.98) {(b) Opportunistic Leader-Follower Write Coalescer and Multi-Lane Striping (\texttt{DialStripedPurePQ})};
+
+% Callers
+\node[box, minimum width=1.95cm, minimum height=1.55cm] (callers) at (1.05, 0.55) {Concurrent\\Callers\\($C = 1\ldots 256$)};
+
+% Fast path (top)
+\node[box, draw=teal, fill=tintTeal, minimum width=3.15cm] (fast) at (4.70, 1.15) {Idle Leader Fast Path ($C{=}1$)\\[-1pt]{\tiny direct \texttt{writePartsDirect} (0 wakeups)}};
+
+% Coalesce path (bottom)
+\node[box, draw=black, line width=0.9pt, fill=tintRow, minimum width=3.15cm] (coal) at (4.70, -0.05) {Coalesce Path ($C{\ge}2, \le 16$\,KiB)\\[-1pt]{\tiny append \texttt{wQueue} $\xrightarrow{O(1)\text{ swap}}$ \texttt{wFlush} ($\le 256$\,KiB)}};
+
+% Buffered TLS
+\node[box, minimum width=2.75cm, minimum height=1.50cm] (btls) at (8.70, 0.55) {Pure-PQ TLS~1.3\\{\tiny \texttt{MLKEM1024 + ML-DSA-65}}\\{\tiny \texttt{AES-128-GCM}}\\{\tiny \texttt{bufferedNetConn} (256\,KiB)}};
+
+% Striped lanes
+\node[lane] (l0) at (12.25, 1.25) {Lane 0 (TCP + RSS)};
+\node[lane] (l1) at (12.25, 0.55) {Lane 1 (TCP + RSS)};
+\node[lane] (l2) at (12.25, -0.15) {Lane $k{-}1$ ($k{\le}4$)};
+
+\begin{scope}[on background layer]
+  \node[draw=teal!70, dashed, rounded corners=3pt, fill=none, fit=(l0)(l1)(l2), inner sep=4pt] (sbox) {};
+\end{scope}
+\node[font=\sffamily\tiny, text=teal, anchor=north] at ([yshift=-1pt]sbox.south) {\texttt{stripedConn} (atomic RR)};
+
+% Arrows
+\draw[arr] (callers.east |- fast.west) -- (fast.west);
+\draw[darr] (callers.east |- coal.west) -- (coal.west);
+\draw[arr] (fast.east) -- (btls.west |- fast.east);
+\draw[darr] (coal.east) -- (btls.west |- coal.east);
+\draw[arr] (btls.east) -- (l0.west);
+\draw[arr] (btls.east) -- (l1.west);
+\draw[arr] (btls.east) -- (l2.west);
+
+\end{tikzpicture}%
+}
+\caption{ZAP wire framing and multiplexed write architecture (answering how ZAP avoids per-call heap allocations and small-frame syscall saturation without penalizing single-stream latency). Panel (a) shows the 5-byte length- and direction-prefixed framing for unary RPCs and bidirectional streams. Panel (b) illustrates the opportunistic leader-follower coalescer inside \texttt{muxConn} and multi-lane striping in \texttt{stripedConn}.}
+\label{fig:wire_mux}
+\end{figure}
+
+\subsection{Buffer Management and Persistent Worker Pooling}
+
+In Go-based RPC servers, heap allocation rate directly governs GC cycle frequency and tail latency. ZAP applies four pooling mechanisms inside \texttt{transport/transport.go} to drive steady-state server allocations to 1.0 object per RPC:
+\begin{enumerate}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Size-classed frame buffer pools (\texttt{frameBufPools}):} Fifteen power-of-two \texttt{sync.Pool} buckets cover frame sizes from 256\,B ($2^8$) to 4\,MiB ($2^{22}$). Pools store \texttt{*[]byte} pointers rather than slice headers so \texttt{Put} incurs zero interface-boxing allocations.
+  \item \emph{Per-connection 1-slot atomic cache (\texttt{reqBufCache}):} Because Go's \texttt{sync.Pool} discards cached entries across GC cycles, each \texttt{muxConn} maintains a lock-free \texttt{atomic.Pointer[[]byte]} cache (capped at 2\,MiB) checked before falling back to \texttt{frameBufPools}. On steady-state unary workloads, inbound request buffers cycle through this single-slot cache without touching global pool locks.
+  \item \emph{Reply channel recycling and stack header parsing:} Client calls recycle buffered-1 \texttt{chan rpc.Response} channels via \texttt{respChanPool} once \texttt{readLoop} removes the entry from \texttt{pending}. Inbound response parsing (\texttt{readResponseBody}) reads the 36-byte canonical header into a stack array inside \texttt{readLoop} and allocates a single exact-sized slice for the body (0 allocations for empty bodies), avoiding page-rounding slack on 64\,KiB and 1\,MiB payloads.
+  \item \emph{Persistent server worker pool (\texttt{workCh}):} Rather than spawning a goroutine per inbound request, \texttt{muxConn} dispatches frames from \texttt{readLoop} (backed by a 256\,KiB \texttt{bufio.Reader} and a last-stream pointer cache) to a pool of persistent worker goroutines capped at $\min(256, \max(4, 2 \cdot \texttt{GOMAXPROCS}))$, falling back to burst goroutines bounded by \texttt{maxInFlight = 256} only during transient spikes.
+\end{enumerate}
+
+\subsection{Opportunistic Leader-Follower Write Coalescing and Multi-Lane Striping}
+
+Early cross-node profiling of \texttt{zap-proto.io/go v1.9.8} revealed a sharp divergence between large and small concurrent frames. For frames larger than the 16\,KiB TLS~1.3 record limit (\texttt{tlsMaxRecord}), \texttt{v1.9.8} activated \texttt{bufferedNetConn.beginBatch()} to coalesce multiple ciphertext records into a single kernel \texttt{write(2)} call. For small frames ($\le 16$\,KiB), however, each caller acquired \texttt{wmu} and invoked \texttt{tls.Conn.Write()} directly. Under concurrency ($C=32\ldots 256$), this serialized goroutines onto roughly 30,000 unbatched kernel write syscalls per second on one physical-LAN socket and paid a separate 22-byte TLS~1.3 record header and AEAD tag per token frame (59.9\,B/token on the wire).
+
+To resolve this bottleneck without introducing timer-based batching delays at $C=1$, \texttt{v1.9.9} and \texttt{v1.9.10} implement an opportunistic leader-follower coalescer (\texttt{enqueueOrFlush} and \texttt{finishLeader} in \texttt{transport/transport.go}):
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Idle path ($C=1$):} When \texttt{!flushing} and \texttt{wQueue} is empty, the caller sets \texttt{flushing = true}, releases \texttt{wmu}, and writes immediately via \texttt{writePartsDirect} (copying header and payload into a per-connection 16\,KiB scratch buffer \texttt{wbuf} so the 5-byte prefix and payload travel in a single TLS record). There is no dedicated writer goroutine wakeup and no batching timer.
+  \item \emph{Contended path ($C \ge 2$):} While a leader is inside \texttt{c.nc.Write()}, concurrent callers with frames $\le 16$\,KiB append their framed bytes into \texttt{wQueue} (bounded by \texttt{writeCoalesceCap = 256\,KiB}) and return immediately. When the leader finishes its write, \texttt{finishLeader} performs an $O(1)$ slice swap between \texttt{wQueue} and \texttt{wFlush}, releases \texttt{wmu} so new arrivals continue coalescing, and flushes \texttt{wFlush} through \texttt{bufferedNetConn} (up to 16 full 16\,KiB TLS records in one 256\,KiB \texttt{write(2)} call, with \texttt{TCP\_NODELAY} and 4\,MiB socket buffers).
+  \item \emph{Flush barrier for \texttt{dirStreamEnd}:} Half-close frames pass \texttt{waitFlushed = true}, recording \texttt{wantGen = queueGen} and waiting on \texttt{wcond} until \texttt{flushedGen >= wantGen}. This guarantees that an immediate \texttt{Conn.Close()} after \texttt{CloseSend()} cannot truncate a queued \texttt{FrameEnd}.
+\end{itemize}
+
+Finally, a single TCP connection remains bounded by one TLS~1.3 AES-GCM cipher state, one write leader, and one NIC receive-side scaling (RSS) queue. \texttt{DialStripedPurePQ} and \texttt{NewStripedPurePQPool} (\texttt{transport/striped.go}) wrap $k = \min(4, \max(1, \texttt{GOMAXPROCS}))$ independent Pure-PQ TLS~1.3 connections behind the same \texttt{Conn} interface, distributing unary RPCs and streams via cache-line-padded atomic round-robin counters (\texttt{rr} and \texttt{streamRR}) with zero server-side protocol changes.
+
+% ============================================================================
+\section{Security Model and Handshake Economics}
+\label{sec:security}
+% ============================================================================
+
+\subsection{Threat Model}
+
+Before describing ZAP's TLS enforcement, we state the principals, adversary capabilities, trust boundaries, assumptions, and non-goals:
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Principals and authority:} Two mutually authenticated network peers (client and server) identified by X.509 certificates issued by a shared or mutually trusted certificate authority (CA) root pool. Both endpoints enforce mutual authentication (\texttt{RequireAndVerifyClientCert}) on mTLS listeners.
+  \item \emph{Adversary model:} An active Dolev-Yao network attacker capable of eavesdropping, replaying, modifying, or injecting packets on the network path, attempting TLS version or cipher/key-exchange downgrade attacks, presenting classical or self-signed certificates, or storing captured handshake transcripts and ciphertext for future cryptanalysis by a cryptographically relevant quantum computer (harvest-now, decrypt-later).
+  \item \emph{Trust boundaries and assumptions:} We assume the correctness of Go's standard library \texttt{crypto/tls}, \texttt{crypto/mlkem} (FIPS~203), \texttt{crypto/mldsa} (FIPS~204), and \texttt{TLS\_AES\_128\_GCM\_SHA256} implementations, the secrecy of endpoint private keys, and secure CA root distribution.
+  \item \emph{Non-goals:} Transport encryption does not protect against a compromised endpoint process, side-channel leakage from co-resident untrusted tenants, traffic-analysis correlation of packet lengths and timing, or denial-of-service flooding at Layer~3/4. Deployment verification tests confirm runtime enforcement of configured policy; they are conformance checks rather than a formal cryptographic proof.
+\end{itemize}
+
+\subsection{Pure Post-Quantum mTLS~1.3 Enforcement}
+
+In \texttt{transport/tls.go}, \texttt{PurePQTLSConfig} constructs a hardened \texttt{*tls.Config} that enforces three invariants unconditionally:
+\begin{enumerate}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Protocol version:} \texttt{MinVersion} is pinned to \texttt{tls.VersionTLS13}.
+  \item \emph{Pure post-quantum key exchange:} \texttt{CurvePreferences} is pinned exclusively to \texttt{tls.MLKEM1024} (NIST Security Level~5, FIPS~203), rejecting all classical elliptic curves (\texttt{X25519}, \texttt{P-256}, \texttt{P-384}, \texttt{P-521}) as well as hybrid groups (\texttt{X25519MLKEM768}, \texttt{SecP256r1MLKEM768}). A separate \texttt{PQTLSConfig} helper permits \texttt{X25519MLKEM768} alongside \texttt{MLKEM1024} for transition deployments, while still rejecting all classical and NIST P-curve groups.
+  \item \emph{Pure post-quantum certificate chains:} Static \texttt{Certificates}, dynamic certificate callbacks (\texttt{GetCertificate} and \texttt{GetClientCertificate}), and \texttt{VerifyConnection} hooks validate every leaf, intermediate, and local certificate via \texttt{IsPQCert}, requiring \texttt{PublicKeyAlgorithm == x509.MLDSA} and signature algorithm \texttt{ML-DSA-44}, \texttt{ML-DSA-65}, or \texttt{ML-DSA-87}. Any violation returns \texttt{ErrPurePQRequired} and aborts the connection before application bytes are exchanged.
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Pre-flight Pure-PQ mTLS~1.3 conformance checks executed against the cross-node ZAP listener before transport benchmarking. All six checks passed on both \texttt{v1.9.8} and \texttt{v1.9.9}.}
+\label{tab:pq_gates}
+\footnotesize
+\begin{tabularx}{\textwidth}{l c Y}
+\toprule
+\textbf{Conformance Check} & \textbf{Result} & \textbf{Observed Runtime Enforcement} \\
+\midrule
+\texttt{PurePQ\_MLKEM1024\_MLDSA65\_mTLS13\_Accept} & PASS & Negotiated TLS~1.3, \texttt{MLKEM1024}, \texttt{TLS\_AES\_128\_GCM\_SHA256}, peer=\texttt{ML-DSA-65}, client=\texttt{ML-DSA-65} \\
+\texttt{Reject\_Classical\_X25519\_Downgrade} & PASS & Rejected at TLS handshake \\
+\texttt{Reject\_Classical\_P256\_Downgrade} & PASS & Rejected at TLS handshake \\
+\texttt{Reject\_Hybrid\_X25519MLKEM768\_Downgrade} & PASS & Rejected at TLS handshake \\
+\texttt{Reject\_Classical\_ECDSA\_ClientCert} & PASS & Rejected by server post-handshake mTLS verification \\
+\texttt{Reject\_Missing\_ClientCert\_mTLS} & PASS & Rejected by server post-handshake mTLS verification \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Table~\ref{tab:pq_gates} summarizes the six automated conformance checks run prior to every cross-node benchmark suite. Note that in TLS~1.3, client certificate verification completes when the server reads the client's post-handshake \texttt{Certificate} and \texttt{Finished} flight; our harness therefore exchanges a 1-byte application ping/pong to confirm server-side enforcement before declaring any connection established.
+
+\subsection{Cold Handshake Cost vs.\ Steady-State AEAD Overhead}
+\label{sec:handshake_econ}
+
+Post-quantum key exchange and mutual ML-DSA-65 authentication shift cost into the connection establishment phase rather than the steady-state data path. Table~\ref{tab:handshakes} combines two controlled measurements with TLS session tickets disabled (\texttt{DidResume == false}): (a) 300 cold handshakes on loopback (Apple M1 Max, Go~1.27.1, 3-run \texttt{testing.B} profile), and (b) 5,000 cold non-resumed mTLS~1.3 handshakes per concurrency level across the physical switched Ethernet LAN (1,000 cold connections $\times$ 5 trials, Student-$t$ 95\% CIs).
+
+\begin{table}[t]
+\centering
+\caption{Cold non-resumed TLS~1.3 handshake cost on loopback (300 handshakes + 3-run \texttt{testing.B}, preliminary $n=3$) and across the physical switched Ethernet LAN (1,000 cold mTLS connections $\times$ 5 trials = 5,000 handshakes/cell, 95\% Student-$t$ CI).}
+\label{tab:handshakes}
+\resizebox{\textwidth}{!}{%
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{l r r r r r r}
+\toprule
+\textbf{Topology / TLS~1.3 Profile} & \textbf{Rate (hs/s)} & \textbf{p50 (ms)} & \textbf{p99 (ms)} & \textbf{Wire (B/hs)} & \textbf{Server B/hs} & \textbf{Server CPU} \\
+\midrule
+\multicolumn{7}{l}{\emph{Loopback (Apple M1 Max, Go~1.27.1, $C=1$, 300 handshakes; \texttt{testing.B} mean / allocs)}} \\
+Classical (\texttt{X25519 + ECDSA P-256}, 1-way) & --- & 0.91 & 2.87 & --- & 75,811 (856a) & 1.07\,ms \\
+Hybrid PQ (\texttt{X25519MLKEM768 + P-256}, 1-way) & --- & 1.21 & 2.70 & --- & 121,895 (874a) & 1.45\,ms \\
+\rowcolor{tintRow}
+Pure-PQ mTLS (\texttt{ML-KEM-1024 + ML-DSA-65}) & --- & 2.81 & 6.82 & --- & 274,200 (922a) & 2.58\,ms \\
+\midrule
+\multicolumn{7}{l}{\emph{Cross-Node Switched LAN (ARM64 $\to$ x86\_64, \texttt{GOMAXPROCS=4}, 5 trials $\times$ 1,000 cold mTLS conns)}} \\
+Classical mTLS (\texttt{X25519 + ECDSA P-256}), $C=1$ & $167.8 \pm 9.9$ & 5.76 & 9.39 & 1,922 & 48,976 & 2.30\,ms \\
+\rowcolor{tintRow}
+Pure-PQ mTLS (\texttt{ML-KEM-1024 + ML-DSA-65}), $C=1$ & $89.6 \pm 3.2$ & 10.53 & 19.92 & 21,720 & 148,740 & 6.23\,ms \\
+Classical mTLS (\texttt{X25519 + ECDSA P-256}), $C=32$ & $3,520.3 \pm 374.0$ & 8.55 & 15.38 & 1,922 & 48,970 & 0.99\,ms \\
+\rowcolor{tintRow}
+Pure-PQ mTLS (\texttt{ML-KEM-1024 + ML-DSA-65}), $C=32$ & $1,185.8 \pm 400.9$ & 23.96 & 56.64 & 21,720 & 148,573 & 3.08\,ms \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Across the physical LAN at $C=1$, Pure-PQ mTLS~1.3 transmits 21,720\,B per handshake (11.3$\times$ classical's 1,922\,B, reflecting ML-KEM-1024 public keys/ciphertexts and bidirectional ML-DSA-65 certificates and signatures) and requires 10.53\,ms median latency versus 5.76\,ms classical (+4.77\,ms). At $C=32$ concurrent cold dials on 4\,vCPU, server handshake throughput drops from 3,520.3\,hs/s (classical) to 1,185.8\,hs/s (Pure-PQ, 66.3\% lower), with server CPU rising from 0.99\,ms to 3.08\,ms per handshake.
+
+Once the handshake finishes, however, both profiles negotiate the identical symmetric cipher suite (\texttt{TLS\_AES\_128\_GCM\_SHA256}) and identical ZAP framing. Table~\ref{tab:steady_crypto} reports Suite~3B on the physical LAN ($C=32$, 5 trials): at 64\,B, Pure-PQ and Classical exhibit identical 262\,B/op wire footprints and median latencies within 0.7\% (2,152\,\textmu s vs.\ 2,168\,\textmu s); at 4\,KB, wire bytes are identical (8,326\,B/op) and 95\% confidence intervals overlap ($7,904.7 \pm 2,574.1$ vs.\ $10,687.4 \pm 778.3$\,RPS). On loopback \texttt{testing.B} (64\,B, $C=1$), Pure-PQ measures $64.0 \pm 1.5$\,\textmu s/op versus $65.6 \pm 2.9$\,\textmu s/op for Classical TLS~1.3. Steady-state post-quantum overhead on an established ZAP connection is statistically indistinguishable from zero.
+
+\begin{table}[t]
+\centering
+\caption{Steady-state multiplexed cryptography comparison over an established ZAP connection on the physical switched LAN ($C=32$, 5 trials, 95\% Student-$t$ CI). Both modes negotiate \texttt{TLS\_AES\_128\_GCM\_SHA256} and transmit identical wire bytes.}
+\label{tab:steady_crypto}
+\resizebox{\textwidth}{!}{%
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{l l l r r r r}
+\toprule
+\textbf{Payload} & \textbf{TLS~1.3 Mode} & \textbf{Key Exchange} & \textbf{RPS (mean $\pm$ 95\% CI)} & \textbf{p50 (\textmu s)} & \textbf{p99 (ms)} & \textbf{Wire B/op} \\
+\midrule
+64\,B & ZAP Pure-PQ mTLS~1.3 & \texttt{MLKEM1024} & $14,136.0 \pm 939.1$ & 2,152 & 3.94 & 262 \\
+64\,B & ZAP Classical mTLS~1.3 & \texttt{X25519} & $10,782.3 \pm 4,652.1$ & 2,168 & 46.43 & 262 \\
+\midrule
+4\,KB & ZAP Pure-PQ mTLS~1.3 & \texttt{MLKEM1024} & $7,904.7 \pm 2,574.1^\dagger$ & 3,366 & 30.86 & 8,326 \\
+4\,KB & ZAP Classical mTLS~1.3 & \texttt{X25519} & $10,687.4 \pm 778.3^\dagger$ & 2,934 & 4.68 & 8,326 \\
+\bottomrule
+\multicolumn{7}{l}{\scriptsize $^\dagger$95\% confidence intervals overlap ($[5{,}331,\,10{,}479]$ vs.\ $[9{,}909,\,11{,}466]$); throughput difference is not statistically significant.}
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Amortization Economics and the \texttt{FrameEnd} Failure Mode}
+\label{sec:frameend_econ}
+
+Because cold Pure-PQ handshakes cost $T_{\text{hs}} \approx 10.53$\,ms over a switched LAN while warm 64\,B RPCs cost $T_{\text{steady}} \approx 0.81$\,ms, the effective amortized latency over $K$ RPCs per connection is:
+\begin{equation}
+  T_{\text{eff}}(K) = T_{\text{steady}} + \frac{T_{\text{hs}}}{K}
+  \label{eq:amort}
+\end{equation}
+At $K=1$ (one handshake per request), handshake cost accounts for 92.9\% of request latency and caps a 4-vCPU server near 1,186\,req/s. At $K=100$, the amortized handshake surcharge drops to 105\,\textmu s (11.5\% of total); at $K=1{,}000$, it drops to 10.5\,\textmu s (1.3\%), and at $K=10{,}000$, to 1.05\,\textmu s (0.13\%).
+
+This sensitivity is not merely theoretical. In an operational two-hop streaming proxy evaluation over ZAP, an early client implementation returned from its stream-copy loop immediately upon observing the application-level \texttt{[DONE]} sentinel without reading the trailing ZAP \texttt{dirStreamEnd} (\texttt{FrameEnd}) control frame. Closing the stream reader with an unread frame remaining on the socket invalidated byte-stream framing and triggered connection teardown on 100\% of requests---forcing $K=1$ and injecting roughly $+13$\,ms of Pure-PQ re-handshake latency per stream (capping two-hop throughput near 56--60k\,tok/s). Draining \texttt{FrameEnd} to \texttt{io.EOF} and adopting persistent ALPN \texttt{zap-stream/1} striped pools restored $K \gg 10^3$, reducing single-stream TTFT from 17.7\,ms to 4.3--4.4\,ms and lifting two-hop paced streaming throughput by 10.55$\times$--13.78$\times$ (to 659.7k--797.5k\,tok/s)~\cite{zapbenchmarks2026}. Note that the gateway fix bundled \texttt{FrameEnd} draining with striped multiplexing, outbound HTTP pool sizing, and relay buffer pooling; isolating each factor via single-factor ablation in the gateway stack remains separate work.
+
+% ============================================================================
+\section{Experimental Evaluation}
+\label{sec:eval}
+% ============================================================================
+
+Our evaluation answers three empirical questions across cross-node physical Ethernet and loopback testbeds:
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{RQ1 (Unary RPC efficiency):} How do binary zero-copy framing and leader-follower write coalescing affect throughput, tail latency, and server heap allocation across 64\,B to 1\,MB payloads?
+  \item \emph{RQ2 (Concurrent token streaming):} How does binary stream framing perform on concurrent 256-token streams relative to gRPC HTTP/2 streaming and HTTP/1.1 SSE, and where do single-stream trade-offs arise?
+  \item \emph{RQ3 (Open-loop tail latency and transport ceilings):} How do GC pauses, coalescing mechanics, and multi-lane striping shape latency under coordinated-omission-free Poisson arrivals and loopback scaling?
+\end{itemize}
+
+\subsection{Experimental Setup and Controls}
+
+\emph{Cross-node switched LAN topology.} Client and server processes run on two distinct physical Linux hosts connected via a physical switched Ethernet LAN: an ARM64 client host (\texttt{linux/arm64}) and an x86\_64 server host (\texttt{linux/amd64}), each constrained to CPU-only containers (2--4\,vCPU, 1--2\,GiB RAM, \texttt{GOMAXPROCS=4}). All binaries are compiled with Go~1.27.1 (\texttt{crypto/mldsa} and \texttt{tls.MLKEM1024}), comparing \texttt{zap-proto.io/go} (\texttt{v1.9.8} and \texttt{v1.9.9}) against \texttt{google.golang.org/grpc v1.86.0} with \texttt{google.golang.org/protobuf v1.36.12} (generated stubs, 16\,MiB message limits) and Go's standard library \texttt{net/http} over HTTP/1.1 with persistent keep-alive TLS~1.3 pooling (\texttt{MaxIdleConnsPerHost=128}). Baseline 500-ping raw TCP RTT measured 699.9\,\textmu s median (1,626\,\textmu s p99) during the \texttt{v1.9.8} run and 759.8\,\textmu s median (1,426\,\textmu s p99) during the \texttt{v1.9.9} run.
+
+\emph{Experimental controls.} Payloads consist of deterministic printable ASCII bytes so JSON carries raw strings without base64 expansion. All three transports parse all request fields and construct full validated responses. ZAP runs Pure-PQ mTLS~1.3 (\texttt{ML-KEM-1024 + ML-DSA-65}), whereas gRPC and HTTP/1.1 run classical TLS~1.3 (\texttt{X25519 + ECDSA P-256})---giving the baselines a weaker cryptographic posture while testing whether ZAP still reduces steady-state overhead. Wire bytes are counted directly below the TLS layer via an atomic socket wrapper.
+
+\emph{Statistical methodology.} Every cross-node cell executes a 500\,ms warmup discard followed by $n=5$ independent 1,500\,ms timed trials. We report sample means with exact two-sided 95\% Student-$t$ confidence intervals ($\text{df}=4, t_{0.975,4}=2.7764$). Per-request latencies are recorded in thread-local HDR histograms (\texttt{HdrHistogram-go v1.4.0}, 1\,ns--60\,s, 3 significant digits) merged per trial and across all five trials for \texttt{p99.99}. Server heap bytes, allocations, GC pause totals (\texttt{runtime.MemStats}), and CPU time (\texttt{getrusage}) are sampled across each trial. Arms ran sequentially rather than in randomized order; we note this as a methodological limitation in Section~\ref{sec:limitations}.
+
+\emph{Loopback topology.} To examine protocol evolution free of the 1\,Gbps Ethernet switch limit, we also report controlled loopback measurements on an Apple M1 Max (10-core ARM64, 64\,GiB RAM, \texttt{darwin/arm64}, Go~1.27.1) across \texttt{d5979b7}, \texttt{v1.9.8}, \texttt{v1.9.9}, and \texttt{v1.9.10}. Loopback \texttt{testing.B} cells use $n=3$ runs (flagged as preliminary where applicable) and are reported separately from cross-node tables.
+
+\subsection{RQ1: Cross-Node Unary RPC Performance (\texttt{v1.9.8} $\to$ \texttt{v1.9.9} vs.\ gRPC and HTTP/1.1)}
+
+Table~\ref{tab:unary_crossnode} and Figure~\ref{fig:unary_crossnode} compare cross-node unary RPC performance across four payload sizes: 64\,B control-plane messages, 4\,KB tool calls, 64\,KB document chunks, and 1\,MB batch payloads. Four behavioral patterns emerge from the sweep:
+
+\begin{table}[t]
+\centering
+\caption{Cross-node switched LAN unary RPC results (5 trials $\times$ 1,500\,ms after 500\,ms warmup, 95\% Student-$t$ CI, \texttt{GOMAXPROCS=4}). ZAP runs Pure-PQ mTLS~1.3; gRPC and HTTP/1.1 run classical TLS~1.3. Server B/op and allocs/op measure server-side heap allocations per RPC.}
+\label{tab:unary_crossnode}
+\resizebox{\textwidth}{!}{%
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{l r l r r r r r r r}
+\toprule
+\textbf{Size} & \textbf{$C$} & \textbf{Transport} & \textbf{RPS (mean $\pm$ CI)} & \textbf{MB/s} & \textbf{p50} & \textbf{p99} & \textbf{p99.9} & \textbf{Srv B/op (a)} & \textbf{Srv GC} \\
+\midrule
+64\,B & 1 & ZAP \texttt{v1.9.8} & $1,209.0 \pm 94.6$ & 0.1 & 0.77\,ms & 1.96\,ms & 3.62\,ms & 53 (1.0) & 0.0\,\textmu s \\
+64\,B & 1 & ZAP \texttt{v1.9.9} & $1,103.5 \pm 132.6$ & 0.1 & 0.81\,ms & 2.49\,ms & 3.39\,ms & 53 (1.0) & 0.0\,\textmu s \\
+64\,B & 1 & gRPC + Protobuf & $1,023.6 \pm 44.2$ & 0.1 & 0.87\,ms & 2.07\,ms & 4.05\,ms & 3,923 (53.1) & 158\,\textmu s \\
+64\,B & 1 & HTTP/1.1 + JSON & $961.9 \pm 44.6$ & 0.1 & 0.89\,ms & 3.77\,ms & 6.67\,ms & 3,445 (34.1) & 197\,\textmu s \\
+\midrule
+64\,B & 32 & ZAP \texttt{v1.9.8} & $10,862 \pm 4,696$ & 1.3 & 3.05\,ms & 10.78\,ms & 40.21\,ms & 49 (1.0) & 0.0\,\textmu s \\
+\rowcolor{tintRow}
+64\,B & 32 & ZAP \texttt{v1.9.9} & $23,473 \pm 1,745$ & 2.9 & 1.26\,ms & 3.03\,ms & 4.53\,ms & 48 (1.0) & 0.0\,\textmu s \\
+64\,B & 32 & gRPC + Protobuf & $16,158 \pm 2,737$ & 2.0 & 1.54\,ms & 10.35\,ms & 28.23\,ms & 3,933 (53.0) & 8.07\,ms \\
+64\,B & 32 & HTTP/1.1 + JSON & $18,163 \pm 3,327$ & 2.2 & 1.43\,ms & 6.35\,ms & 35.31\,ms & 3,418 (34.0) & 7.12\,ms \\
+\midrule
+64\,B & 128 & ZAP \texttt{v1.9.8} & $14,743 \pm 1,776$ & 1.8 & 8.31\,ms & 19.19\,ms & 41.39\,ms & 50 (1.0) & 0.0\,\textmu s \\
+\rowcolor{tintRow}
+64\,B & 128 & ZAP \texttt{v1.9.9} & $79,850 \pm 7,490$ & 9.7 & 1.50\,ms & 3.35\,ms & 4.19\,ms & 49 (1.0) & 368\,\textmu s \\
+64\,B & 128 & gRPC + Protobuf & $52,911 \pm 11,546$ & 6.5 & 2.09\,ms & 6.13\,ms & 38.39\,ms & 3,938 (53.0) & 30.31\,ms \\
+64\,B & 128 & HTTP/1.1 + JSON & $44,719 \pm 4,673$ & 5.5 & 2.48\,ms & 8.64\,ms & 15.25\,ms & 3,411 (34.0) & 4.27\,ms \\
+\midrule
+4\,KB & 128 & ZAP \texttt{v1.9.8} & $11,121 \pm 518$ & 86.9 & 11.47\,ms & 18.91\,ms & 25.25\,ms & 51 (1.0) & 0.0\,\textmu s \\
+4\,KB & 128 & gRPC + Protobuf & $17,622 \pm 1,541$ & 137.7 & 6.47\,ms & 19.82\,ms & 61.63\,ms & 8,067 (48.1) & 12.59\,ms \\
+4\,KB & 128 & HTTP/1.1 + JSON & $14,613 \pm 1,309$ & 114.2 & 7.60\,ms & 25.89\,ms & 54.69\,ms & 23,404 (40.2) & 8.84\,ms \\
+\midrule
+64\,KB & 128 & ZAP \texttt{v1.9.8} & $1,124.9 \pm 75.9$ & 140.6 & 108.2\,ms & 162.2\,ms & 167.1\,ms & 317 (1.0) & 0.0\,\textmu s \\
+\rowcolor{tintRow}
+64\,KB & 128 & ZAP \texttt{v1.9.9} & $1,598.2 \pm 37.7$ & 199.8 & 76.7\,ms & 89.6\,ms & 113.1\,ms & 104 (1.0) & 0.0\,\textmu s \\
+64\,KB & 128 & gRPC + Protobuf & $761.5 \pm 213.8$ & 95.2 & 168.1\,ms & 263.4\,ms & 275.2\,ms & 70,573 (51.3) & 178\,\textmu s \\
+64\,KB & 128 & HTTP/1.1 + JSON & $935.3 \pm 142.6$ & 116.9 & 122.6\,ms & 343.5\,ms & 427.2\,ms & 336,408 (45.8) & 6.30\,ms \\
+\midrule
+1\,MB & 128 & ZAP \texttt{v1.9.8} & $98.6 \pm 4.7$ & 197.3 & 1,240\,ms & 1,389\,ms & 1,391\,ms & 6,674 (1.1) & 0.0\,\textmu s \\
+\rowcolor{tintRow}
+1\,MB & 128 & ZAP \texttt{v1.9.9} & $86.6 \pm 23.8^\dagger$ & 173.2 & 1,343\,ms & 1,899\,ms & 1,910\,ms & 7,792 (1.1) & 28.9\,\textmu s \\
+1\,MB & 128 & gRPC + Protobuf & $64.0 \pm 3.9$ & 127.9 & 2,147\,ms & 2,672\,ms & 2,677\,ms & 1,408,509 (87.6) & 1.81\,ms \\
+1\,MB & 128 & HTTP/1.1 + JSON & $49.4 \pm 2.6$ & 98.8 & 2,775\,ms & 3,566\,ms & 4,846\,ms & 6,109,606 (55.4) & 4.19\,ms \\
+\bottomrule
+\multicolumn{10}{l}{\scriptsize $^\dagger$At 1\,MB $C=128$, \texttt{v1.9.9} and \texttt{v1.9.8} CIs overlap ($[62.8,\,110.4]$ vs.\ $[93.9,\,103.3]$); both saturate near the switched 1\,Gbps full-duplex ceiling.}
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=u1,
+  ybar=2.5pt,
+  bar width=7.5pt,
+  width=0.53\textwidth,
+  height=5.5cm,
+  ymin=0, ymax=2.45,
+  ylabel={Throughput relative to gRPC ($\times$)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={64B C32, 64B C128, 64KB C128, 1MB C128},
+  xtick=data,
+  xticklabel style={font=\scriptsize\sffamily},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.18,
+  legend style={at={(0.5,1.04)}, anchor=south, legend columns=4, font=\tiny\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=4pt}},
+  nodes near coords,
+  nodes near coords style={font=\tiny\sffamily, yshift=1.5pt, fill=white, fill opacity=0.85, text opacity=1, inner sep=0.4pt},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/fixed zerofill, /pgf/number format/precision=2}
+]
+  \addplot[fill=black!22, draw=black!70] coordinates {(64B C32,0.67) (64B C128,0.28) (64KB C128,1.48) (1MB C128,1.54)};
+  \addplot[fill=black, draw=black] coordinates {(64B C32,1.45) (64B C128,1.51) (64KB C128,2.10) (1MB C128,1.35)};
+  \addplot[fill=black!48, draw=black!80] coordinates {(64B C32,1.12) (64B C128,0.85) (64KB C128,1.23) (1MB C128,0.77)};
+  \addplot[dashed, color=black!65, line width=1pt, sharp plot, update limits=false, nodes near coords={}] coordinates {(64B C32,1.0) (1MB C128,1.0)};
+  \legend{ZAP v1.9.8, ZAP v1.9.9, HTTP/1.1, gRPC 1.0$\times$}
+\end{axis}
+
+\begin{axis}[
+  name=u2,
+  at={(u1.east)}, anchor=west, xshift=1.85cm,
+  ybar=3pt,
+  bar width=9pt,
+  ymode=log,
+  ymin=10, ymax=20000000,
+  width=0.47\textwidth,
+  height=5.5cm,
+  ylabel={Server heap allocated / RPC (bytes, log)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={64B, 64KB, 1MB},
+  xtick=data,
+  xticklabel style={font=\scriptsize\sffamily},
+  ytick={10, 100, 1000, 10000, 100000, 1000000, 10000000},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.25,
+  legend style={at={(0.5,1.04)}, anchor=south, legend columns=3, font=\tiny\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=5pt}}
+]
+  \addplot[fill=black, draw=black] coordinates {(64B,49) (64KB,104) (1MB,7792)};
+  \addplot[fill=black!50, draw=black!80] coordinates {(64B,3938) (64KB,70573) (1MB,1408509)};
+  \addplot[fill=black!20, draw=black!70] coordinates {(64B,3411) (64KB,336408) (1MB,6109606)};
+  \legend{ZAP v1.9.9, gRPC, HTTP/1.1}
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Cross-node unary RPC results answering RQ1 (physical switched LAN, 5 trials). Left: mean throughput normalized to classical gRPC (1.00$\times$), showing the \texttt{v1.9.8} small-frame bottleneck (0.28$\times$ at 64\,B $C=128$) and its resolution by leader-follower write coalescing in \texttt{v1.9.9} (1.51$\times$ gRPC at 64\,B $C=128$ and 2.10$\times$ at 64\,KB $C=128$). Right: server heap bytes allocated per RPC at $C=128$ (log scale), where ZAP allocates 98.8\%--99.9\% fewer bytes than gRPC and HTTP/1.1.}
+\label{fig:unary_crossnode}
+\end{figure}
+
+\begin{enumerate}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Single-stream latency ($C=1$):} At 64\,B $C=1$, ZAP \texttt{v1.9.8} achieves 772\,\textmu s median latency (72\,\textmu s above the 700\,\textmu s raw TCP RTT floor) and \texttt{v1.9.9} achieves 810\,\textmu s (50\,\textmu s above its 760\,\textmu s RTT floor), compared with 872\,\textmu s for gRPC and 895\,\textmu s for HTTP/1.1. The idle leader fast path adds zero batching delay when $C=1$.
+  \item \emph{Observed bottleneck in \texttt{v1.9.8} and coalescing fix in \texttt{v1.9.9}:} At 64\,B $C=128$, unbatched \texttt{v1.9.8} saturated at 14,743\,RPS (0.28$\times$ gRPC's 52,911\,RPS) because each small frame executed a separate \texttt{tls.Conn.Write()} syscall. Enabling the leader-follower coalescer in \texttt{v1.9.9} lifted throughput 5.42$\times$ to 79,850\,RPS (50.9\% higher than gRPC and 78.6\% higher than HTTP/1.1), while reducing wire bytes per RPC from 262\,B to 222\,B, reducing server CPU per RPC from 108.5\,\textmu s to 13.7\,\textmu s (an 87.4\% reduction), reducing p99 from 19.19\,ms to 3.35\,ms (vs.\ 6.13\,ms for gRPC, 45.3\% lower), and reducing p99.9 from 38.39\,ms (gRPC) to 4.19\,ms (89.1\% lower).
+  \item \emph{Bulk payloads (64\,KB and 1\,MB):} At 64\,KB $C=128$, ZAP \texttt{v1.9.9} reaches 1,598.2\,RPS (199.8\,MB/s bidirectional logical throughput), 2.10$\times$ gRPC (95.2\,MB/s) and 1.71$\times$ HTTP/1.1 (116.9\,MB/s), while reducing p99 latency from 263.4\,ms (gRPC) to 89.6\,ms (66.0\% lower) with 0.0\,\textmu s server GC pause. At 1\,MB $C=128$, ZAP \texttt{v1.9.8} reaches 197.3\,MB/s and \texttt{v1.9.9} reaches 173.2\,MB/s ($\pm 23.8$\,RPS CI, overlapping with \texttt{v1.9.8}), both exceeding gRPC (127.9\,MB/s) and HTTP/1.1 (98.8\,MB/s) while nearing the full-duplex 1\,Gbps Ethernet switch limit.
+  \item \emph{Server heap and GC pressure:} Across 64\,B and 64\,KB, ZAP allocates 48--104\,B and 1.0 object per server RPC (98.8\%--99.9\% fewer bytes and 98.1\% fewer objects than gRPC's 3,938--70,573\,B and 51--53 allocations). At 1\,MB $C=128$, ZAP allocates 7,792\,B (1.1 objects) vs.\ 1.41\,MB (87.6 objects) for gRPC (99.4\% less heap) and 6.11\,MB for HTTP/1.1. Across 35 of 36 \texttt{v1.9.8} cells and 3 of 5 \texttt{v1.9.9} cells, server GC pause was 0.0\,\textmu s; even at 79,850\,RPS (64\,B $C=128$), ZAP recorded 0.37\,ms GC pause versus 30.31\,ms for gRPC (98.8\% lower).
+\end{enumerate}
+
+\subsection{RQ2: Cross-Node Token-Streaming Performance}
+
+Suite~2 evaluates server-side streaming representative of language-model token delivery: each stream opens with a prompt header and emits 256 dynamically encoded token chunks (\texttt{stream\_id}, \texttt{seq}, $\approx 16$--20\,B token text, \texttt{finish\_reason}) flushed per token across $C \in \{1, 24, 64, 256\}$ concurrent clients. Table~\ref{tab:streaming} and Figure~\ref{fig:streaming_crossnode} report throughput, time-to-first-token (TTFT), inter-token latency (ITL), wire efficiency, and server resource consumption.
+
+\begin{table}[t]
+\centering
+\caption{Cross-node 256-token streaming results (5 trials $\times$ 1,500\,ms, 95\% Student-$t$ CI, \texttt{GOMAXPROCS=4}). CPU, heap, and allocations are normalized per 1\,million tokens delivered.}
+\label{tab:streaming}
+\resizebox{\textwidth}{!}{%
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{r l r r r r r r r}
+\toprule
+\textbf{$C$} & \textbf{Transport} & \textbf{Tokens/s (mean $\pm$ CI)} & \textbf{TTFT p50} & \textbf{TTFT p99} & \textbf{ITL p99} & \textbf{Wire B/t} & \textbf{CPU/1M} & \textbf{Heap/1M (GC)} \\
+\midrule
+1 & ZAP \texttt{v1.9.8} & $27,475 \pm 1,746$ & 0.83\,ms & 2.55\,ms & 572\,\textmu s & 59.9 & 32.03\,s & 2.2\,MB (0\,\textmu s) \\
+1 & ZAP \texttt{v1.9.9} & $23,623 \pm 1,620$ & 0.88\,ms & 3.95\,ms & 574\,\textmu s & 59.9 & 37.56\,s & 2.3\,MB (0\,\textmu s) \\
+1 & gRPC + Protobuf & $126,928 \pm 8,926$ & 1.39\,ms & 3.42\,ms & 3.0\,\textmu s & 35.5 & 4.97\,s & 246.9\,MB (1.0\,ms) \\
+1 & HTTP/1.1 + SSE & $22,838 \pm 2,879$ & 1.05\,ms & 3.07\,ms & 563\,\textmu s & 98.9 & 41.12\,s & 128.8\,MB (0.1\,ms) \\
+\midrule
+24 & ZAP \texttt{v1.9.8} & $26,976 \pm 906$ & 2.09\,ms & 3.50\,ms & 2.14\,ms & 59.9 & 59.11\,s & 2.5\,MB (0\,\textmu s) \\
+\rowcolor{tintRow}
+24 & ZAP \texttt{v1.9.9} & $1,641,156 \pm 216,968$ & 2.35\,ms & 7.62\,ms & 75.0\,\textmu s & 38.1 & 1.55\,s & 2.0\,MB (21\,\textmu s) \\
+24 & gRPC + Protobuf & $724,424 \pm 32,688$ & 6.62\,ms & 11.46\,ms & 46.3\,\textmu s & 35.3 & 3.95\,s & 245.3\,MB (10.7\,ms) \\
+24 & HTTP/1.1 + SSE & $178,576 \pm 20,356$ & 25.36\,ms & 73.43\,ms & 433\,\textmu s & 99.7 & 21.43\,s & 129.3\,MB (0.9\,ms) \\
+\midrule
+64 & ZAP \texttt{v1.9.8} & $29,319 \pm 2,164$ & 3.88\,ms & 5.93\,ms & 4.23\,ms & 59.9 & 55.15\,s & 2.6\,MB (0\,\textmu s) \\
+\rowcolor{tintRow}
+64 & ZAP \texttt{v1.9.9} & $2,203,536 \pm 307,111$ & 3.47\,ms & 11.86\,ms & 359\,\textmu s & 38.2 & 1.44\,s & 2.1\,MB (0\,\textmu s) \\
+64 & gRPC + Protobuf & $777,411 \pm 43,768$ & 18.73\,ms & 49.24\,ms & 46.1\,\textmu s & 35.3 & 3.74\,s & 236.3\,MB (8.6\,ms) \\
+64 & HTTP/1.1 + SSE & $271,648 \pm 112,207$ & 43.47\,ms & 140.77\,ms & 410\,\textmu s & 100.0 & 14.66\,s & 129.5\,MB (1.0\,ms) \\
+\midrule
+256 & ZAP \texttt{v1.9.8} & $30,966 \pm 1,319$ & 11.42\,ms & 18.40\,ms & 15.08\,ms & 59.9 & 52.43\,s & 2.4\,MB (0\,\textmu s) \\
+\rowcolor{tintRow}
+256 & ZAP \texttt{v1.9.9} & $2,428,165 \pm 183,437$ & 13.99\,ms & 50.24\,ms & 1.41\,ms & 38.1 & 1.33\,s & 2.1\,MB (0\,\textmu s) \\
+256 & gRPC + Protobuf & $681,200 \pm 39,303$ & 85.90\,ms & 127.45\,ms & 58.4\,\textmu s & 35.3 & 4.06\,s & 239.9\,MB (3.9\,ms) \\
+256 & HTTP/1.1 + SSE & $403,872 \pm 116,097$ & 109.54\,ms & 252.60\,ms & 448\,\textmu s & 100.3 & 8.47\,s & 129.9\,MB (0.8\,ms) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=s1,
+  ymode=log,
+  ymin=10000, ymax=5000000,
+  width=0.52\textwidth,
+  height=5.6cm,
+  ylabel={Aggregate throughput (tokens/s, log)},
+  ylabel style={font=\footnotesize\sffamily},
+  xlabel={Concurrent streams ($C$)},
+  xlabel style={font=\footnotesize\sffamily},
+  symbolic x coords={1, 24, 64, 256},
+  xtick=data,
+  xticklabel style={font=\scriptsize\sffamily},
+  ytick={10000, 100000, 1000000},
+  yticklabels={$10^4$, $10^5$, $10^6$},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  legend style={at={(0.5,1.04)}, anchor=south, legend columns=2, font=\tiny\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=6pt}}
+]
+  \addplot[color=black, mark=square*, very thick] coordinates {(1,23623) (24,1641156) (64,2203536) (256,2428165)};
+  \addplot[color=black!65, mark=triangle*, thick] coordinates {(1,126928) (24,724424) (64,777411) (256,681200)};
+  \addplot[color=black!45, mark=diamond*, thick] coordinates {(1,22838) (24,178576) (64,271648) (256,403872)};
+  \addplot[color=black!50, mark=o, dashed, thick] coordinates {(1,27475) (24,26976) (64,29319) (256,30966)};
+  \legend{ZAP v1.9.9, gRPC+Protobuf, HTTP/1.1+SSE, ZAP v1.9.8}
+\end{axis}
+
+\begin{axis}[
+  name=s2,
+  at={(s1.east)}, anchor=west, xshift=1.85cm,
+  ybar=3.2pt,
+  bar width=7.5pt,
+  width=0.50\textwidth,
+  height=5.6cm,
+  ymin=0, ymax=128,
+  ylabel={Median TTFT p50 (ms, lower is better)},
+  ylabel style={font=\footnotesize\sffamily},
+  xlabel={Concurrent streams ($C$)},
+  xlabel style={font=\footnotesize\sffamily},
+  symbolic x coords={1, 24, 64, 256},
+  xtick=data,
+  xticklabel style={font=\scriptsize\sffamily},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.22,
+  legend style={at={(0.5,1.04)}, anchor=south, legend columns=3, font=\tiny\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=4pt}},
+  nodes near coords,
+  nodes near coords style={font=\tiny\sffamily, yshift=1.5pt},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/precision=1}
+]
+  \addplot[fill=black, draw=black] coordinates {(1,0.88) (24,2.35) (64,3.47) (256,13.99)};
+  \addplot[fill=black!50, draw=black!80] coordinates {(1,1.39) (24,6.62) (64,18.73) (256,85.90)};
+  \addplot[fill=black!20, draw=black!70] coordinates {(1,1.05) (24,25.36) (64,43.47) (256,109.54)};
+  \legend{ZAP v1.9.9, gRPC, HTTP/1.1+SSE}
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Cross-node 256-token streaming results answering RQ2 (physical switched LAN, 5 trials). Left: aggregate token throughput (log scale) across $C=1\ldots 256$; gRPC leads at $C=1$ via asynchronous \texttt{loopyWriter} pipelining, while ZAP \texttt{v1.9.9} reaches 2.43\,M tok/s at $C=256$ (3.56$\times$ gRPC, 78.4$\times$ \texttt{v1.9.8}). Right: median time-to-first-token (TTFT p50), where ZAP \texttt{v1.9.9} remains at 14.0\,ms at $C=256$ vs.\ 85.9\,ms for gRPC and 109.5\,ms for SSE.}
+\label{fig:streaming_crossnode}
+\end{figure}
+
+Table~\ref{tab:streaming} exposes two contrasting regimes:
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Single-stream ($C=1$) trade-off:} ZAP \texttt{v1.9.9} delivers the lowest median TTFT among the three transports (0.88\,ms vs.\ 1.39\,ms for gRPC and 1.05\,ms for SSE), but trails gRPC in single-stream aggregate throughput (23,623 vs.\ 126,928\,tok/s). The mechanism is direct: at $C=1$, ZAP's idle leader fast path flushes every $\approx 20$\,B token frame synchronously as its own TLS~1.3 record (59.9\,B/tok wire), prioritizing immediate per-token delivery at the cost of one kernel write per token. By contrast, gRPC's asynchronous HTTP/2 \texttt{loopyWriter} goroutine absorbs successive \texttt{Send()} calls into a ring buffer and packs multiple back-to-back tokens into shared TLS records (35.5\,B/tok wire), trading higher TTFT for 5.37$\times$ higher unpaced single-stream throughput. (In real language-model serving where single-stream decode is paced at 30--200\,tok/s by GPU memory bandwidth, immediate flushing without batching delay is preferable; for unpaced bulk transfer over a single stream, callers should chunk frames rather than emit 20\,B messages.)
+  \item \emph{Concurrent streaming ($C = 24, 64, 256$):} Once multiple streams share the connection, ZAP's leader-follower coalescer packs concurrent token frames into shared 16\,KiB TLS records, reducing wire overhead from 59.9\,B/tok to 38.1\,B/tok (compared with 35.3\,B/tok for gRPC and 100.3\,B/tok for HTTP/1.1 SSE). At $C=256$, aggregate throughput increases 78.4$\times$ over \texttt{v1.9.8} to 2,428,165\,tok/s---3.56$\times$ gRPC (681,200\,tok/s) and 6.01$\times$ SSE (403,872\,tok/s). Median TTFT falls from 85.90\,ms (gRPC) and 109.54\,ms (SSE) to 13.99\,ms (83.7\% and 87.2\% reductions, respectively), while p99 TTFT falls from 127.45\,ms (gRPC) and 252.60\,ms (SSE) to 50.24\,ms. Server CPU per million tokens drops from 4.06\,s (gRPC) and 8.47\,s (SSE) to 1.33\,s (67.2\% and 84.3\% reductions), server heap drops from 239.9\,MB (7.18\,M allocs) and 129.9\,MB (4.13\,M allocs) to 2.1\,MB (0.03\,M allocs, a 99.1\% heap reduction vs.\ gRPC), and server GC pause remains 0.0\,\textmu s. Note one nuance in inter-token latency: at $C=256$, ZAP's p99 ITL is 1.41\,ms versus gRPC's 58.4\,\textmu s because ZAP multiplexes 256 streams round-robin through large coalesced bursts at 3.56$\times$ higher aggregate rate; median ITL is 0.1\,\textmu s as batched tokens arrive together on the client reader.
+\end{itemize}
+
+\subsection{RQ3: Open-Loop Tail Latency and Loopback Transport Evolution}
+
+Closed-loop sweeps fix concurrency $C$ and mask server queueing stalls via coordinated omission~\cite{tene2015latency}. Suite~1B drives the cross-node servers with an open-loop Poisson arrival schedule where each request receives its scheduled timestamp $t_{\text{sched}}$ prior to queueing and latency is recorded strictly as $t_{\text{complete}} - t_{\text{sched}}$. Table~\ref{tab:openloop} and Figure~\ref{fig:openloop_handshake} present results at 11,000, 21,000, and 40,000 offered RPS for 64\,B RPCs.
+
+\begin{table}[t]
+\centering
+\caption{Coordinated-omission-free open-loop Poisson sweep on 64\,B unary RPCs over the physical switched LAN (5 trials $\times$ 1,500\,ms, 95\% Student-$t$ CI).}
+\label{tab:openloop}
+\resizebox{\textwidth}{!}{%
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{r r l r r r r r r}
+\toprule
+\textbf{Offered} & \textbf{$W$} & \textbf{Transport} & \textbf{Achieved RPS ($\pm$ CI)} & \textbf{Drop} & \textbf{p50} & \textbf{p99} & \textbf{p99.9} & \textbf{Srv GC} \\
+\midrule
+11,000 & 64 & ZAP \texttt{v1.9.8} & $10,952 \pm 152$ & 0 & 17.40\,ms & 65.20\,ms & 68.00\,ms & 0.0\,\textmu s \\
+\rowcolor{tintRow}
+11,000 & 64 & ZAP \texttt{v1.9.9} & $10,842 \pm 381$ & 0 & 1.13\,ms & 37.37\,ms & 41.58\,ms & 0.0\,\textmu s \\
+11,000 & 64 & gRPC + Protobuf & $10,816 \pm 408$ & 0 & 1.41\,ms & 26.47\,ms & 30.84\,ms & 3.44\,ms \\
+11,000 & 64 & HTTP/1.1 + JSON & $10,144 \pm 1,610$ & 0 & 103.69\,ms & 187.13\,ms & 193.78\,ms & 1.81\,ms \\
+\midrule
+21,000 & 64 & ZAP \texttt{v1.9.8} & $14,191 \pm 4,774$ & 12,921 & 352.90\,ms & 635.12\,ms & 638.32\,ms & 0.0\,\textmu s \\
+\rowcolor{tintRow}
+21,000 & 64 & ZAP \texttt{v1.9.9} & $20,778 \pm 207$ & 0 & 1.44\,ms & 27.00\,ms & 29.65\,ms & 41.9\,\textmu s \\
+21,000 & 64 & gRPC + Protobuf & $20,768 \pm 115$ & 0 & 1.65\,ms & 33.92\,ms & 37.29\,ms & 6.30\,ms \\
+21,000 & 64 & HTTP/1.1 + JSON & $20,181 \pm 1,896$ & 0 & 16.50\,ms & 74.14\,ms & 76.32\,ms & 3.10\,ms \\
+\midrule
+\rowcolor{tintRow}
+40,000 & 128 & ZAP \texttt{v1.9.9} & $39,298 \pm 473$ & 0 & 1.41\,ms & 36.05\,ms & 38.63\,ms & 0.19\,ms \\
+40,000 & 128 & gRPC + Protobuf & $39,143 \pm 161$ & 0 & 1.65\,ms & 11.24\,ms & 13.48\,ms & 20.32\,ms \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=o1,
+  ybar=3.2pt,
+  bar width=7.5pt,
+  width=0.54\textwidth,
+  height=5.4cm,
+  ymin=0, ymax=46,
+  ylabel={Open-loop latency (ms, lower is better)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={11k p50, 11k p99, 21k p50, 21k p99, 40k p50, 40k p99},
+  xtick=data,
+  xticklabel style={font=\tiny\sffamily, rotate=18, anchor=east},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.14,
+  legend style={at={(0.5,1.04)}, anchor=south, legend columns=2, font=\tiny\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=4pt}},
+  nodes near coords,
+  nodes near coords style={font=\tiny\sffamily, yshift=1.5pt},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/precision=1}
+]
+  \addplot[fill=black, draw=black] coordinates {(11k p50,1.13) (11k p99,37.37) (21k p50,1.44) (21k p99,27.00) (40k p50,1.41) (40k p99,36.05)};
+  \addplot[fill=black!35, draw=black!75] coordinates {(11k p50,1.41) (11k p99,26.47) (21k p50,1.65) (21k p99,33.92) (40k p50,1.65) (40k p99,11.24)};
+  \legend{ZAP v1.9.9 (Pure-PQ), gRPC (Classical)}
+\end{axis}
+
+\begin{axis}[
+  name=o2,
+  at={(o1.east)}, anchor=west, xshift=1.85cm,
+  xmode=log,
+  ymode=log,
+  xmin=1, xmax=10000,
+  ymin=0.5, ymax=25,
+  width=0.49\textwidth,
+  height=5.4cm,
+  xlabel={Requests per connection ($K$, log)},
+  xlabel style={font=\footnotesize\sffamily},
+  ylabel={Amortized latency $T_{\text{eff}}(K)$ (ms, log)},
+  ylabel style={font=\footnotesize\sffamily},
+  xtick={1, 10, 100, 1000, 10000},
+  ytick={1, 2, 5, 10, 20},
+  yticklabels={1, 2, 5, 10, 20},
+  xticklabel style={font=\scriptsize\sffamily},
+  yticklabel style={font=\scriptsize\sffamily},
+  grid=both,
+  grid style={dashed, borderGray!70},
+  legend style={at={(0.5,1.04)}, anchor=south, legend columns=2, font=\tiny\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=6pt}}
+]
+  \addplot[color=black, very thick, mark=square*, mark size=1.5pt] coordinates {
+    (1,11.34) (2,6.08) (5,2.92) (10,1.86) (25,1.23) (100,0.915) (1000,0.821) (10000,0.811)
+  };
+  \addplot[color=black!55, thick, mark=triangle*, mark size=1.5pt] coordinates {
+    (1,6.57) (2,3.69) (5,1.96) (10,1.39) (25,1.04) (100,0.868) (1000,0.816) (10000,0.811)
+  };
+  \addplot[dashed, color=black!75, thick] coordinates {(1,0.81) (10000,0.81)};
+  \node[font=\sffamily\tiny, text=black, align=left, anchor=west] at (axis cs:1.3,15.5) {$K{=}1$: unpooled /\\missed \texttt{FrameEnd}};
+  \node[font=\sffamily\tiny, text=black!75, align=right, anchor=east] at (axis cs:8000,1.28) {Steady-state floor\\($0.81$\,ms, $\approx 0\%$ PQ delta)};
+  \legend{Pure-PQ mTLS 1.3, Classical mTLS 1.3, Steady-state}
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Open-loop tail latency and handshake amortization answering RQ3. Left: coordinated-omission-free open-loop 64\,B latency (p50 and p99) on the physical LAN; ZAP \texttt{v1.9.9} achieves lower p50 at all tiers and lower p99 at 21k\,RPS, whereas gRPC achieves lower p99 at 11k and 40k\,RPS. Right: Eq.~\eqref{eq:amort} evaluated using measured LAN cold handshake medians (10.53\,ms Pure-PQ vs.\ 5.76\,ms Classical) and steady-state 64\,B median (0.81\,ms).}
+\label{fig:openloop_handshake}
+\end{figure}
+
+Table~\ref{tab:openloop} highlights an instructive trade-off. Unbatched \texttt{v1.9.8} drops 12,921 requests at 21k\,RPS once arrivals exceed its $\approx 14.2$k\,RPS syscall ceiling. With coalescing in \texttt{v1.9.9}, ZAP sustains 11k, 21k, and 40k\,RPS with zero drops, lower median latency than gRPC at every tier (1.13 vs.\ 1.41\,ms at 11k; 1.44 vs.\ 1.65\,ms at 21k; 1.41 vs.\ 1.65\,ms at 40k), and 99.1\% lower server GC pause at 40k\,RPS (0.19\,ms vs.\ 20.32\,ms). At 21k\,RPS, ZAP also achieves lower p99 (27.00 vs.\ 33.92\,ms). At 11k and 40k\,RPS, however, gRPC delivers lower p99 (26.47 vs.\ 37.37\,ms at 11k; 11.24 vs.\ 36.05\,ms at 40k). Under Poisson arrival bursts, a single-connection leader-follower writer occasionally incurs leader-handoff contention when a batch swap coincides with an arrival cluster on a 4-vCPU host, whereas HTTP/2's dedicated \texttt{loopyWriter} goroutine drains queued control frames continuously without caller-to-leader role transitions.
+
+\emph{Loopback architectural evolution (\texttt{d5979b7} $\to$ \texttt{v1.9.8} $\to$ \texttt{v1.9.9} $\to$ \texttt{v1.9.10}).} To measure transport ceilings without 1\,Gbps physical switch saturation, Table~\ref{tab:loopback_evo} tracks four iterations of \texttt{zap-proto.io/go} over Pure-PQ mTLS~1.3 on Apple M1 Max loopback:
+\begin{enumerate}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{\texttt{d5979b7} $\to$ \texttt{v1.9.8} (\texttt{82b9c3c}):} Eliminating split 5-byte header + payload TLS writes and adding power-of-two \texttt{frameBufPools} cut 1\,MB $C=1$ latency from 5,742.8\,\textmu s (13.28\,MB/op, 55 allocs) to 1,571.7\,\textmu s (1.05\,MB/op, 3 allocs)---a 72.6\% latency reduction and 92.1\% heap reduction. Across all eight payload $\times$ concurrency loopback cells (64\,B, 4\,KB, 64\,KB, 1\,MB at $C=1, 32$), \texttt{v1.9.8} achieved higher throughput than classical gRPC (1.47$\times$--3.88$\times$: 68.9k vs.\ 17.8k\,req/s at 64\,B $C=32$; 1,306 vs.\ 556\,MB/s at 1\,MB $C=32$) with 2--3 allocs/op versus 165--353 for gRPC (98.2\%--99.2\% fewer allocations).
+  \item \emph{\texttt{v1.9.9} $\to$ \texttt{v1.9.10} (\texttt{2212a01b}):} Adding automatic 256\,KiB bulk framing, the 1-alloc persistent worker pool, \texttt{needWake}-gated stream notifications, and multi-lane striping (\texttt{DialStripedPurePQ}, 4 lanes on M1 Max) raised loopback 64\,B $C=128$ throughput to 360,000\,req/s (2.78\,\textmu s/op, 95\,B/op, 1 alloc/op; 2.63$\times$ \texttt{v1.9.9}), 64\,KB $C=128$ to 2.35\,GB/s (4.27$\times$ \texttt{v1.9.9}), 1\,MB $C=128$ to 3.40\,GB/s (4.48$\times$ \texttt{v1.9.9} $C=32$), and 256-token streaming at $C=256$ to 8.32\,million tokens/s with 3.40\,ms TTFT (3.28$\times$ \texttt{v1.9.9}, 59$\times$ \texttt{v1.9.8}).
+\end{enumerate}
+
+\begin{table}[t]
+\centering
+\caption{Loopback Pure-PQ mTLS~1.3 evolution of \texttt{zap-proto.io/go} (Apple M1 Max, Go~1.27.1, 6/6 PQ conformance checks passing). Loopback \texttt{v1.9.8} \texttt{testing.B} rows use $n=3$ runs (preliminary) and are reported separately from the 5-trial cross-node LAN dataset.}
+\label{tab:loopback_evo}
+\resizebox{\textwidth}{!}{%
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabular}{l l r r r}
+\toprule
+\textbf{Release / Commit} & \textbf{Key Mechanism Added} & \textbf{64\,B Unary} & \textbf{1\,MB Bulk} & \textbf{256-Tok Stream ($C=256$)} \\
+\midrule
+Baseline (\texttt{d5979b7}) & Initial Pure-PQ mTLS~1.3 \texttt{muxConn} & 15.4k\,req/s ($C=1$, 36a) & 174\,MB/s ($C=1$, 55a) & --- \\
+\texttt{v1.9.8} (\texttt{82b9c3c}) & Pooled slabs + TLS~1.3 record batching & 68.9k\,req/s ($C=32$, 3a) & 1,306\,MB/s ($C=32$, 3a) & $\sim$141k\,tok/s (unbatched) \\
+\texttt{v1.9.9} (\texttt{9e1af9cd}) & Leader-follower \texttt{writeLoop} coalescer & 136.9k\,req/s ($C=128$) & 759\,MB/s ($C=32$) & 2.54\,M\,tok/s \\
+\rowcolor{tintRow}
+\texttt{v1.9.10} (\texttt{2212a01b}) & 256\,KiB framing, worker pool, \texttt{DialStripedPurePQ} & 360.0k\,req/s ($C=128$, 1a) & 3,400\,MB/s ($C=128$, 1a) & 8.32\,M\,tok/s (3.40\,ms TTFT) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+% ============================================================================
+\section{Backpressure, Failure Recovery, and Limitations}
+\label{sec:backpressure}
+% ============================================================================
+
+\subsection{Backpressure and Head-of-Line Isolation}
+
+Multiplexing unary RPCs and long-lived streams onto a single socket introduces two distinct failure hazards: unbounded inbound concurrency and consumer-induced read-loop deadlock. ZAP separates their backpressure policies cleanly:
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Inbound unary semaphore (\texttt{maxInFlight = 256}):} Before dispatching a \texttt{dirRequest} frame to a server worker, \texttt{readLoop} acquires a token from the buffered channel \texttt{c.sem}. When 256 requests are already executing, \texttt{readLoop} blocks, filling the kernel TCP receive buffer and applying transport-level flow-control backpressure to the peer without spawning unbounded goroutines.
+  \item \emph{Non-blocking per-stream queues (\texttt{maxStreamQueue = 8192}):} Blocking \texttt{readLoop} on a slow stream consumer would stall every other stream and unary reply sharing the connection---and deadlock outright if that stream consumer issued a nested unary RPC on the same socket. Instead, \texttt{muxStream.deliver} appends inbound slices to a per-stream slice queue (with lazy head-cursor compaction and a \texttt{needWake}-gated buffered-1 notify channel) and never blocks \texttt{readLoop}. If a slow consumer exceeds 8,192 undelivered messages, \texttt{deliver} marks \texttt{overflow = true}, cancels only that stream's \texttt{Context}, and returns \texttt{ErrStreamOverflow} after draining already-queued items, leaving the connection healthy for all other peers.
+\end{itemize}
+
+At the network layer, any single TCP connection remains subject to packet-loss head-of-line blocking across multiplexed streams. On low-loss datacenter LANs, \texttt{DialStripedPurePQ} spreads independent streams across up to four TCP sockets and RSS queues. Over lossy or wide-area networks, \texttt{zap-proto.io/go/transport/quic} maps each unary RPC and stream onto an independent QUIC stream (RFC~9000~\cite{rfc9000}) pinned to \texttt{PurePQTLSConfig}, eliminating transport-layer head-of-line blocking without changing generated client code.
+
+\subsection{Connection Lifecycle and Failure Recovery}
+
+Connection reuse is managed by \texttt{transport.Pool} (\texttt{transport/pool.go}), which maps peer addresses to a live \texttt{Conn} (either single-lane \texttt{muxConn} or multi-lane \texttt{stripedConn}). Concurrent \texttt{Pool.Get} calls for an uncached address race their dials outside the pool mutex, keeping the first winner and closing losing dials so at most one entry is cached per peer. On any socket error, \texttt{readLoop} executes \texttt{Close()} exactly once (\texttt{sync.Once}), which closes \texttt{c.closed}, cancels \texttt{c.ctx} (immediately waking server-side stream handlers blocked on \texttt{Stream.Context().Done()} so idle subscriptions never leak), broadcasts \texttt{wcond} to unblock waiting writers with \texttt{ErrClosed}, and fails all pending client \texttt{Call} waiters. \texttt{Pool.With} detects \texttt{conn.IsClosed()} and calls \texttt{Evict(addr, conn)}, which compares pointer identity so a late eviction cannot remove a freshly redialed replacement. Inside \texttt{stripedConn}, \texttt{pickUnaryLane} and \texttt{pickStreamLane} skip any individually closed lane while other lanes remain live, reporting \texttt{IsClosed() == true} only when all lanes have failed.
+
+\subsection{Limitations and Threats to Validity}
+\label{sec:limitations}
+
+Several practical boundaries limit how far these results generalize:
+\begin{enumerate}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Physical 1\,Gbps switched Ethernet ceiling:} Bulk 64\,KB and 1\,MB cross-node workloads reach 173--200\,MB/s logical bidirectional throughput (1.39--1.60\,Gbps full-duplex on the wire), saturating the 1\,Gbps physical switch link. While loopback \texttt{v1.9.10} demonstrates 2.35--3.40\,GB/s transport capacity, cross-node behavior on 10--100\,Gbps NICs remains to be measured.
+  \item \emph{Single-stream ($C=1$) token throughput and 40k open-loop p99:} As shown in Tables~\ref{tab:streaming} and~\ref{tab:openloop}, ZAP \texttt{v1.9.9} trails gRPC on unpaced single-stream token throughput (23.6k vs.\ 126.9k\,tok/s) due to immediate per-token flushing, and trails gRPC on p99 latency at 11k and 40k open-loop RPS (36.05 vs.\ 11.24\,ms at 40k) despite lower median latency and 99.1\% lower GC pause. An optional asynchronous writer mode or multi-lane client striping in open-loop benchmarks could narrow the 40k p99 gap and warrants controlled evaluation.
+  \item \emph{Cold-connection PQ handshake cost:} Workloads dominated by ephemeral, unpooled connections ($K \approx 1$) or high-loss WAN links~\cite{paquin2020pqcrypto} will pay +4.77\,ms cold latency and 21.7\,KB wire volume per Pure-PQ mTLS~1.3 handshake unless TLS session resumption or persistent pooling is deployed.
+  \item \emph{Runtime and harness scope:} All experiments measure Go~1.27.1 implementations (\texttt{zap-proto.io/go}, \texttt{grpc-go}, \texttt{net/http}) under sequential rather than randomized arm ordering. Cross-language evaluations (Rust, C++, TypeScript) and randomized trial interleaving are left to future work.
+  \item \emph{Cross-node \texttt{v1.9.10} striping scope:} Standalone cross-node microbenchmarks were collected on \texttt{v1.9.8} and \texttt{v1.9.9}, whereas \texttt{v1.9.10} striping was benchmarked on loopback and inside two-hop streaming gateways. We therefore report loopback \texttt{v1.9.10} separately and make no cross-node standalone claims for \texttt{v1.9.10}.
+\end{enumerate}
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ============================================================================
+
+Migrating internal RPC fabrics to pure post-quantum mutual TLS~1.3 does not require giving up low latency or lean memory footprints. Once connections are reused across tens or hundreds of calls, the 10.53\,ms LAN handshake for ML-KEM-1024 and ML-DSA-65 amortizes away, leaving symmetric AES-128-GCM framing whose steady-state cost is indistinguishable from classical TLS~1.3.
+
+By pairing fixed-offset zero-copy envelopes with size-classed buffer pools, an opportunistic leader-follower write coalescer, and multi-lane striping, ZAP cuts per-call server heap allocations by 98.8\%--99.9\% relative to gRPC and HTTP/1.1 while reaching 79,850\,RPS on 64\,B unary calls (50.9\% above gRPC), 199.8\,MB/s on 64\,KB transfers (2.10$\times$ gRPC), and 2.43\,million tokens/s across 256 concurrent streams (3.56$\times$ gRPC, 83.7\% lower median TTFT, and 0.0\,\textmu s server GC pause) over a physical switched Ethernet LAN. Just as instructive are the cases where the design gives ground: unbatched small writes stall near 14.7k\,RPS, immediate single-stream flushing trails gRPC's pipelined writer at $C=1$, extreme 40k\,RPS open-loop bursts exhibit higher p99 than gRPC's dedicated writer goroutine, and neglecting a single \texttt{FrameEnd} half-close frame breaks connection pooling and reintroduces the full post-quantum handshake on every request. Taken together, these measurements show that transport framing and connection-lifecycle discipline---far more than post-quantum cryptography itself---determine steady-state RPC efficiency.
+
+% ============================================================================
+\begin{small}
+\setlength{\itemsep}{1pt}
+\begin{thebibliography}{17}
+
+\bibitem{birrell1984rpc}
+A.~D. Birrell and B.~J. Nelson.
+\newblock Implementing remote procedure calls.
+\newblock \emph{ACM Transactions on Computer Systems (TOCS)}, 2(1):39--59, Feb. 1984.
+
+\bibitem{kalia2016fasst}
+A.~Kalia, M.~Kaminsky, and D.~G. Andersen.
+\newblock {FaSST}: Fast, scalable and simple distributed transactions with two-sided ({RDMA}) datagram {RPCs}.
+\newblock In \emph{Proceedings of the 12th USENIX Symposium on Operating Systems Design and Implementation (OSDI '16)}, pages 185--201, Savannah, GA, Nov. 2016.
+
+\bibitem{kalia2019erpc}
+A.~Kalia, M.~Kaminsky, and D.~G. Andersen.
+\newblock Datacenter {RPCs} can be general and fast.
+\newblock In \emph{Proceedings of the 16th USENIX Symposium on Networked Systems Design and Implementation (NSDI '19)}, pages 1--16, Boston, MA, Feb. 2019.
+
+\bibitem{dean2013tail}
+J.~Dean and L.~A. Barroso.
+\newblock The tail at scale.
+\newblock \emph{Communications of the ACM}, 56(2):74--80, Feb. 2013.
+
+\bibitem{tene2015latency}
+G.~Tene.
+\newblock How {NOT} to measure latency.
+\newblock Presentation at \emph{QCon San Francisco}, Nov. 2015. Reference implementation: \texttt{HdrHistogram} and \texttt{wrk2}.
+
+\bibitem{rfc8446}
+E.~Rescorla.
+\newblock The Transport Layer Security ({TLS}) Protocol Version 1.3.
+\newblock IETF RFC~8446, Aug. 2018.
+
+\bibitem{rfc9000}
+J.~Iyengar and M.~Thomson, editors.
+\newblock {QUIC}: A {UDP}-Based Multiplexed and Secure Transport.
+\newblock IETF RFC~9000, May 2021.
+
+\bibitem{rfc9113}
+M.~Thomson and C.~Benfield, editors.
+\newblock {HTTP/2}.
+\newblock IETF RFC~9113, June 2022.
+
+\bibitem{rfc9114}
+M.~Bishop, editor.
+\newblock {HTTP/3}.
+\newblock IETF RFC~9114, June 2022.
+
+\bibitem{hickson2015sse}
+I.~Hickson, editor.
+\newblock Server-Sent Events.
+\newblock W3C Recommendation, Feb. 2015.
+
+\bibitem{fips203}
+National Institute of Standards and Technology (NIST).
+\newblock Module-Lattice-Based Key-Encapsulation Mechanism Standard ({ML-KEM}).
+\newblock Federal Information Processing Standards Publication FIPS~203, Aug. 2024.
+
+\bibitem{fips204}
+National Institute of Standards and Technology (NIST).
+\newblock Module-Lattice-Based Digital Signature Standard ({ML-DSA}).
+\newblock Federal Information Processing Standards Publication FIPS~204, Aug. 2024.
+
+\bibitem{paquin2020pqcrypto}
+C.~Paquin, D.~Stebila, and G.~Tamvada.
+\newblock Benchmarking post-quantum cryptography in {TLS}.
+\newblock In \emph{Post-Quantum Cryptography (PQCrypto 2020)}, LNCS vol.~12100, pages 72--91. Springer, Apr. 2020.
+
+\bibitem{schwabe2020kemtls}
+P.~Schwabe, D.~Stebila, and T.~Wiggers.
+\newblock Post-quantum {TLS} without handshake signatures.
+\newblock In \emph{Proceedings of the 2020 ACM SIGSAC Conference on Computer and Communications Security (CCS '20)}, pages 1461--1480, Nov. 2020.
+
+\bibitem{varda2013capnproto}
+K.~Varda.
+\newblock Cap'n Proto: Serialization protocol and capability-based {RPC} with promise pipelining.
+\newblock \url{https://capnproto.org/}, 2013.
+
+\bibitem{grpc2015}
+Google.
+\newblock {gRPC} over {HTTP/2} protocol specification.
+\newblock \url{https://github.com/grpc/grpc/blob/master/doc/PROTOCOL-HTTP2.md}, 2015.
+
+\bibitem{zapbenchmarks2026}
+ZAP Protocol Contributors.
+\newblock {ZAP} transport, serialization, and cross-node streaming benchmark suite.
+\newblock \url{https://github.com/zap-proto/benchmarks}, 2026.
+
+\end{thebibliography}
+\end{small}
+
+% ============================================================================
+\newpage
+\appendix
+\section{Reproducibility and Artifact Provenance}
+\label{app:repro}
+% ============================================================================
+
+All transport implementations, conformance tests, and benchmark harnesses referenced in this paper are publicly archived. No proprietary services or external cloud dependencies are required to reproduce any transport table or figure.
+
+\subsection{Repositories, Versions, and Study Identifiers}
+
+\begin{table}[!htbp]
+\centering
+\caption{Software artifacts, exact module versions, and commit provenance.}
+\label{tab:provenance}
+\resizebox{\textwidth}{!}{%
+\setlength{\tabcolsep}{5pt}
+\begin{tabular}{l l l}
+\toprule
+\textbf{Artifact} & \textbf{Version / Commit} & \textbf{Role} \\
+\midrule
+\texttt{github.com/zap-proto/go} & \texttt{d5979b7} & Initial Pure-PQ mTLS~1.3 loopback baseline \\
+\texttt{github.com/zap-proto/go} & \texttt{v1.9.8} (\texttt{82b9c3c}) & Pooled slabs + bulk TLS~1.3 record batching \\
+\texttt{github.com/zap-proto/go} & \texttt{v1.9.9} (\texttt{9e1af9cd}) & Leader-follower \texttt{writeLoop} coalescer (cross-node LAN) \\
+\texttt{github.com/zap-proto/go} & \texttt{v1.9.10} (\texttt{2212a01b}) & 256\,KiB framing, worker pool, \texttt{DialStripedPurePQ} \\
+\texttt{github.com/zap-proto/benchmarks} & \texttt{main} (\texttt{4e6bb4b}) & Public benchmark harnesses and \texttt{RESULTS.md} \\
+Go Toolchain & \texttt{go1.27.1} & Native \texttt{crypto/mldsa} + \texttt{tls.MLKEM1024} \\
+\texttt{google.golang.org/grpc} & \texttt{v1.86.0} & Classical TLS~1.3 HTTP/2 gRPC baseline \\
+\texttt{google.golang.org/protobuf} & \texttt{v1.36.12} & Generated Protobuf stubs for gRPC baseline \\
+\texttt{HdrHistogram-go} & \texttt{v1.4.0} & Thread-local latency histograms (1\,ns--60\,s, 3 sig figs) \\
+Hanzo Science Study Ledger & \texttt{vertical-agentic-cloud-vs-oss-2026-12} & Archived JSON telemetry and run manifests \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\subsection{Key Implementation Parameters}
+\begin{itemize}[leftmargin=1.5em, itemsep=1pt, topsep=3pt]
+  \item \texttt{zap.go}: \texttt{HeaderSize = 16}, \texttt{Magic = "ZAP\textbackslash x00"}, \texttt{Alignment = 8}.
+  \item \texttt{rpc/envelope.go}: \texttt{RequestHeaderSize = 44}, \texttt{ResponseHeaderSize = 36}, \texttt{MsgTypeRouterBase = 200}.
+  \item \texttt{transport/transport.go}: \texttt{maxFrame = 64\,MiB}, \texttt{maxInFlight = 256}, \texttt{tlsMaxRecord = 16\,KiB}, coalescing and read buffers (\texttt{writeCoalesceCap}, \texttt{readLoopBufSize}) = 256\,KiB, \texttt{frameBufPools} buckets $2^8\ldots 2^{22}$\,B, \texttt{maxConnCachedBuf = 2\,MiB}.
+  \item \texttt{transport/stream.go}: \texttt{maxStreamQueue = 8192}, \texttt{needWake}-gated buffered-1 \texttt{notify} channel.
+  \item \texttt{transport/tls.go}: \texttt{tcpSocketBufBytes = 4\,MiB}; \texttt{bufferedTLSReadSize} and \texttt{bufferedTLSWriteSize} = 256\,KiB; policy helpers \texttt{PurePQTLSConfig}, \texttt{VerifyPurePQTLSState}, and \texttt{IsPQCert}.
+  \item \texttt{transport/striped.go}: \texttt{DefaultLanes() = min(4, max(1, GOMAXPROCS))}; multi-lane entry points \texttt{DialStripedPurePQ} and \texttt{NewStripedPurePQPool}.
+\end{itemize}
+
+\subsection{Reproduction Commands}
+Pure-PQ mTLS~1.3 conformance, coalescing, striping, and loopback benchmarks in \texttt{zap-proto/go}:
+\begin{lstlisting}[language=bash, aboveskip=3pt, belowskip=3pt]
+git clone https://github.com/zap-proto/go.git && cd go
+go test -race -v ./transport -run "TestPurePQ|TestCoalesce|TestStriped|TestStream"
+go test -run=^$ -bench="BenchmarkPurePQ|BenchmarkStriped|BenchmarkStream" \
+  -benchmem -benchtime=1s -count=5 ./transport
+\end{lstlisting}
+Multi-protocol serialization and transport comparison suite:
+\begin{lstlisting}[language=bash, aboveskip=3pt, belowskip=3pt]
+git clone https://github.com/zap-proto/benchmarks.git && cd benchmarks
+make setup && make bench
+\end{lstlisting}
+
+\subsection{Cross-Node Statistical Protocol}
+
+Cross-node switched-LAN benchmarks execute between two physical Linux hosts (ARM64 client, x86\_64 server) with \texttt{GOMAXPROCS=4}, 500\,ms warmup discard, and $n=5$ timed trials of 1,500\,ms per cell. Confidence intervals use the exact Student-$t$ multiplier $t_{0.975,4} = 2.7764$. Cold connection storms disable TLS session resumption (\texttt{SessionTicketsDisabled: true}) and run 1,000 cold connections per trial (5,000 total per cell) with a 1-byte post-handshake ping/pong verifying mutual ML-DSA-65 client authentication. Open-loop tests schedule independent Poisson arrivals and record $t_{\text{complete}} - t_{\text{sched}}$ in thread-local HDR histograms merged across trials.
+
+\end{document}

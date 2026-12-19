@@ -117,5 +117,5 @@ See [INDEX.md](INDEX.md) for full catalogue of papers.
 2. **Modular sections**. Main .tex \input's `sections/NN-name.tex` files for easy editing.
 3. **Shared cover**. All papers use `\usepackage{shared/hanzocover}` and `\hanzocoverpage`.
 4. **Shared lstlang**. All papers use `\input{shared/lstlang}` after `\usepackage{listings}`.
-5. **No AI slop**. Technical, dense, citation-supported.
+5. **No AI slop**. Technical, dense, citation-supported. Follow [STYLE.md](STYLE.md).
 6. **One paper per concept**. Updates over time via versioning, not duplication.

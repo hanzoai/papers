@@ -2,7 +2,8 @@
 
 Hanzo's research papers: LaTeX sources at the repo root and in `zen/` and
 `defense/`, built to `pdfs/` by `make -k all`, indexed by `INDEX.md`, and the
-site at https://papers.hanzo.ai built from `site/`.
+site at https://papers.hanzo.ai built from `site/`. Editorial, structural, and
+statistical standards live in [STYLE.md](STYLE.md).
 
 ## How this ships
 

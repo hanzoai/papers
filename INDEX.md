@@ -145,6 +145,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `hanzo-unified-harness` | `hanzo-unified-harness/hanzo-unified-harness.tex` |
 | `hanzo-unified-tenant-cloud` | `hanzo-unified-tenant-cloud.tex` |
 | `hanzo-vector-search` | `hanzo-vector-search.tex` |
+| `hanzo-vertical-agentic-cloud` | `hanzo-vertical-agentic-cloud/hanzo-vertical-agentic-cloud.tex` |
 | `hanzo-webhooks` | `hanzo-webhooks/hanzo-webhooks.tex` |
 | `hanzod-attested-compute` | `hanzod-attested-compute.tex` |
 | `hip-0302-replicate` | `hip-0302-replicate/hip-0302-replicate.tex` |
@@ -263,4 +264,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 258 papers
+**Total**: 259 papers

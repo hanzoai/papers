@@ -1,146 +1,144 @@
-\documentclass[11pt]{article}
-\usepackage[margin=1in]{geometry}
+\documentclass[11pt,letterpaper]{article}
+
+% Toggle \arxivtrue for standalone arXiv submission (omits Hanzo cover page
+% and shared/hanzocover dependency).
+\newif\ifarxiv
+\arxivfalse
+
+\ifarxiv
+  \usepackage[margin=0.85in, headheight=19pt]{geometry}
+\else
+  \usepackage{shared/hanzocover}
+\fi
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
 \usepackage{booktabs}
 \usepackage{amsmath}
 \usepackage{graphicx}
 \usepackage{xcolor}
-\usepackage{hyperref}
-\hypersetup{colorlinks=true, linkcolor=blue, urlcolor=blue, citecolor=blue}
+\usepackage{fancyhdr}
 \usepackage{enumitem}
+\usepackage{hyperref}
 
-\title{\textbf{Edge LLM Inference Across Commodity Accelerators:\\
-Measured AMD, NVIDIA, and Apple Performance, and\\
-hanzo-engine at llama.cpp Decode Parity on Every Backend}}
-\author{Hanzo AI --- hanzo-engine technical white paper, 05}
-\date{Measurement pass: 2026-06-17}
+% --- Color Palette (Monochrome Eames-Minimal, Print & Screen Safe) ---
+\definecolor{hanzoInk}{HTML}{000000}
+\definecolor{hanzoMid}{HTML}{475569}
+\definecolor{ossSlate}{HTML}{94A3B8}
+\definecolor{borderGray}{HTML}{CBD5E1}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=hanzoInk,
+  citecolor=hanzoMid,
+  urlcolor=hanzoInk,
+  pdftitle={Edge LLM Inference Across Commodity Accelerators: Measured AMD, NVIDIA, and Apple Performance},
+  pdfauthor={Hanzo AI Research}
+}
+
+\ifarxiv\else
+  \geometry{margin=0.85in, headheight=19pt}
+\fi
+\emergencystretch=2em
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{ossSlate}\textsc{Edge LLM Inference Across Commodity Accelerators}}
+\fancyhead[R]{\footnotesize\color{ossSlate}\texttt{papers.hanzo.ai}}
+\fancyfoot[C]{\footnotesize\color{ossSlate}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{borderGray}\leaders\hrule height \headrulewidth\hfill}}
+
+\title{Edge LLM Inference Across Commodity Accelerators}
+\author{Hanzo AI Research}
+\date{June 2026}
 
 \begin{document}
-\maketitle
+
+\ifarxiv\else
+  \hanzocoverpage
+  \setcounter{page}{1}
+\fi
+
+% --- Academic Title Block (arXiv-ready) ---
+\thispagestyle{plain}
+\begin{center}
+  {\LARGE\bfseries\color{hanzoInk} Edge LLM Inference Across Commodity Accelerators}\\[6pt]
+  {\normalsize\color{hanzoMid} Measured AMD, NVIDIA, and Apple Performance for \texttt{hanzo-engine} and \texttt{llama.cpp}}\\[10pt]
+  {\large Hanzo AI Research}\\[2pt]
+  {\small\texttt{research@hanzo.ai}}\\[4pt]
+  {\small\color{ossSlate} June 2026}
+\end{center}
+
+\vspace{6pt}
 
 \begin{abstract}
-This paper reports \emph{measured} single-GPU inference performance for one model
-(\textbf{Qwen3-8B-Q8\_0}) across three commodity edge accelerators --- AMD Ryzen AI Max+ 395
-``Strix Halo'' (Radeon 8060S iGPU, gfx1151), NVIDIA GB10 ``Grace Blackwell'' (sm\_121), and
-Apple M4 Max --- comparing \textbf{hanzo-engine} against \texttt{llama.cpp} on each, same model,
-same metric (512-token prefill throughput \texttt{pp512}; single-stream decode throughput).
-Every number here is measured on the named machine; AMD figures are carried from companion
-paper~01 (measured 2026-06-08), NVIDIA and Apple figures were measured fresh on 2026-06-17.
-We find two things, both with the numbers to back them. First, \textbf{hanzo-engine reaches
-decode parity with \texttt{llama.cpp} on all three backends} (0.98$\times$/1.04$\times$/0.99$\times$),
-while prefill trails by a consistent, backend-dependent margin (0.76--0.91$\times$). Second,
-\textbf{the fastest edge box flips with the workload}: NVIDIA GB10 wins prefill (compute-bound),
-Apple M4 Max wins decode by $\approx$2.5$\times$ (bandwidth-bound), and the GB10's Blackwell
-decode path is the slowest of the three despite the strongest prefill. We are explicit about
-what is \emph{not} here: a single model at a single quant, single-stream, no batching/serving
-sweep, and AMD not re-run on this pass. Numbers that are projections or microbenchmarks are
-labelled as such; there are none we invented.
+\noindent We measure single-GPU language model inference for one quantized model (Qwen3-8B-Q8\_0) across three commodity unified-memory accelerators---AMD Ryzen AI Max+ 395 ``Strix Halo'' (Radeon 8060S iGPU, \texttt{gfx1151}), NVIDIA GB10 ``Grace Blackwell'' (\texttt{sm\_121}), and Apple M4 Max---comparing \texttt{hanzo-engine} against \texttt{llama.cpp} under identical model files and metrics (512-token prefill \texttt{pp512} and single-stream decode). Two empirical results emerge. First, \texttt{hanzo-engine} reaches decode parity with \texttt{llama.cpp} across all three backends ($0.98\times$ on AMD, $1.04\times$ on NVIDIA, and $0.99\times$ on Apple), while prefill trails by a backend-dependent margin ($0.76$--$0.91\times$). Second, the fastest hardware platform reverses by execution regime: NVIDIA GB10 leads compute-bound prefill ($2155$ tok/s), whereas Apple M4 Max leads memory-bandwidth-bound decode ($50.4$ tok/s, roughly $2.5\times$ the GB10's $19.6$ tok/s), leaving the strongest prefill accelerator slowest at single-stream decode. We also document a cross-backend numerical stability finding where bf16 CUDA flash-attention-2 induces token repetition on Qwen3-8B-Q4\_K\_M while eager CUDA-core attention remains coherent. Scope is limited to single-stream evaluation of one 8B Q8\_0 model (plus 4B reference numbers) without batching or concurrency evaluations.
 \end{abstract}
 
-\section{Why these three boxes}
-The thesis of the edge-inference program is that the interesting target is not a datacenter
-H100 but a \emph{commodity box a customer already owns}: a unified-memory APU, a small
-Grace-Blackwell dev kit, or a MacBook. All three share LPDDR-class unified memory (no discrete
-VRAM tier to hide behind), which makes decode --- a pure streaming read of every weight per
-token --- brutally honest: decode throughput is memory bandwidth divided by model bytes, full
-stop. Prefill, by contrast, is a compute-bound GEMM on the matrix/tensor cores. A backend can
-win one regime and lose the other; this paper shows exactly that.
+\vspace{4pt}
 
-\paragraph{Hardware (as measured).}
+\section{Introduction}
+Much edge inference targets commodity hardware already available to practitioners rather than datacenter GPUs: a unified-memory APU, a compact Grace-Blackwell workstation, or an Apple-silicon laptop. All three platforms share LPDDR-class unified memory with no discrete VRAM tier, making single-stream decode---which streams every weight once per generated token---directly governed by sustained memory bandwidth divided by resident model bytes. Prefill, by contrast, is a compute-bound GEMM on matrix or tensor cores. Consequently, an accelerator can lead one regime while trailing in the other.
+
+This study asks two questions: (1) how do three commodity unified-memory architectures trade off prefill versus decode throughput on the same quantized model, and (2) can a single multi-backend Rust inference binary (\texttt{hanzo-engine}) match vendor-tuned \texttt{llama.cpp} decode throughput across all three vendors?
+
+\paragraph{Hardware evaluated.}
 \begin{itemize}[noitemsep]
-  \item \textbf{AMD Strix Halo} --- Radeon 8060S iGPU, gfx1151 (RDNA3.5), 40 CU, native
-        Windows + ROCm 7.1; measured streaming bandwidth $\approx$231 GB/s (paper~01).
-  \item \textbf{NVIDIA GB10} --- Grace-Blackwell, sm\_121, CUDA 13, 121 GB unified; Linux aarch64.
-  \item \textbf{Apple M4 Max} --- 137 GB unified, Metal; \texttt{llama.cpp} via the \texttt{BLAS,MTL} backend.
+  \item \emph{AMD Strix Halo:} Radeon 8060S iGPU, \texttt{gfx1151} (RDNA3.5), 40 CU, native Windows with ROCm 7.1; measured streaming bandwidth $\approx 231$ GB/s (carried from our ROCm study, measured 2026-06-08).
+  \item \emph{NVIDIA GB10:} Grace-Blackwell, \texttt{sm\_121}, CUDA 13, 121 GB unified memory, Linux \texttt{aarch64} (measured 2026-06-17).
+  \item \emph{Apple M4 Max:} 137 GB unified memory, Metal; \texttt{llama.cpp} via the \texttt{BLAS,MTL} backend (measured 2026-06-17).
 \end{itemize}
 
-\section{Method}
-One model throughout: \textbf{Qwen3-8B-Q8\_0} (36 layers, $n_\text{embd}$ 4096, $n_\text{ff}$ 12288,
-32 query / 8 KV heads, head dim 128; $\approx$8.11 GiB resident). The 8-bit quant is the honest
-``no accuracy excuse'' point --- it is the largest of the common quants, so decode is
-bandwidth-bound and the comparison is purely about kernel/streaming efficiency, not about a
-cheaper format hiding a slower engine.
+\section{Methodology}
+We evaluate one primary model throughout: Qwen3-8B-Q8\_0 (36 layers, $n_\text{embd}=4096$, $n_\text{ff}=12288$, 32 query / 8 KV heads, head dim 128; $\approx 8.11$ GiB resident). Using 8-bit quantization avoids low-bit accuracy compromises while keeping decode strictly bandwidth-bound, isolating kernel and streaming efficiency.
 
 \begin{itemize}[noitemsep]
-  \item \textbf{Prefill} = \texttt{pp512}: tokens/s processing a 512-token prompt (compute-bound GEMM).
-  \item \textbf{Decode} = single-stream token generation, tokens/s (bandwidth-bound mat-vec).
-        For \texttt{llama.cpp} this is \texttt{tg128}; for hanzo-engine it is the bench command's
-        128-token decode at depth 4. Both are single-stream token-generation rates at shallow
-        KV-cache depth, treated as comparable decode throughput (not identical-length runs).
-  \item All layers forced resident on the accelerator (\texttt{-ngl 99} for \texttt{llama.cpp};
-        hanzo auto-maps all 36 layers to the GPU). \emph{This matters}: on a unified-memory box the
-        device mapper can misread shared RAM and silently offload layers to the CPU, which tanks
-        decode and invalidates the comparison.
-  \item hanzo-engine built \texttt{--release} on each box (the NVIDIA binary was rebuilt release for
-        this pass; a debug build is not a fair number). \texttt{llama.cpp} is the stock HIP/CUDA/Metal build.
+  \item \emph{Prefill (\texttt{pp512}):} tokens/s processing a 512-token prompt (compute-bound GEMM).
+  \item \emph{Decode:} single-stream token generation in tokens/s (bandwidth-bound matvec). For \texttt{llama.cpp} this is \texttt{tg128}; for \texttt{hanzo-engine} it is the benchmark command's 128-token decode at depth 4. Both measure single-stream generation at shallow KV-cache depth.
+  \item \emph{Full GPU residency:} all 36 layers are forced resident on the accelerator (\texttt{-ngl 99} for \texttt{llama.cpp}; automatic full-GPU mapping in \texttt{hanzo-engine}). On unified-memory systems, misconfigured memory detection can silently offload layers to the CPU and invalidate decode measurements.
+  \item \emph{Builds:} \texttt{hanzo-engine} compiled with \texttt{--release} on each host (git \texttt{8c50abb32}); \texttt{llama.cpp} uses stock HIP, CUDA, and Metal builds. Each NVIDIA and Apple entry reports best-of-3 timed iterations after one warmup without a collected variance estimate.
 \end{itemize}
 
 \section{Results}
 \begin{table}[h]
 \centering
-\caption{Qwen3-8B-Q8\_0, single GPU. Prefill = \texttt{pp512} t/s; Decode = single-stream t/s.
-AMD from paper~01 (2026-06-08); NVIDIA + Apple measured 2026-06-17.}
+\caption{Qwen3-8B-Q8\_0, single GPU. Prefill = \texttt{pp512} t/s; Decode = single-stream t/s. AMD figures carried from the ROCm study (2026-06-08); NVIDIA and Apple measured 2026-06-17.}
+\label{tab:main}
 \begin{tabular}{l rr c rr c}
 \toprule
 & \multicolumn{3}{c}{\textbf{Prefill (t/s)}} & \multicolumn{3}{c}{\textbf{Decode (t/s)}}\\
 \cmidrule(lr){2-4}\cmidrule(lr){5-7}
-Backend & llama.cpp & hanzo & ratio & llama.cpp & hanzo & ratio\\
+\textbf{Backend} & \textbf{llama.cpp} & \textbf{hanzo} & \textbf{ratio} & \textbf{llama.cpp} & \textbf{hanzo} & \textbf{ratio}\\
 \midrule
-AMD Strix Halo (gfx1151) & 1176 & 1012 & 0.86$\times$ & 25.0 & 24.5 & 0.98$\times$\\
-NVIDIA GB10 (sm\_121)     & 2155 & 1630 & 0.76$\times$ & 19.6 & 20.3 & \textbf{1.04$\times$}\\
-Apple M4 Max (Metal)      &  873 &  792 & 0.91$\times$ & 50.4 & 49.9 & 0.99$\times$\\
+AMD Strix Halo (\texttt{gfx1151}) & 1176 & 1012 & 0.86$\times$ & 25.0 & 24.5 & 0.98$\times$\\
+NVIDIA GB10 (\texttt{sm\_121})    & 2155 & 1630 & 0.76$\times$ & 19.6 & 20.3 & 1.04$\times$\\
+Apple M4 Max (Metal)              &  873 &  792 & 0.91$\times$ & 50.4 & 49.9 & 0.99$\times$\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\noindent Two cross-cutting facts fall straight out of the table.
+Three findings follow from Table~\ref{tab:main} and cross-backend verification.
 
-\paragraph{1. The fastest box depends on the workload.}
-On \emph{prefill}, NVIDIA GB10 leads (2155 t/s, $1.8\times$ the APU, $2.5\times$ the M4 Max) ---
-the Blackwell tensor cores dominate the compute-bound GEMM. On \emph{decode}, the order inverts
-completely: \textbf{Apple M4 Max wins at 50.4 t/s}, about $2\times$ the Strix Halo and
-$2.5\times$ the GB10. Decode is bandwidth-bound, and the M4 Max's wide unified memory
-($\approx$50.4 t/s $\times$ 8.04 GB of weights $\approx$ 405 GB/s effective) simply moves weights faster.
-Strikingly, the \textbf{GB10 --- the strongest prefill box --- is the \emph{slowest} at decode}
-($\approx$19.6 t/s $\Rightarrow$ $\approx$160 GB/s effective): its LPDDR bandwidth and the
-current \texttt{llama.cpp} Blackwell decode kernels leave it bandwidth-starved. A prompt-heavy /
-RAG workload prefers the GB10; an interactive chat / long-generation workload prefers the M4 Max.
-This is the central practical result for choosing edge hardware.
+\paragraph{1. The fastest accelerator depends on the workload.}
+On prefill, NVIDIA GB10 leads ($2155$ t/s, $1.8\times$ the APU and $2.5\times$ the M4 Max), reflecting Blackwell tensor-core throughput on compute-bound GEMMs. On decode, the ranking inverts: Apple M4 Max leads at $50.4$ t/s, roughly $2\times$ the Strix Halo and $2.5\times$ the GB10. Because decode is bandwidth-bound, the M4 Max's wider unified memory ($\approx 50.4\text{ t/s} \times 8.04\text{ GB} \approx 405\text{ GB/s}$ derived effective bandwidth) dominates weight streaming. Conversely, the GB10---fastest on prefill---is slowest on decode ($\approx 19.6\text{ t/s} \Rightarrow \approx 160\text{ GB/s}$ derived effective bandwidth) due to LPDDR bandwidth and current Blackwell decode kernel limits. Prompt-heavy and retrieval-ingestion workloads therefore favor the GB10, while interactive chat and long-generation workloads favor the M4 Max.
 
-\paragraph{2. hanzo-engine is at decode parity with \texttt{llama.cpp} everywhere.}
-hanzo's decode is 0.98$\times$, 1.04$\times$, and 0.99$\times$ of \texttt{llama.cpp} on AMD,
-NVIDIA, and Apple respectively. We read all three as parity: these are best-of-3 single-stream
-runs (one warmup) without a collected variance estimate, so the GB10's $1.04\times$ is within
-run-to-run noise, not a measured win.
-Since decode is the bandwidth wall, this says hanzo's per-format decode mat-vec is streaming at
-the hardware ceiling on all three backends. Prefill trails by 0.76--0.91$\times$: smallest on
-Metal (0.91$\times$) and largest on NVIDIA (0.76$\times$), where \texttt{llama.cpp}'s CUDA GEMM
-is most heavily tuned. The prefill gap is real engineering work (matrix-core GEMM scheduling),
-not a rounding error --- the same honest conclusion paper~01 reached on AMD.
+\paragraph{2. \texttt{hanzo-engine} achieves decode parity across all three backends.}
+Decode ratios relative to \texttt{llama.cpp} are $0.98\times$, $1.04\times$, and $0.99\times$ on AMD, NVIDIA, and Apple respectively. Because NVIDIA and Apple runs are best-of-3 single-stream trials (one warmup) without variance estimates, we treat all three as parity rather than claiming the GB10's $1.04\times$ as a statistically established win. Reaching parity on all three platforms indicates that the per-format decode matvec saturates hardware bandwidth across vendors. Prefill trails at $0.76$--$0.91\times$, smallest on Metal ($0.91\times$) and largest on NVIDIA ($0.76\times$), where \texttt{llama.cpp}'s CUDA GEMM is heavily tuned. Closing the prefill gap requires backend-specific matrix-core scheduling work.
 
-\paragraph{4. A cross-backend \emph{correctness} finding: attention kernel choice, not just speed.}
-Speed parity is not the only cross-backend variable --- numerical \emph{behaviour} is too, and it
-bites hardest where the kernels differ most. Qwen3-8B-Q4\_K\_M generates coherently on Metal and
-under an eager attention on CUDA, but \emph{collapses into token repetition} under CUDA
-flash-attention-2 (byte-identical weights, same sampler; only the attention kernel differs). We
-traced it to the reduced-precision $P\!\cdot\!V$ tensor-core matmul and, by an exhaustive
-proved-by-build precision ladder (bf16 $\to$ f16 $\to$ f32-class split-$P$, each verified on the
-running model), showed that raising precision only \emph{moves} the repetition attractor rather than
-clearing it: the fused low-precision path and a numerically-f32 path are mutually exclusive on tensor
-cores, so the stable attention \emph{is} the eager (CUDA-core, f32) kernel. The shipped fix routes
-bf16 CUDA attention to eager --- coherent in production, with the only cost being long-context
-prefill (short prompts and all decode are unaffected). The lesson generalizes the paper's thesis:
-a multi-backend engine must hold one \emph{numerically-vetted} implementation per operation, because
-``the same op, a different kernel per backend'' is a correctness hazard, not merely a perf one. (The
-full bisection is paper~06, \S\,``A correctness boundary''.)
+\paragraph{3. Cross-backend numerical behavior: attention kernel choice affects correctness.}
+Cross-backend portability involves numerical behavior as well as throughput. On Qwen3-8B-Q4\_K\_M, generation is coherent on Metal and under eager CUDA attention, but collapses into token repetition under CUDA flash-attention-2 with byte-identical weights and identical sampling parameters. Tracing the defect to the reduced-precision $P\!\cdot\!V$ tensor-core matmul across a precision ladder (bf16 $\to$ f16 $\to$ f32-class split-$P$, each tested on the running model) showed that raising precision shifts the repetition attractor without eliminating it: fused low-precision tensor-core attention and numerically f32 eager attention do not coincide here. Routing bf16 CUDA attention to the eager (CUDA-core, f32) kernel restored coherent output, at the cost of slower long-context prefill while leaving short prompts and decode unaffected. Multi-backend engines therefore require numerically vetted operator defaults across backends, not solely throughput tuning.
 
-\section{The edge/commodity angle: smaller models}
-For latency-sensitive on-device use the 4B tier is the sweet spot. Measured \texttt{llama.cpp}
-(2026-06-17), Qwen3-4B-Q8\_0:
+\section{Smaller Models at the Edge}
+For latency-sensitive on-device deployments, 4B models offer higher interactive rates. Measured \texttt{llama.cpp} throughput on Qwen3-4B-Q8\_0 (2026-06-17, $3.98$ GiB resident) is shown in Table~\ref{tab:4b}.
+
 \begin{table}[h]
 \centering
+\caption{Reference \texttt{llama.cpp} throughput on Qwen3-4B-Q8\_0, single GPU (2026-06-17).}
+\label{tab:4b}
 \begin{tabular}{l rr}
 \toprule
-Backend & Prefill pp512 (t/s) & Decode (t/s)\\
+\textbf{Backend} & \textbf{Prefill pp512 (t/s)} & \textbf{Decode (t/s)}\\
 \midrule
 NVIDIA GB10 & 3913 & 36.0\\
 Apple M4 Max & 1492 & 85.3\\
@@ -148,94 +146,55 @@ Apple M4 Max & 1492 & 85.3\\
 \end{tabular}
 \end{table}
 
-\noindent The same pattern holds and sharpens: the M4 Max decodes the 4B at \textbf{85 t/s}
-(comfortably real-time interactive), while the GB10 again leads prefill (3913 t/s) but trails
-decode (36 t/s). Decode scales roughly inversely with model bytes (4B Q8 is $\approx$0.49$\times$
-the 8B's bytes; M4 Max decode rises $50.4\to85.3$, $\approx$1.7$\times$), confirming the
-bandwidth-bound model.
+The same regime split sharpens at 4B: Apple M4 Max decodes at $85.3$ t/s while NVIDIA GB10 leads prefill at $3913$ t/s and decodes at $36.0$ t/s. Decode scales roughly inversely with model size (4B Q8\_0 is $\approx 0.49\times$ the 8B byte footprint; M4 Max decode rises $50.4 \to 85.3$ t/s, $\approx 1.7\times$), consistent with the bandwidth-bound model.
 
-\section{Ported vs.\ novel; feasible vs.\ aspirational}
-Consistent with paper~01, we separate what we copied from what is ours, and what is shipping from
-what is roadmap.
+\section{Ported versus Novel Components}
+We separate ported foundations from novel infrastructure and completed work from open engineering:
 \begin{itemize}[noitemsep]
-  \item \textbf{Ported (deliberately):} the \texttt{mul\_mat\_q} integer-matrix-core prefill design
-        and the GGUF block formats follow \texttt{llama.cpp}/\texttt{ggml}; the Metal path uses
-        Apple's BLAS/MPS primitives as \texttt{llama.cpp} does.
-  \item \textbf{Novel (hanzo):} the unified 1-bit-to-8-bit quant compute core (one kernel family
-        serving the whole quant zoo, bit-exact vs the CPU reference), and a single multi-backend
-        engine (CUDA/ROCm/Metal/Vulkan/CPU) behind one model loader, so the \emph{same} build runs
-        every backend above. The cross-backend decode parity is evidence the core is not over-fit
-        to one vendor.
-  \item \textbf{FEASIBLE-now:} closing the NVIDIA prefill gap (0.76$\to$$\sim$0.9$\times$) via
-        Blackwell-tuned GEMM tiles; a Blackwell decode kernel to lift the GB10 off its
-        $\approx$160 GB/s effective floor.
-  \item \textbf{ASPIRATIONAL:} beating \texttt{llama.cpp} prefill on any of these boxes; batched /
-        multi-stream serving throughput (this paper is single-stream only).
+  \item \emph{Ported:} the \texttt{mul\_mat\_q} integer-matrix-core prefill design and GGUF block formats follow \texttt{llama.cpp}/\texttt{ggml}; the Metal path uses Apple BLAS/MPS primitives similarly to \texttt{llama.cpp}.
+  \item \emph{Novel:} the unified 1-bit-to-8-bit quantization compute core (bit-exact against the CPU reference) and a single multi-backend engine (CUDA, ROCm, Metal, Vulkan, CPU) behind one model loader, allowing one codebase to reach decode parity across three hardware vendors.
+  \item \emph{Near-term engineering:} closing the NVIDIA prefill gap ($0.76\times \to \sim 0.9\times$) via Blackwell-tuned GEMM tiles, and tuning Blackwell decode kernels to lift the GB10 above its $\approx 160$ GB/s effective decode rate.
+  \item \emph{Longer-term work:} exceeding \texttt{llama.cpp} prefill on these devices and evaluating batched multi-stream serving throughput.
 \end{itemize}
 
-\section{What this paper does \emph{not} claim}
-Single model (Qwen3-8B-Q8\_0) at a single quant; single-stream decode (no concurrency/batching
-sweep); \texttt{pp512}/128-token decode only (no long-context or KV-pressure regime); AMD numbers
-carried from paper~01 rather than re-measured on this pass; and \texttt{llama.cpp} taken as the
-stock build (not re-tuned per box). Accuracy is not evaluated here --- Q8\_0 is bit-faithful to
-the reference, but no task-quality numbers are claimed. Everything reported is a measured
-throughput on the named hardware; where a figure is derived (effective GB/s) it is computed from
-the measured t/s and the model byte count, and labelled.
+\section{Limitations}
+This study evaluates a single primary model (Qwen3-8B-Q8\_0) at one quantization level under single-stream execution without concurrency or batching evaluations. Only \texttt{pp512} and 128-token shallow-context decode are measured; long-context KV-cache pressure is untested. AMD numbers are carried from our 2026-06-08 ROCm campaign rather than re-measured on 2026-06-17, and \texttt{llama.cpp} is evaluated with stock builds. Trial counts are small ($n=3$ best-of-3 after one warmup) without confidence intervals, so small differences such as $1.04\times$ cannot be distinguished from run-to-run variance. Task accuracy is not evaluated; Q8\_0 is bit-faithful to the reference dequantization. Derived effective bandwidth figures are explicitly marked as computed from measured tokens/s times model byte count.
 
-\section{Deployment guidance (for practitioners)}
-The measurements translate into a concrete routing rule for anyone running models on hardware they
-own:
+\section{Deployment Guidance}
+Table~\ref{tab:guidance} summarizes hardware selection based on the measured workload split.
+
 \begin{table}[h]
 \centering
+\caption{Hardware routing guidance for single-stream 8B Q8\_0 workloads on commodity unified-memory systems.}
+\label{tab:guidance}
 \begin{tabular}{l l l}
 \toprule
-Workload & Best commodity box & Why\\
+\textbf{Workload} & \textbf{Best commodity box} & \textbf{Reason}\\
 \midrule
-RAG / long prompts / doc ingest & NVIDIA GB10 & prefill-bound; 2155 t/s, $1.8$--$2.5\times$ the others\\
-Interactive chat / agents / long gen & Apple M4 Max & decode-bound; 50 t/s, $\approx2.5\times$ the GB10\\
-Mixed / cost-first / "runs anything" & AMD Strix Halo APU & cheapest unified box; competitive both regimes\\
+RAG / long prompts / doc ingest & NVIDIA GB10 & prefill-bound; 2155 t/s, $1.8$--$2.5\times$ others\\
+Interactive chat / agents / long gen & Apple M4 Max & decode-bound; 50.4 t/s, $\approx 2.5\times$ GB10\\
+Mixed / cost-sensitive deployment & AMD Strix Halo APU & balanced across both regimes\\
 \bottomrule
 \end{tabular}
 \end{table}
 
-\noindent Two operational points matter as much as the raw numbers. \textbf{(a) One binary, every
-backend.} The same hanzo-engine build runs CUDA, ROCm, Metal, Vulkan, and CPU behind one model
-loader --- there is no per-vendor inference stack to maintain, no rewrite to move a workload from a
-Mac to a GB10 to an APU mini-PC. \textbf{(b) Commodity economics.} All three boxes are
-consumer/prosumer hardware (a Mac, a small Grace-Blackwell dev kit, an APU mini-PC), not datacenter
-GPUs, yet they run an 8B model at interactive decode and 800--2150 t/s prefill --- the edge is
-genuinely viable, and the cheapest box (the APU) is within $\sim$2$\times$ of the others on both axes.
+Two operational observations accompany these figures. First, maintaining a single multi-backend binary across CUDA, ROCm, Metal, Vulkan, and CPU avoids maintaining separate per-vendor inference stacks when moving workloads across hardware. Second, consumer and prosumer unified-memory hardware delivers interactive 8B decode ($20$--$50$ t/s) and $792$--$2155$ t/s prefill without datacenter GPUs.
 
-\section{Related work and contribution}
-\texttt{llama.cpp} is the de-facto standard for edge/commodity LLM inference and is our baseline
-throughout. Most published edge numbers, however, are either single-vendor (one GPU family) or
-single-engine; cross-vendor comparisons typically vary both hardware \emph{and} software at once.
-Our contribution is a controlled measurement: \emph{same} model, \emph{same} quant, \emph{same}
-metric, the \emph{same} two engines, across three vendors --- which isolates hardware from software
-and surfaces the workload-dependent hardware optimum (prefill$\to$NVIDIA, decode$\to$Apple) and the
-fact that a single portable engine reaches decode parity with the hand-tuned baseline on all of them.
+\section{Related Work and Conclusion}
+\texttt{llama.cpp} is the standard baseline for commodity LLM inference. Published edge benchmarks frequently vary hardware and software simultaneously across single-vendor reports. Holding the model, quantization format, metrics, and both engines fixed across three vendors isolates hardware trade-offs from software differences.
 
-\section{Conclusion}
-On commodity unified-memory accelerators, hanzo-engine delivers \texttt{llama.cpp}-class decode
-(parity on AMD, NVIDIA, and Apple) from one multi-backend build, with a known and bounded prefill
-gap. The more actionable result for anyone deploying at the edge is the workload split: buy/route
-to \textbf{NVIDIA for prefill-heavy} pipelines and \textbf{Apple silicon for decode-heavy /
-interactive} ones --- and do not assume the most expensive box wins decode, because here it loses.
+On commodity unified-memory accelerators, \texttt{hanzo-engine} reaches \texttt{llama.cpp} decode parity on AMD ($0.98\times$), NVIDIA ($1.04\times$), and Apple ($0.99\times$) from one multi-backend build, with a bounded prefill gap ($0.76$--$0.91\times$). For practitioners deploying locally, the primary hardware decision follows the regime split: prioritize NVIDIA GB10 for prefill-dominated pipelines and Apple M4 Max for decode-dominated interactive generation.
 
 \appendix
 \section{Reproducibility}
-\textbf{Hardware.} AMD Ryzen AI Max+ 395 ``Strix Halo'' (Radeon 8060S, gfx1151, 40 CU, $\approx$231 GB/s,
-native Windows + ROCm 7.1); NVIDIA GB10 (Grace-Blackwell, sm\_121, CUDA 13, 121 GB unified, Linux
-aarch64); Apple M4 Max (137 GB unified, Metal / \texttt{BLAS,MTL}).\\
-\textbf{Software.} \texttt{llama.cpp} stock HIP/CUDA/Metal builds; hanzo-engine built \texttt{--release}
-per box (git \texttt{8c50abb32}). Measurement passes: AMD 2026-06-08 (paper~01), NVIDIA + Apple 2026-06-17.\\
-\textbf{Models.} \texttt{Qwen3-8B-Q8\_0} (8.11 GiB) and \texttt{Qwen3-4B-Q8\_0} (3.98 GiB), GGUF, from the
-public Qwen3 releases.\\
-\textbf{Commands.} Baseline: \texttt{llama-bench -m <model>.gguf -ngl 99 -p 512 -n 128}. hanzo:
-\texttt{hanzo bench auto -m <dir> --format gguf -f <model>.gguf} (512-token prefill, 128-token decode,
-1 warmup + 3 timed iterations).\\
-\textbf{Protocol.} All layers resident on the accelerator (\texttt{-ngl 99} / hanzo auto-map of all 36
-layers), single stream, quiet GPU. Effective bandwidth figures are derived as (decode t/s)\,$\times$\,(model
-bytes) and labelled as derived, not measured directly.
+\paragraph{Hardware.} AMD Ryzen AI Max+ 395 ``Strix Halo'' (Radeon 8060S, \texttt{gfx1151}, 40 CU, $\approx 231$ GB/s, native Windows + ROCm 7.1); NVIDIA GB10 (Grace-Blackwell, \texttt{sm\_121}, CUDA 13, 121 GB unified, Linux \texttt{aarch64}); Apple M4 Max (137 GB unified, Metal / \texttt{BLAS,MTL}).
+
+\paragraph{Software.} Stock HIP, CUDA, and Metal builds of \texttt{llama.cpp}; \texttt{hanzo-engine} built with \texttt{--release} per host (git \texttt{8c50abb32}). Measurement dates: AMD 2026-06-08, NVIDIA and Apple 2026-06-17.
+
+\paragraph{Models.} Public GGUF releases \texttt{Qwen3-8B-Q8\_0} ($8.11$ GiB) and \texttt{Qwen3-4B-Q8\_0} ($3.98$ GiB).
+
+\paragraph{Commands.} Baseline: \texttt{llama-bench -m <model>.gguf -ngl 99 -p 512 -n 128}. Hanzo: \texttt{hanzo bench auto -m <dir> --format gguf -f <model>.gguf} (512-token prefill, 128-token decode, 1 warmup + 3 timed iterations).
+
+\paragraph{Protocol.} All 36 layers resident on the accelerator, single stream, quiet GPU. Effective bandwidth figures are derived as $(\text{decode t/s}) \times (\text{model bytes})$.
 
 \end{document}

@@ -158,6 +158,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `native-object-store-vfs` | `native-object-store-vfs.tex` |
 | `ntt-transform` | `ntt-transform/ntt-transform.tex` |
 | `pq-native-zap` | `pq-native-zap/main.tex` |
+| `quasar-unified-ha` | `quasar-unified-ha/quasar-unified-ha.tex` |
 | `refutation-driven-perf` | `refutation-driven-perf.tex` |
 | `residency` | `residency/residency.tex` |
 | `retrofit` | `retrofit/retrofit.tex` |
@@ -262,4 +263,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 257 papers
+**Total**: 258 papers

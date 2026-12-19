@@ -40,6 +40,18 @@ export const siteConfig: SiteConfig = {
   logo: '/logos/hanzo-logo.svg',
   papers: [
     {
+      id: 'hanzo-vertical-agentic-cloud',
+      title: 'Hanzo Vertical Agentic Cloud',
+      subtitle: 'Post-Quantum ZAP Transport, Zero-Trust Secretless Isolation, and Linear O(N) Control-Plane Economics (v3)',
+      abstract: 'Empirical architecture and benchmark evaluation of Hanzo\'s zero-internal-gRPC/JSON vertical cloud stack — unifying Quasar consensus and 100% of live AI, egress, control, and data planes over ZAP Pure-PQ mTLS 1.3 (ML-KEM-1024 + ML-DSA-65). Across v1.9.8–v1.9.10, ZAP sweeps gRPC 8/8 on loopback (1.47×–3.88× faster, 55×–118× fewer allocs), hits 79,850 RPS and 2.43M tok/s cross-node (v1.9.9), and reaches 360k req/s / 8.32M tok/s on striped loopback (v1.9.10). In cross-node AI gateway benchmarks (4 vCPU / 4 GiB, 5 trials), draining the trailing FrameEnd and adopting ALPN zap-stream/1 raised full-stack throughput 12.74×–13.78× (C=64) and 10.55×–11.83× (C=256): Hanzo Egress reaches 935.5k tok/s paced and 1,513,265 tok/s unpaced (above plaintext Envoy+gRPC at 477.7k / 1,438,927), and the two-hop Full Stack delivers 4.83× throughput and 81.2× lower p99 than the 4-service Centaur stack with 0 vs. 7–11 plaintext keys. On the cross-host data plane, Pure-PQ S3 wins all 9 PUT cells vs. MinIO (1.38×–19.17×; 1.75× on 4 KiB GET C=64) while PubSub trails NATS at 256 B C=16/64 (0.51×–0.61×). All 8 layers on 1 server deliver 6.50× lower idle RAM (818 vs. 5,313 MiB), 5.00× higher TPS/GiB, 3.28×–5.39× faster AI streaming, and 4/4 vs. 0/4 security.',
+      pdfUrl: '/pdfs/hanzo-vertical-agentic-cloud.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-vertical-agentic-cloud/hanzo-vertical-agentic-cloud.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-12-19',
+      authors: ['Zach Kelling', 'Hanzo AI Research'],
+      tags: ['Cloud', 'Post-Quantum', 'ZAP', 'Zero-Trust', 'Benchmarks', 'v3'],
+    },
+    {
       id: 'hanzo-jin',
       title: 'Jin 2: Predictive Latent World-Model State and Bounded One-Step Dynamics',
       subtitle: 'Architecture, Regularization Ablations, and Measured Integration Across Enso, Kai, Zen, and Sekai',

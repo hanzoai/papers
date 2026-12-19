@@ -155,6 +155,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `kai` | `kai/kai.tex` |
 | `kai2` | `kai2/kai2.tex` |
 | `lightspeed-dex` | `lightspeed-dex/lightspeed-dex.tex` |
+| `llm-stream-serving` | `llm-stream-serving/llm-stream-serving.tex` |
 | `locomo-subject-scope` | `locomo-subject-scope/main.tex` |
 | `mechanism` | `mechanism/mechanism.tex` |
 | `native-object-store-vfs` | `native-object-store-vfs.tex` |
@@ -266,4 +267,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 261 papers
+**Total**: 262 papers

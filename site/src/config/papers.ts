@@ -76,6 +76,18 @@ export const siteConfig: SiteConfig = {
       tags: ['Security', 'Credential Isolation', 'Post-Quantum', 'Multi-Tenant', 'Capability Security'],
     },
     {
+      id: 'llm-stream-serving',
+      title: 'The Cost of Serving Language Model Streams',
+      subtitle: 'An Empirical Study of Framing, Connection Pooling, and Multi-Hop Gateway Overhead',
+      abstract: 'Streaming language-model gateways sit on the hot path of every token chunk, flushing dozens of small Server-Sent Events (SSE) frames while enforcing tenant limits and isolating provider keys across process boundaries. We measure latency, throughput, memory, and failure modes across six gateway architectures on a cross-node switched LAN under uniform 4 vCPU and 4 GiB caps. Tracing a 13 ms stall in our two-hop Pure-PQ mTLS 1.3 gateway revealed that returning on SSE [DONE] left a binary FrameEnd marker unread, tearing down mTLS on every request. A randomized six-step ablation (10×20 s) isolates three causal gains—FrameEnd drain (C=1 handshakes 1.00→0.00, C=64 throughput 3.22×), ALPN zap-stream/1 multiplexing (C=256 p99 3,803→391 ms), and outbound HTTP idle pooling (2→1,024, C=256 up 2.34× to 653.1k tok/s)—while buffer pooling and TLS caching yield overlapping CIs. Against the relay harness (916.7k tok/s), unmodified production hanzoai/egress sustains 852.8k tok/s (93.0%) on cached policy routes and 578.5k tok/s (63.1%) on uncached per-call KMS/PQ-age custody while enforcing HTTP 429 per-principal caps. Across competitors, plaintext Envoy+gRPC achieves the lowest peak RSS (32.8 MiB) and unpaced C=256 p99 (67.07 ms), whereas LiteLLM OOM-kills at C=256, Portkey buffers SSE, and Centaur iron-proxy fails 50.17% of unpaced C=256 requests.',
+      pdfUrl: '/pdfs/llm-stream-serving.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/llm-stream-serving/llm-stream-serving.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-12-19',
+      authors: ['Zach Kelling', 'Hanzo AI Research'],
+      tags: ['LLM Serving', 'Streaming', 'Gateways', 'Post-Quantum', 'ZAP', 'Benchmarks'],
+    },
+    {
       id: 'hanzo-jin',
       title: 'Jin 2: Predictive Latent World-Model State and Bounded One-Step Dynamics',
       subtitle: 'Architecture, Regularization Ablations, and Measured Integration Across Enso, Kai, Zen, and Sekai',

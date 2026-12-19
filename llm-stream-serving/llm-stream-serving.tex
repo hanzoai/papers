@@ -1,0 +1,1068 @@
+\documentclass[10pt,letterpaper]{article}
+
+% Toggle \arxivtrue for standalone arXiv submission (omits Hanzo cover page
+% and ../shared/hanzocover dependency).
+\newif\ifarxiv
+\arxivfalse
+
+\ifarxiv
+  \usepackage[margin=0.67in, headheight=19pt]{geometry}
+\else
+  \usepackage{../shared/hanzocover}
+\fi
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{colortbl}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{seqsplit}
+\usepackage{hyperref}
+
+% --- Color Palette (Monochrome Eames-Minimal, Print & Screen Safe) ---
+\definecolor{hanzoInk}{HTML}{000000}
+\definecolor{hanzoBlack}{HTML}{000000}
+\definecolor{hanzoMid}{HTML}{475569}
+\definecolor{ossSlate}{HTML}{94A3B8}
+\definecolor{ossLight}{HTML}{CBD5E1}
+\definecolor{alertRed}{HTML}{B91C1C}
+\definecolor{softBg}{HTML}{F8FAFC}
+\definecolor{tintRow}{HTML}{F1F5F9}
+\definecolor{tintSlate}{HTML}{F1F5F9}
+\definecolor{borderGray}{HTML}{CBD5E1}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=hanzoInk,
+  citecolor=hanzoMid,
+  urlcolor=hanzoInk,
+  pdftitle={The Cost of Serving Language Model Streams},
+  pdfauthor={Zach Kelling, Hanzo AI Research}
+}
+
+% --- Page Geometry & Running Headers ---
+\ifarxiv\else
+  \geometry{margin=0.67in, headheight=19pt}
+\fi
+\emergencystretch=2em
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{ossSlate}\textsc{The Cost of Serving Language Model Streams}}
+\fancyhead[R]{\footnotesize\color{ossSlate}\texttt{papers.hanzo.ai}}
+\fancyfoot[C]{\footnotesize\color{ossSlate}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{borderGray}\leaders\hrule height \headrulewidth\hfill}}
+
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\title{The Cost of Serving\\Language Model Streams}
+
+\author{
+  Zach Kelling\thanks{Corresponding author: \texttt{z@hanzo.ai}} \\
+  \textit{Hanzo AI Research} \\
+  \texttt{https://hanzo.ai}
+}
+
+\date{December 2026}
+
+\begin{document}
+
+\ifarxiv\else
+  \pagenumbering{roman}
+  \hanzosubtitle{An Empirical Study of Framing, Connection Pooling,\\and Multi-Hop Gateway Overhead}
+  \hanzocoverauthor{Zach Kelling}
+  \hanzocoverpage
+  \pagenumbering{arabic}
+  \setcounter{page}{1}
+\fi
+
+% --- Academic Title Block (arXiv-ready) ---
+\thispagestyle{plain}
+\begin{center}
+  {\LARGE\bfseries\color{hanzoInk} The Cost of Serving Language Model Streams}\\[5pt]
+  {\normalsize\color{hanzoMid} An Empirical Study of Framing, Connection Pooling, and Multi-Hop Gateway Overhead}\\[10pt]
+  {\large Zach Kelling}\\[2pt]
+  {\small\color{hanzoMid} Hanzo AI Research \quad$\cdot$\quad \texttt{z@hanzo.ai} \quad$\cdot$\quad December 2026}
+\end{center}
+
+\vspace{6pt}
+\noindent{\color{borderGray}\hrule height 0.5pt}
+\vspace{6pt}
+
+\begin{abstract}
+\noindent Streaming language-model gateways sit on the hot path of every token chunk, flushing dozens of small Server-Sent Events (SSE) frames while enforcing tenant limits and isolating provider keys across process boundaries. We measure latency, throughput, memory, and failure modes across six gateway architectures on a cross-node switched LAN under uniform 4\,vCPU and 4\,GiB caps.
+
+Benchmarking a two-hop credential-isolated gateway (\texttt{hanzo-zen} to egress over Pure-PQ mTLS~1.3, ML-KEM-1024 and ML-DSA-65) revealed a 13\,ms stall capping throughput near 60.4k\,tok/s: returning on SSE \texttt{[DONE]} left a binary \texttt{FrameEnd} marker unread, tearing down mTLS on every request. A randomized six-step ablation (10$\times$20\,s) isolates three causal gains---\texttt{FrameEnd} drain ($C=1$ handshakes $1.00\to 0.00$, $C=64$ throughput $3.22\times$), ALPN \texttt{zap-stream/1} multiplexing ($C=256$ p99 $3{,}803\to 391$\,ms), and outbound HTTP idle pooling ($2\to 1{,}024$, $C=256$ up $2.34\times$ to 653.1k\,tok/s)---while buffer pooling and TLS caching yield overlapping CIs. Against the relay harness (916.7k\,tok/s), unmodified production \texttt{hanzoai/egress} sustains 852.8k\,tok/s (93.0\%) on cached policy routes and 578.5k\,tok/s (63.1\%) on uncached per-call KMS/PQ-age custody, while enforcing HTTP~429 per-principal caps. Across competitors, plaintext Envoy+gRPC achieves the lowest peak RSS (32.8\,MiB) and unpaced $C=256$ p99 (67.07\,ms), whereas LiteLLM OOM-kills at $C=256$, Portkey buffers SSE, and Centaur \texttt{iron-proxy} fails 50.17\% of unpaced $C=256$ requests.
+\end{abstract}
+
+\vspace{4pt}
+\noindent{\color{borderGray}\hrule height 0.5pt}
+\vspace{6pt}
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ============================================================================
+
+Most systems work on large language model (LLM) serving lives on the GPU: continuous batching, KV-cache paging, and prefill-decode disaggregation~\cite{yu2022orca,kwon2023vllm,zhong2024distserve,agrawal2024sarathi}. Yet in production, a user prompt rarely hits an inference engine directly. It passes through one or more gateway processes that authenticate the caller, enforce tenant quotas, pick an upstream model, inject a provider API key, meter usage, and stream tokens back. In interactive chat---and even more so in multi-turn agents that chain twenty or more model calls per task---that gateway layer quietly accumulates latency, memory, and tail stalls of its own.
+
+Proxying token streams behaves differently from proxying ordinary REST APIs in three practical ways. First, delivery is flush-sensitive: a 256-token reply sent as 64 Server-Sent Events (SSE)~\cite{whatwg-sse} chunks means 64 incremental parse, frame, encrypt, and flush cycles. Any middleware that buffers the body turns time-to-first-token (TTFT) into full-generation latency. Second, connections stay open for the entire generation, so per-stream heap allocations, garbage collection, and idle-pool limits show up quickly under concurrency. Third, multi-tenant platforms increasingly isolate raw provider API keys in a dedicated egress process so a bug in the routing gateway cannot leak credentials. That trust boundary adds a second network hop whose connection lifecycle and cryptography sit directly on every request's critical path.
+
+While benchmarking six streaming gateways under uniform 4\,vCPU and 4\,GiB limits, we ran into a puzzle that ended up framing this study. Our standalone egress relay (over Pure-PQ mTLS~1.3 using ML-KEM-1024 and ML-DSA-65~\cite{fips203,fips204}) sustained 316.6k\,tok/s at $C=256$ with 4.78\,ms single-stream TTFT. Putting our Go routing gateway (\texttt{hanzo-zen}) in front of it should have added less than a millisecond. Instead, single-stream TTFT jumped by 13\,ms (to 17.71--17.73\,ms) and throughput hit a wall around 60.4k\,tok/s. Tracing the internal socket uncovered a classic layered-protocol bug: the SSE loop returned the moment it saw \texttt{data: [DONE]}, leaving behind the trailing blank line and a binary transport \texttt{FrameEnd} marker. Seeing an undrained stream at \texttt{Close()}, the transport refused to reuse the connection and tore down Pure-PQ mTLS on 100\% of requests. Every single completion was paying for a fresh post-quantum handshake.
+
+This observation anchors three research questions addressed in this paper:
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item Where do latency, tail amplification, memory pressure, and failure modes originate in multi-hop LLM streaming gateways under concurrent load?
+  \item How do stream-framing semantics, connection pooling, transport cryptography, and runtime choices (Go, C++/Go, Rust/Go, Node.js, Python) shape TTFT, throughput, and saturation behavior across concrete gateway implementations?
+  \item How can application-layer stream-termination bugs silently defeat transport-level connection pooling, and what experimental controls are needed to separate transport optimizations from application fixes?
+\end{enumerate}
+
+We make three primary contributions:
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item A root-cause investigation of the missing \texttt{FrameEnd} stream-termination defect that caused per-request Pure-PQ mTLS~1.3 connection teardown (+13\,ms/req), followed by a randomized six-step single-factor ablation (10 trials $\times$ 20\,s) and open-loop coordinated-omission check that isolate the three causal throughput and tail-latency jumps (\texttt{FrameEnd} drain, ALPN \texttt{zap-stream/1} multiplexing, and outbound HTTP idle pooling) and show where buffer pooling and TLS caching yield overlapping confidence intervals.
+  \item A cross-node switched-LAN evaluation of six gateway architectures and a complete multi-service platform comparison under identical 4\,vCPU / 4\,GiB caps across paced streaming and unpaced saturation workloads, reporting throughput, TTFT tail percentiles, memory footprints, failure rates, and key-custody properties, including the specific cells where competing systems outperform our implementation.
+  \item A direct empirical quantification of methodological boundaries in streaming gateway benchmarking---comparing the unmodified production \texttt{hanzoai/egress} binary (\texttt{mlockall}, ES256 JWKS, PQ-age KMS custody, response scrubbing, and per-principal concurrency caps) against the relay harness on identical 10-trial runs, alongside open-loop coordinated-omission measurement and 1\,Gbps physical link saturation.
+\end{enumerate}
+
+% ============================================================================
+\section{Background and Related Work}
+\label{sec:related}
+% ============================================================================
+
+\subsection{Language Model Serving Engines}
+
+Recent serving systems optimize GPU compute and memory utilization during autoregressive generation. Orca~\cite{yu2022orca} introduced iteration-level scheduling, allowing requests to enter and leave batches at token boundaries rather than waiting for full sequence completion. vLLM~\cite{kwon2023vllm} addressed KV-cache fragmentation via PagedAttention, increasing effective batch sizes without contiguous tensor allocation. DistServe~\cite{zhong2024distserve} disaggregated prefill and decode onto separate GPU pools to eliminate inter-phase interference and optimize goodput under simultaneous TTFT and time-per-output-token (TPOT) constraints, while Sarathi-Serve~\cite{agrawal2024sarathi} mitigated pipeline bubbles and decode stalls via chunked prefills.
+
+All four systems operate behind the API gateway boundary. As inference engines push prefill latency and inter-token decode intervals lower---especially for smaller models, speculative decoding, or high-concurrency multi-agent workloads---CPU-bound proxy overhead, SSE buffering, and inter-service TLS handshakes become visible fractions of user-observed TTFT and tail latency.
+
+\subsection{API Gateways, Proxies, and Streaming Framing}
+
+General-purpose reverse proxies such as NGINX and Envoy mediate TLS termination, routing, and rate limiting. Envoy exposes an External Processing (\texttt{ext\_proc}) filter over bidirectional HTTP/2~\cite{rfc9113} gRPC streams so external services can inspect headers and modify requests without embedding policy logic into the C++ proxy. In LLM deployments, dedicated gateways---including LiteLLM (Python/FastAPI), Portkey (Node.js/TypeScript), Bifrost (Go), and credential-injecting proxies such as Paradigm Centaur's \texttt{iron-proxy} (Go/Rust)---add provider translation, virtual keys, and streaming SSE adapters.
+
+Most LLM streaming APIs serialize tokens over HTTP/1.1 or HTTP/2 using Server-Sent Events (\texttt{text/}\allowbreak\texttt{event-stream})~\cite{whatwg-sse}, where each chunk is a newline-delimited \texttt{data: \{...\}} JSON record terminated by an application-level sentinel (\texttt{data: [DONE]}). Text-delimited streaming over HTTP/1.1 lacks native stream multiplexing and requires per-line scanning; when wrapped inside a binary multiplexed RPC layer or an \texttt{ext\_proc} gRPC stream, mismatches between application-level sentinels and transport-level end-of-stream frames can corrupt stream state or prevent connection reuse. High-performance datacenter RPC frameworks such as eRPC~\cite{kalia2019erpc} demonstrate that minimizing per-message framing, allocation, and connection-management overhead yields large latency and throughput gains; our work examines how those transport properties interact with streaming token relays and post-quantum TLS~1.3~\cite{rfc8446}.
+
+\subsection{Tail Latency and Load-Generation Methodology}
+
+Dean and Barroso~\cite{dean2013tail} showed that fan-out and sequential multi-step workflows amplify high-percentile component latency into common-case user experience. In agentic workflows that chain dozens of LLM calls per task, a 99th-percentile gateway stall of several seconds frequently surfaces within a single session.
+
+Evaluating tail latency requires distinguishing closed-loop from open-loop load models. Schroeder, Wierman, and Harchol-Balter~\cite{schroeder2006open} demonstrated that closed-loop generators (fixed concurrency $C$ issuing a new request only after the previous response finishes) bound queue depth to $C$ and yield systematically lower tail latencies than open-loop arrivals near saturation. Tene~\cite{tene2015latency} formalized the related phenomenon of coordinated omission in latency histograms and introduced \texttt{HdrHistogram} for exact high-dynamic-range percentile recording without bucket-averaging distortion. Our cross-node gateway suites use fixed-concurrency closed-loop workers ($C \in \{1, 24, 64, 256\}$) with per-worker \texttt{HdrHistogram} merging to measure saturation throughput and concurrency-bounded tail latency; we explicitly account for this closed-loop constraint in Section~\ref{sec:threats}.
+
+\subsection{Post-Quantum Transport and Credential Delegation}
+
+TLS~1.3~\cite{rfc8446} reduces classical handshakes to one round-trip and supports Application-Layer Protocol Negotiation (ALPN)~\cite{rfc7301}. To address harvest-now, decrypt-later interception of inference transcripts and authorization tokens, NIST standardized lattice-based key encapsulation (ML-KEM, FIPS~203~\cite{fips203}) and digital signatures (ML-DSA, FIPS~204~\cite{fips204}). Pure post-quantum mutual TLS~1.3 (\texttt{ML-KEM-1024} key exchange with mutual \texttt{ML-DSA-65} peer certificates) carries larger handshake payloads and higher per-handshake CPU cost than classical X25519/ECDSA, while symmetric record encryption (\texttt{TLS\_AES\_128\_GCM\_SHA256}) remains identical once established. Consequently, steady-state throughput depends critically on connection amortization: any defect that disables pooling turns a negligible one-time setup cost into a primary per-request bottleneck. OAuth~2.0 Resource Indicators~\cite{rfc8707} scope bearer tokens to a specific upstream audience, allowing an egress proxy to validate caller authorization and inject stored provider keys without exposing raw secrets to the routing gateway.
+
+% ============================================================================
+\section{Gateway Architecture and the Missing \texttt{FrameEnd} Investigation}
+\label{sec:frameend}
+% ============================================================================
+
+This section examines the architecture of a two-hop credential-isolated LLM gateway and traces the stream-termination defect uncovered during initial cross-node benchmarking.
+
+\subsection{Two-Hop Credential-Isolated Streaming Topology}
+
+A common deployment pattern for AI gateways stores upstream provider API keys in environment variables or in-process memory alongside request routing and plugin code. Any server-side request forgery, template injection, or memory-disclosure flaw in the gateway exposes every provider key. An alternative architecture separates request routing from credential custody across an OS process boundary:
+\begin{equation*}
+  \small
+  \text{Client} \xrightarrow{\;\text{SSE / PQ-ZAP}\;} \texttt{hanzo-zen}\;\text{(0 keys)} \xrightarrow{\;\text{Pure-PQ ZAP}\;} \text{Egress}\;\text{(custody)} \xrightarrow{\;\text{HTTP/1.1}\;} \text{Upstream LLM}.
+\end{equation*}
+The front-end gateway (\texttt{hanzo-zen}, Go~1.27.1 with \texttt{fasthttp} and \texttt{encoding/json/v2}) parses client requests, selects routes, and forwards authenticated requests over \texttt{zap-proto.io/go} binary RPC secured by Pure-PQ mTLS~1.3 (\texttt{ML-KEM-1024 + ML-DSA-65}). The egress process validates the caller's RFC~8707~\cite{rfc8707} bearer token, injects the upstream provider credential from an isolated custody store unavailable to \texttt{hanzo-zen}, opens or reuses a pooled HTTP connection to the upstream inference engine, and streams SSE chunks back through \texttt{hanzo-zen} to the client.
+
+\subsection{Observed Anomaly: A 13\,ms Per-Request Discrepancy}
+
+Our first cross-node benchmark compared unmodified \texttt{hanzo-zen} (\texttt{sha-7e34f3f2d}) paired with the egress relay harness (\texttt{zap-proto.io/go v1.9.9}) against the same egress relay harness called directly by the benchmark client under identical Workload~1 paced streams (2.0\,ms mock TTFT plus 64 chunks at 100\,\textmu s spacing, 4\,vCPU / 4\,GiB cap). Table~\ref{tab:anomaly} summarizes the discrepancy.
+
+\begin{table}[t]
+\centering
+\caption{Initial anomaly motivating the \texttt{FrameEnd} investigation (Workload~1 paced, 4\,vCPU / 4\,GiB cap, 5 trials of 2\,s). Hanzo egress measurements used the relay harness sharing the production \texttt{zap-proto.io/go v1.9.9} transport, not the production \texttt{hanzo-egress} binary.}
+\label{tab:anomaly}
+\small
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l r r r r}
+\toprule
+\textbf{Configuration (\texttt{v1.9.9} pre-fix)} & \textbf{$C{=}1$ TTFT p50} & \textbf{$C{=}64$ tok/s} & \textbf{$C{=}256$ tok/s} & \textbf{$C{=}256$ TTFT p99} \\
+\midrule
+Egress relay harness standalone & 4.78\,ms & 293,804 $\pm$ 21,821 & 316,597 $\pm$ 95,989 & 329.7\,ms \\
+Two-hop Full Stack (ZAP inbound) & 17.71\,ms & 57,851 $\pm$ 3,110 & 56,761 $\pm$ 3,327 & 1,541.1\,ms \\
+Two-hop Full Stack (SSE inbound) & 17.73\,ms & 60,432 $\pm$ 2,647 & 55,756 $\pm$ 11,230 & 1,451.0\,ms \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Adding a local-pod Go forwarding hop in front of the egress relay should add under 1\,ms of loopback copy and framing latency. Instead, single-stream TTFT jumped by 12.93--12.95\,ms (from 4.78\,ms to 17.71--17.73\,ms), and throughput plateaued near 56k--60k\,tok/s (218--236\,req/s) across $C=64$ and $C=256$---a factor of 5.3$\times$ below the standalone egress relay harness. Notice that both ZAP-inbound and SSE-inbound two-hop modes exhibited the identical 13\,ms offset and 60k\,tok/s ceiling, immediately localizing the bottleneck to the shared internal \texttt{hanzo-zen} $\to$ egress hop rather than the client-facing edge protocol.
+
+\subsection{Root-Cause Trace: Unread \texttt{FrameEnd} Defeating Connection Pooling}
+
+Inspecting connection statistics and tracing the internal \texttt{zen} $\to$ egress socket revealed that every HTTP/SSE request triggered a fresh TCP dial and full Pure-PQ mTLS~1.3 handshake (\texttt{ML-KEM-1024} key encapsulation plus mutual \texttt{ML-DSA-65} certificate verification). With 4\,vCPU shared across containers, $\approx$230 full ML-DSA-65/ML-KEM-1024 handshakes per second saturated CPU and injected $\approx$13\,ms of serial handshake delay into $C=1$ TTFT.
+
+\begin{figure}[t]
+\centering
+\resizebox{0.94\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\footnotesize\sffamily,
+  box/.style={draw=hanzoInk, fill=softBg, rounded corners=2pt, minimum width=2.5cm, minimum height=0.68cm, align=center},
+  bad/.style={draw=alertRed, fill=alertRed!6, rounded corners=2pt, align=left, inner sep=5pt},
+  good/.style={draw=hanzoBlack, fill=tintSlate, rounded corners=2pt, align=left, inner sep=5pt}
+]
+  % Lifelines
+  \node[box] (zen) at (0,0) {\texttt{hanzo-zen}\\\scriptsize\texttt{proxy.go:pipe()}};
+  \node[box] (trans) at (4.9,0) {\texttt{zaphttp}\\\scriptsize\texttt{streamReader}};
+  \node[box] (egr) at (9.8,0) {Egress Relay\\\scriptsize\texttt{:9653} (Pure-PQ)};
+
+  \draw[dashed, ossSlate] (zen.south) -- (0,-5.35);
+  \draw[dashed, ossSlate] (trans.south) -- (4.9,-5.35);
+  \draw[dashed, ossSlate] (egr.south) -- (9.8,-5.35);
+
+  % Stream chunks
+  \draw[-{Stealth[length=2mm]}, hanzoInk, thick] (9.8,-0.95) -- node[above, font=\scriptsize\ttfamily]{FrameData (chunks 1..64)} (4.9,-0.95);
+  \draw[-{Stealth[length=2mm]}, hanzoInk, thick] (4.9,-1.45) -- node[above, font=\scriptsize\ttfamily]{data: \{...\}} (0,-1.45);
+
+  % Final chunk + FrameEnd
+  \draw[-{Stealth[length=2mm]}, alertRed, thick] (9.8,-2.15) -- node[above, font=\scriptsize\ttfamily]{FrameData ("data: [DONE]\textbackslash n\textbackslash n") + FrameEnd} (4.9,-2.15);
+  \draw[-{Stealth[length=2mm]}, alertRed, thick] (4.9,-2.70) -- node[above, font=\scriptsize\ttfamily]{scanner reads "data: [DONE]"} (0,-2.70);
+
+  % Bug path
+  \node[bad, text width=4.5cm, anchor=north] at (2.35,-3.20) {\textbf{Pre-fix defect:}\\ \texttt{pipe()} returns on \texttt{[DONE]}; trailing \texttt{\textbackslash n} + \texttt{FrameEnd} unread. \texttt{Close()} sees dirty stream $\Rightarrow$ tears down Pure-PQ mTLS conn (+13\,ms next req).};
+
+  % Fix path
+  \node[good, text width=4.6cm, anchor=north] at (7.45,-3.20) {\textbf{Remediation:}\\ Drain body to \texttt{io.EOF} (\texttt{FrameEnd}) before \texttt{Close()}; return clean lane to ALPN \texttt{zap-stream/1} striped mux pool (0\,ms handshake on reuse).};
+\end{tikzpicture}%
+}
+\caption{Sequence of the missing \texttt{FrameEnd} stream-termination defect on the internal \texttt{hanzo-zen} $\to$ egress hop. Returning on the application-level \texttt{[DONE]} line left the transport-level \texttt{FrameEnd} frame unread, causing \texttt{streamReader.Close()} to discard the Pure-PQ mTLS~1.3 connection on 100\% of requests.}
+\label{fig:frameend_seq}
+\end{figure}
+
+Figure~\ref{fig:frameend_seq} illustrates the exact mechanism. Over \texttt{zaphttp}, an HTTP response body is delivered as a sequence of binary \texttt{FrameData} frames followed by a zero-length \texttt{FrameEnd} frame signaling that the multiplexed or pooled connection is clean for reuse. In \texttt{hanzo-zen}, both \texttt{proxy.go:pipe()} (OpenAI SSE path) and \texttt{sse.go:pipeAnthropic()} (Anthropic SSE path) scanned lines from the response body and executed an immediate \texttt{return} as soon as the line matched \texttt{data: [DONE]}. That early exit left two items unread in the \texttt{bufio.Reader} and underlying stream: the trailing blank line (\texttt{\textbackslash n}) terminating the SSE event and the ZAP \texttt{FrameEnd} marker. When deferred cleanup called \texttt{zaphttp.streamReader.Close()}, the reader observed \texttt{eof == false}. To prevent frame desynchronization on the next request, the transport safely closed the underlying TCP/mTLS connection instead of returning it to the idle pool.
+
+This failure mode is general to any layered streaming proxy: whenever an application-layer parser recognizes an in-band completion sentinel (\texttt{[DONE]}, \texttt{message\_stop}, or a JSON closing brace) and exits without draining the transport to \texttt{io.EOF}, a well-behaved connection pool must assume the stream is dirty and drop the connection. Under classical plaintext HTTP/1.1 on loopback, per-request TCP teardown costs tens of microseconds and can go unnoticed in low-concurrency testing; under Pure-PQ mTLS~1.3 across a network hop, the same bug magnifies into a 13\,ms TTFT tax and a 5$\times$--13$\times$ throughput collapse.
+
+\subsection{Bundled Remediation}
+
+In addition to fixing the \texttt{FrameEnd} drain defect, profiling the two-hop and standalone egress paths identified three transport and pooling bottlenecks that were fixed together in three coordinated pull requests (\texttt{hanzo-inc/zen\#53}, \texttt{hanzoai/egress\#9}, and \texttt{hanzoai/ai\#225}):
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item Stream drain before close: \texttt{proxy.go:pipe()} and \texttt{sse.go:pipeAnthropic()} drain the remaining response reader to \texttt{io.EOF} (consuming the trailing newline and \texttt{FrameEnd}) before calling \texttt{Close()}, restoring persistent connection reuse.
+  \item Persistent striped stream multiplexing (\texttt{zap-proto.io/go v1.9.10}): the transport and TLS layers (\texttt{egress\_zap.go}, \texttt{hanzoai/ai}, \texttt{egress/pq\_tls.go}, and \texttt{zen/cmd/zen/pq\_zap.go}) negotiate ALPN~\cite{rfc7301} \texttt{zap-stream/1} alongside legacy \texttt{zaphttp} on port \texttt{:9653} (and \texttt{:4100} inbound), using 4 persistent Pure-PQ lanes with 256\,KiB \texttt{writeLoop} coalescing, a cached \texttt{*tls.Config} with 5\,s stat-based reload, and transparent reconnection on server drop.
+  \item Outbound HTTP pool expansion: \texttt{hanzoai/egress/serve.go} increased \texttt{http.Transport} \texttt{MaxIdleConns} and \texttt{MaxIdleConnsPerHost} from Go's default of 2 to 1,024, disabled transparent gzip decompression, and sized socket read/write buffers to 64\,KiB.
+  \item Buffer pooling: \texttt{egress/relay.go} moved the 32\,KiB SSE relay copy buffer onto a \texttt{sync.Pool}, and \texttt{zen/open.go} pooled the 16\,KiB \texttt{bufio.Reader} used during stream initialization.
+\end{enumerate}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=fe1,
+  ybar=2pt,
+  bar width=9pt,
+  width=0.62\textwidth,
+  height=6.0cm,
+  ymin=0, ymax=1180,
+  ylabel={Paced throughput (k tok/s)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={E64, E256, S64, S256, Z64, Z256},
+  xtick=data,
+  xticklabels={{Egress\\$C{=}64$}, {Egress\\$C{=}256$}, {Full SSE\\$C{=}64$}, {Full SSE\\$C{=}256$}, {Full ZAP\\$C{=}64$}, {Full ZAP\\$C{=}256$}},
+  xticklabel style={font=\scriptsize\sffamily, align=center},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.10,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=2, font=\scriptsize\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=6pt}},
+  nodes near coords,
+  nodes near coords style={font=\tiny\sffamily, yshift=1pt},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/precision=0}
+]
+  \addplot[fill=ossLight, draw=hanzoMid] coordinates {(E64,293.8) (E256,316.6) (S64,60.4) (S256,55.8) (Z64,57.9) (Z256,56.8)};
+  \addplot[fill=hanzoBlack, draw=hanzoBlack] coordinates {(E64,797.4) (E256,935.5) (S64,770.1) (S256,659.7) (Z64,797.5) (Z256,598.6)};
+  \node[font=\scriptsize\sffamily\bfseries, text=hanzoMid] at (axis cs:E64,1080) {2.71$\times$};
+  \node[font=\scriptsize\sffamily\bfseries, text=hanzoMid] at (axis cs:E256,1080) {2.96$\times$};
+  \node[font=\scriptsize\sffamily\bfseries, text=hanzoBlack] at (axis cs:S64,1080) {12.74$\times$};
+  \node[font=\scriptsize\sffamily\bfseries, text=hanzoBlack] at (axis cs:S256,1080) {11.83$\times$};
+  \node[font=\scriptsize\sffamily\bfseries, text=hanzoBlack] at (axis cs:Z64,1080) {13.78$\times$};
+  \node[font=\scriptsize\sffamily\bfseries, text=hanzoBlack] at (axis cs:Z256,1080) {10.55$\times$};
+  \legend{{Pre-fix (\texttt{v1.9.9}, \texttt{sha-7e34f3f2d})}, {Post-fix (\texttt{v1.9.10} bundled)}}
+\end{axis}
+
+\begin{axis}[
+  name=fe2,
+  at={(fe1.east)}, anchor=west, xshift=1.6cm,
+  ybar=2pt,
+  bar width=9pt,
+  width=0.38\textwidth,
+  height=6.0cm,
+  ymin=0, ymax=22,
+  ylabel={$C=1$ TTFT p50 (ms, lower is better)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={Egress, Full SSE, Full ZAP},
+  xtick=data,
+  xticklabel style={font=\scriptsize\sffamily},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.25,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=2, font=\scriptsize\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=6pt}},
+  nodes near coords,
+  nodes near coords style={font=\tiny\sffamily, yshift=1pt},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/fixed zerofill, /pgf/number format/precision=2}
+]
+  \addplot[fill=ossLight, draw=hanzoMid] coordinates {(Egress,4.78) (Full SSE,17.73) (Full ZAP,17.71)};
+  \addplot[fill=hanzoBlack, draw=hanzoBlack] coordinates {(Egress,3.97) (Full SSE,4.26) (Full ZAP,4.40)};
+  \legend{Pre-fix, Post-fix}
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Combined effect of the bundled \texttt{FrameEnd} drain, ALPN \texttt{zap-stream/1} striped mux, HTTP pool expansion, and buffer pooling changes (Workload~1 paced, 4\,vCPU / 4\,GiB cap, 5 trials). All Hanzo egress hops used the relay harness sharing the production \texttt{zap-proto.io/go} transport, not the production \texttt{hanzo-egress} binary. Left: mean paced throughput and post/pre ratios. Right: single-stream median TTFT. Because four changes shipped together, this figure measures their joint effect; individual factor attribution requires the single-factor ablation in Table~\ref{tab:ablation}.}
+\label{fig:frameend}
+\end{figure}
+
+Figure~\ref{fig:frameend} reports the combined before-and-after measurements. Across the two-hop Full Stack, paced throughput increased 12.74$\times$--13.78$\times$ at $C=64$ (to 770.1k\,tok/s SSE inbound and 797.5k\,tok/s ZAP inbound) and 10.55$\times$--11.83$\times$ at $C=256$ (to 659.7k and 598.6k\,tok/s). Single-stream median TTFT fell from 17.73\,ms to 4.26\,ms on the SSE path (76.0\% lower) and from 17.71\,ms to 4.40\,ms on the ZAP path (75.2\% lower). At $C=256$, TTFT p99 fell from 1,451.0\,ms to 105.8\,ms (92.7\% lower) on the SSE path and from 1,541.1\,ms to 238.3\,ms (84.5\% lower) on the ZAP path. On the standalone egress relay harness---which never suffered from the \texttt{hanzo-zen} \texttt{FrameEnd} bug---the transport, HTTP pool, and buffer-pooling changes alone raised throughput 2.71$\times$ at $C=64$ (293.8k $\to$ 797.4k\,tok/s) and 2.96$\times$ at $C=256$ (316.6k $\to$ 935.5k\,tok/s), while lowering $C=1$ TTFT from 4.78\,ms to 3.97\,ms (16.9\% lower).
+
+Comparing the standalone egress gain (2.71$\times$--2.96$\times$) against the two-hop Full Stack gain (10.55$\times$--13.78$\times$) indicates that eliminating the per-request Pure-PQ re-handshake accounts for a substantial share of the recovery, while multiplexing and pool sizing account for the remainder. Because all four changes shipped together, exact causal attribution requires activating one change at a time while recording server-side TLS handshake counters on both hops.
+
+\subsection{Six-Step Single-Factor Ablation and Open-Loop Check}
+\label{sec:ablation}
+
+To separate each mechanism cleanly, we executed a randomized six-step cumulative ablation (\texttt{c1\_original} through \texttt{c6\_complete}) on the same two-host switched LAN under the 4\,vCPU / 4\,GiB SUT budget (\texttt{hanzo-zen} 3\,vCPU / 3\,GiB plus \texttt{egress} 1\,vCPU / 1\,GiB). Client and HTTPS TLS~1.3 mock LLM pods ran on the ARM64 host (4\,vCPU / 2\,GiB cap), holding inbound client-to-\texttt{zen} HTTP/1.1 SSE constant across all six configurations so only \texttt{zen} $\to$ \texttt{egress} $\to$ mock changes were measured. Each configuration ran $n=10$ trials of 20\,s after a 5\,s warmup across $C \in \{1, 64, 256\}$ in randomized execution order (\texttt{seed=20261219}: \texttt{c2}, \texttt{c1}, \texttt{c4}, \texttt{c6}, \texttt{c3}, \texttt{c5}), reporting two-sided 95\% Student-$t$ confidence intervals ($df=9$, $t=2.2622$). The ablation egress harness executed the production \texttt{egress.New}, \texttt{relay.go}, \texttt{serve.go}, and \texttt{pq\_tls.go} code paths with in-memory secrets and raised concurrency limits (\texttt{inflight=1024}) so transport and pooling behavior were not masked by HTTP~429 caps (measured separately on unmodified \texttt{cmd/egress} in Section~\ref{sec:eval_prod_egress}). Table~\ref{tab:ablation} and Figure~\ref{fig:ablation} report the results.
+
+\begin{table}[t]
+\centering
+\caption{Six-step randomized single-factor ablation on the two-hop \texttt{hanzo-zen} $\to$ \texttt{egress} $\to$ HTTPS mock path (HTTP/1.1 SSE inbound held constant; Workload~1 paced; 4\,vCPU / 4\,GiB SUT cap; $n=10$ trials $\times$ 20\,s after 5\,s warmup; Student-$t$ 95\% CI; 0 errors across all cells). PQ~HS and Mock~HS report server-measured TLS handshakes per request on \texttt{egress} (\texttt{:9653}) and the HTTPS mock upstream, respectively. $^{\dagger}$95\% CIs overlap across \texttt{c4}--\texttt{c6}.}
+\label{tab:ablation}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l l r r r r r r}
+\toprule
+\textbf{Config} & \textbf{Cumulative delta from prior step} & \textbf{$C{=}1$ TTFT} & \textbf{$C{=}1$ PQ} & \textbf{$C{=}64$ tok/s} & \textbf{$C{=}256$ tok/s} & \textbf{$C{=}256$ TTFT} & \textbf{$C{=}256$ HS/req} \\
+ & & \textbf{p50 (ms)} & \textbf{HS/req} & \textbf{(mean $\pm$ 95\% CI)} & \textbf{(mean $\pm$ 95\% CI)} & \textbf{p99 (ms)} & \textbf{(PQ / Mock)} \\
+\midrule
+\texttt{c1\_original} & Baseline (\texttt{zen 2f2447e}, \texttt{egress 9cda770}, \texttt{zap v1.9.8}) & 9.37 & 1.0000 & 84,116 $\pm$ 3,963 & 86,863 $\pm$ 1,206 & 877.05 & 1.0000 / 0.2265 \\
+\texttt{c2\_frameend\_only} & + \texttt{FrameEnd} drain on \texttt{[DONE]} (\texttt{LimitReader} 4\,KiB) & 4.78 & 0.0000 & 270,655 $\pm$ 12,034 & 240,828 $\pm$ 7,628 & 3,803.14 & 0.0701 / 0.7727 \\
+\texttt{c3\_mux\_zap} & + ALPN \texttt{zap-stream/1} striped mux (\texttt{zap v1.9.10}) & 4.63 & 0.0000 & 270,051 $\pm$ 4,005 & 279,164 $\pm$ 2,368 & 391.17 & 0.0000 / 0.8980 \\
+\rowcolor{tintRow}
+\texttt{c4\_http\_pool}$^{\dagger}$ & + Outbound HTTP pool (\texttt{MaxIdleConnsPerHost} $2\to 1{,}024$) & \textbf{4.60} & 0.0000 & 452,944 $\pm$ 16,494 & \textbf{653,068 $\pm$ 28,533} & \textbf{166.27} & 0.0000 / 0.0000 \\
+\texttt{c5\_buf\_pool}$^{\dagger}$ & + \texttt{sync.Pool} (16\,KiB reader, req frame, 32\,KiB copy) & 4.61 & 0.0000 & 466,454 $\pm$ 6,571 & 606,156 $\pm$ 37,323 & 170.50 & 0.0000 / 0.0000 \\
+\texttt{c6\_complete}$^{\dagger}$ & + Cached PQ TLS config, \texttt{TCP\_NODELAY}, reconnect & 4.62 & 0.0000 & \textbf{471,490 $\pm$ 5,305} & 612,545 $\pm$ 27,667 & 168.06 & 0.0000 / 0.0000 \\
+\midrule
+\multicolumn{8}{l}{\footnotesize Open-loop CO check (\texttt{c6\_complete}, 1,000\,req/s target, 10$\times$20\,s, 200,000 reqs, 0 err): achieved 999.5 $\pm$ 0.0\,req/s; raw TTFT p50/p95/p99 = 5.30 / 19.02 / 98.43\,ms; CO-corrected = 4.96 / 82.56 / 112.89\,ms.} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=ab1,
+  ybar=2pt,
+  bar width=8pt,
+  width=0.56\textwidth,
+  height=6.1cm,
+  ymin=0, ymax=890,
+  ylabel={Paced throughput (k tok/s, $\pm$95\% CI)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={c1, c2, c3, c4, c5, c6},
+  xtick={c1, c2, c3, c4, c5, c6},
+  xticklabels={{\texttt{c1}\\Orig.}, {\texttt{c2}\\FrameEnd}, {\texttt{c3}\\Mux ZAP}, {\texttt{c4}\\HTTP Pool}, {\texttt{c5}\\Buf Pool}, {\texttt{c6}\\Complete}},
+  xticklabel style={font=\scriptsize\sffamily, align=center},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.11,
+  legend style={at={(0.02,0.98)}, anchor=north west, legend columns=2, font=\scriptsize\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=6pt}},
+]
+  \addplot+[
+    fill=ossLight, draw=hanzoMid,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (c1,84.1) +- (0,4.0)
+    (c2,270.7) +- (0,12.0)
+    (c3,270.1) +- (0,4.0)
+    (c4,452.9) +- (0,16.5)
+    (c5,466.5) +- (0,6.6)
+    (c6,471.5) +- (0,5.3)
+  };
+  \addplot+[
+    fill=hanzoBlack, draw=hanzoBlack,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (c1,86.9) +- (0,1.2)
+    (c2,240.8) +- (0,7.6)
+    (c3,279.2) +- (0,2.4)
+    (c4,653.1) +- (0,28.5)
+    (c5,606.2) +- (0,37.3)
+    (c6,612.5) +- (0,27.7)
+  };
+  \node[font=\tiny\sffamily\bfseries, text=hanzoInk, anchor=south] at (axis cs:c2,296) {3.22$\times$ ($C{=}64$)};
+  \node[font=\tiny\sffamily\bfseries, text=hanzoInk, anchor=south] at (axis cs:c4,696) {2.34$\times$ ($C{=}256$)};
+  \draw[hanzoMid, line width=0.6pt] (axis cs:c4,785) -- (axis cs:c6,785);
+  \draw[hanzoMid, line width=0.6pt] (axis cs:c4,770) -- (axis cs:c4,785);
+  \draw[hanzoMid, line width=0.6pt] (axis cs:c6,770) -- (axis cs:c6,785);
+  \node[font=\tiny\sffamily, text=hanzoMid, anchor=south] at (axis cs:c5,792) {Overlapping 95\% CIs (0.0000 HS/req)};
+  \legend{$C=64$, $C=256$}
+\end{axis}
+
+\begin{axis}[
+  name=ab2,
+  at={(ab1.east)}, anchor=west, xshift=1.45cm,
+  ybar,
+  bar width=12pt,
+  ymode=log,
+  log origin=infty,
+  width=0.45\textwidth,
+  height=6.1cm,
+  ymin=50, ymax=18000,
+  ytick={100,1000,10000},
+  yticklabels={100, 1k, 10k},
+  ylabel={$C=256$ TTFT p99 (ms, log scale)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={c1, c2, c3, c4, c5, c6},
+  xtick={c1, c2, c3, c4, c5, c6},
+  xticklabels={{\texttt{c1}\\Orig.}, {\texttt{c2}\\Drain}, {\texttt{c3}\\Mux}, {\texttt{c4}\\HTTP}, {\texttt{c5}\\Buf}, {\texttt{c6}\\Full}},
+  xticklabel style={font=\scriptsize\sffamily, align=center},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.12,
+]
+  \addplot[bar shift=0pt, fill=ossSlate, draw=hanzoMid] coordinates {(c1,877.1) (c3,391.2)};
+  \addplot[bar shift=0pt, fill=alertRed!85, draw=alertRed] coordinates {(c2,3803.1)};
+  \addplot[bar shift=0pt, fill=hanzoBlack, draw=hanzoBlack] coordinates {(c4,166.3) (c5,170.5) (c6,168.1)};
+  \node[font=\tiny\sffamily, text=hanzoInk, anchor=south, align=center] at (axis cs:c1,960) {877\\PQ 1.00};
+  \node[font=\tiny\sffamily\bfseries, text=alertRed, anchor=south, align=center] at (axis cs:c2,4200) {3,803\,ms\\32-conn cap};
+  \node[font=\tiny\sffamily, text=hanzoInk, anchor=south, align=center] at (axis cs:c3,430) {391\\Mock 0.90};
+  \node[font=\tiny\sffamily\bfseries, text=hanzoBlack, anchor=south, align=center] at (axis cs:c4,185) {166\\0 / 0 HS};
+  \node[font=\tiny\sffamily, text=hanzoBlack, anchor=south] at (axis cs:c5,185) {171};
+  \node[font=\tiny\sffamily, text=hanzoBlack, anchor=south] at (axis cs:c6,185) {168};
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Six-step randomized single-factor ablation (10 trials $\times$ 20\,s, HTTP/1.1 SSE inbound, HTTPS mock upstream, 4\,vCPU / 4\,GiB cap). Left: throughput ($\pm$95\% CI) isolates two throughput jumps---\texttt{FrameEnd} drain (\texttt{c1}$\to$\texttt{c2}, $3.22\times$ at $C=64$) and outbound HTTP idle pooling (\texttt{c3}$\to$\texttt{c4}, $2.34\times$ at $C=256$)---followed by flat, overlapping CIs across \texttt{c4}--\texttt{c6}. Right: $C=256$ TTFT p99 shows that \texttt{c2}'s 32-connection \texttt{zaphttp} idle ceiling drives a 3,803\,ms tail spike (red) eliminated by ALPN \texttt{zap-stream/1} multiplexing in \texttt{c3} (391\,ms) and further halved by outbound HTTP pooling in \texttt{c4} (166\,ms).}
+\label{fig:ablation}
+\end{figure}
+
+Three distinct causal mechanisms emerge from reading each row strictly against its predecessor (note that baseline \texttt{c1} reaches 86.9k\,tok/s at $C=256$ and 9.37\,ms $C=1$ TTFT versus 55.8k\,tok/s and 17.73\,ms in the earlier 5$\times$2\,s pilot because Exp~1 uses \texttt{zen 2f2447e} + \texttt{zap v1.9.8} with a 4\,vCPU load-generator cap and HTTPS mock upstream):
+
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item \texttt{FrameEnd} drain alone (\texttt{c1} $\to$ \texttt{c2}): Adding only \texttt{io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))} when \texttt{[DONE]} is seen collapses single-stream Pure-PQ handshakes from 1.0000 to 0.0000 per request, cutting $C=1$ TTFT p50 by 49.0\% (9.37 $\to$ 4.78\,ms) and lifting $C=64$ throughput $3.22\times$ (84.1k $\to$ 270.7k\,tok/s). However, unlocking higher request rates exposes two secondary pool ceilings: \texttt{zaphttp}'s default 32-connection idle cap still forces 0.0701 PQ handshakes/req at $C=256$, driving TTFT p99 up to 3,803.14\,ms, while Go's default outbound \texttt{MaxIdleConnsPerHost=2} forces 0.7459--0.7727 HTTPS handshakes/req against the mock LLM.
+  \item ALPN \texttt{zap-stream/1} striped multiplexing (\texttt{c2} $\to$ \texttt{c3}): Upgrading \texttt{zap-proto.io/go} to \texttt{v1.9.10} and multiplexing streams over persistent Pure-PQ lanes drives internal PQ handshakes to 0.0000 across every concurrency level, cutting $C=256$ TTFT p99 by 89.7\% (3,803.14 $\to$ 391.17\,ms) and lifting $C=256$ throughput $1.16\times$ (240.8k $\to$ 279.2k\,tok/s). Aggregate throughput remains capped near 279k\,tok/s because outbound HTTPS handshakes to the mock LLM climb to 0.8980 per request under Go's default idle pool of 2 connections.
+  \item Outbound HTTP idle pool tuning (\texttt{c3} $\to$ \texttt{c4}): Raising \texttt{MaxIdleConns} and \texttt{MaxIdleConnsPerHost} from 2 to 1,024 (with 64\,KiB socket buffers and compression disabled) collapses mock HTTPS handshakes from 0.8980 to 0.0000 per request, lifting throughput $1.68\times$ at $C=64$ (270.1k $\to$ 452.9k\,tok/s) and $2.34\times$ at $C=256$ (279.2k $\to$ 653.1k\,tok/s, $7.52\times$ above \texttt{c1}) while cutting $C=256$ TTFT p99 by 57.5\% (391.17 $\to$ 166.27\,ms).
+  \item Buffer pooling and TLS config caching (\texttt{c4} $\to$ \texttt{c5} $\to$ \texttt{c6}): Once both internal PQ and outbound HTTPS handshakes reach 0.0000/req, adding \texttt{sync.Pool} buffer reuse (\texttt{c5}: 606.2k $\pm$ 37.3k\,tok/s at $C=256$; 466.5k $\pm$ 6.6k at $C=64$) and stat-based \texttt{cachedPQTLS} with \texttt{TCP\_NODELAY} (\texttt{c6}: 612.5k $\pm$ 27.7k at $C=256$; 471.5k $\pm$ 5.3k at $C=64$) produces 95\% confidence intervals overlapping \texttt{c4} (653.1k $\pm$ 28.5k at $C=256$; 452.9k $\pm$ 16.5k at $C=64$) and virtually identical $C=256$ TTFT p99 (166.27 vs.\ 170.50 vs.\ 168.06\,ms). Neither change yields a statistically distinguishable steady-state throughput gain on this workload: cached TLS configuration only saves work when handshakes occur, and once handshake CPU disappears, buffer allocation is no longer the limiting factor.
+\end{enumerate}
+
+To verify tail behavior without closed-loop queue bounding, we also ran an open-loop coordinated-omission check on \texttt{c6\_complete} at a 1,000\,req/s Poisson-paced target (10 trials $\times$ 20\,s, 200,000 requests, 0 errors). The two-hop stack sustained 999.5 $\pm$ 0.0\,req/s (255.9k\,tok/s) with raw TTFT p50/p95/p99 of 5.30 / 19.02 / 98.43\,ms; applying coordinated-omission correction~\cite{tene2015latency} moved p50/p95/p99 to 4.96 / 82.56 / 112.89\,ms (full-stream p99 130.05\,ms raw vs.\ 132.22\,ms corrected), quantifying the +63.5\,ms p95 queuing shift hidden by uncorrected sampling.
+
+% ============================================================================
+\section{Experimental Methodology}
+\label{sec:method}
+% ============================================================================
+
+\subsection{Physical Testbed and Isolation}
+
+All gateway experiments executed across two physical bare-metal hosts connected over a physical switched Ethernet LAN (1\,Gbps class; observed TCP connect RTT p50 between 1.18\,ms and 4.18\,ms across runs). An ARM64 physical host ran both the Go load driver and a deterministic mock LLM server; an x86\_64 physical host ran one system under test (SUT) at a time sequentially to prevent cross-SUT CPU or memory contention. Both hosts ran CPU-only pods with zero GPU involvement.
+
+Every SUT pod was capped strictly at 4\,vCPU and 4\,GiB RAM via Kubernetes cgroup v2 limits. Multi-container SUTs partitioned that identical 4\,vCPU / 4\,GiB budget across their containers: Hanzo Full Stack and Envoy+gRPC used a 3+1\,vCPU split across two containers, while the four-container Paradigm Centaur subset used a 1+1+0.5+1.5\,vCPU split.
+
+\subsection{Systems Under Test and Egress Relay-Harness Boundary}
+
+We evaluated six gateway implementations plus a four-service agent platform subset (exact digests in Appendix~\ref{app:artifacts}):
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item Hanzo Egress relay harness (\texttt{zap-proto.io/go v1.9.10}, port \texttt{:9653}): Single Go~1.27.1 binary enforcing Pure-PQ mTLS~1.3 (\texttt{ML-KEM-1024 + ML-DSA-65}), validating RFC~8707 bearer tokens, and injecting the upstream bearer key from an isolated custody mount.
+  \item Hanzo Full Stack (\texttt{hanzo-zen sha-3932d6de9} + egress relay harness): Two-container Go~1.27.1 stack evaluated in both OpenAI-compatible HTTP/1.1 SSE inbound mode (Pure-PQ mTLS~1.3 on internal \texttt{zen} $\to$ egress hop) and Dual-Hop Pure-PQ ZAP inbound mode (Pure-PQ mTLS~1.3 on both hops).
+  \item Envoy~v1.33 + Go gRPC \texttt{ext\_proc} (\texttt{STREAMED} mode): C++ Envoy proxy forwarding header and body processing over plaintext loopback gRPC (\texttt{grpc v1.86.0}) to a Go ExternalProcessor holding the upstream key in its environment; client-to-Envoy ran plaintext HTTP/1.1.
+  \item Paradigm Centaur \texttt{iron-proxy} (\texttt{v2026.12.18}) and Centaur four-service subset: \texttt{iron-proxy} (Go~1.27.3 + Rust components) tested standalone and as part of a four-container in-cluster stack (\texttt{pgvector:pg16}, \texttt{centaur-proxy-sync}, \texttt{centaur-token-broker}, \texttt{centaur-iron-proxy}). Because \texttt{centaur-api-rs} requires a cluster-scoped \texttt{sandboxes.agents.x-k8s.io} CustomResourceDefinition and controller after completing 56 PostgreSQL migrations, the four-service subset represents the maximal namespace-scoped deployment without modifying cluster-wide state.
+  \item Bifrost~v2.9.2: Go/JSON gateway (\texttt{GOMAXPROCS=4}) with \texttt{config\_store}, \texttt{logs\_store}, and inference auth enforcement disabled to measure fast-path streaming overhead.
+  \item Portkey AI Gateway~v1.15.2: Node.js~v20.19.6 + Hono single-event-loop TypeScript gateway.
+  \item LiteLLM~v1.114.2: Python~3.13 + FastAPI + Uvicorn configured with 4 worker processes to match the 4\,vCPU cap.
+\end{enumerate}
+
+A critical methodological boundary separates the cross-gateway harness suites (Sections~\ref{sec:eval_paced}--\ref{sec:eval_unpaced} and \ref{sec:eval_full_stacks}) from our production-binary validation (Section~\ref{sec:eval_prod_egress}). The production \texttt{hanzoai/egress} binary (\texttt{sha-8243872d}) intentionally rejects private-network (RFC~1918) upstream destinations to prevent SSRF and requires live external identity (JWKS) and key-management (KMS) endpoints over \texttt{zap+pq://}. In the six-gateway comparison, both the standalone Hanzo Egress SUT and the second hop behind unmodified production \texttt{hanzo-zen} used a relay harness compiled against the exact same pinned \texttt{zap-proto.io/go} transport (\texttt{v1.9.9} pre-fix, \texttt{v1.9.10} post-fix), validating RFC~8707 bearer tokens and reading the upstream key from a separate custody mount. To measure the exact cost omitted by that harness---\texttt{mlockall} memory locking, ES256 JWKS verification, declarative route matching, live \texttt{zap+pq://} KMS/PQ-age custody resolution, line-by-line response secret scrubbing, structured JSON audit logging, and per-principal concurrency caps---Section~\ref{sec:eval_prod_egress} benchmarks the unmodified \texttt{hanzoai/egress@8243872d} container binary head-to-head against the relay harness across 10-trial randomized runs.
+
+\subsection{Workloads, Verification, and Statistical Protocol}
+
+To isolate gateway overhead from GPU scheduling variance, the deterministic mock LLM emits fixed 256-token completions (64 SSE chunks of 4 tokens each) and verifies on every request that the gateway injected the expected upstream authorization bearer header. Two workloads are evaluated:
+\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
+  \item Workload~1 (paced LLM stream): 2.0\,ms mock TTFT followed by 64 deadline-paced SSE chunks at 100\,\textmu s intervals (ideal stream duration 8.3\,ms). Concurrencies $C \in \{1, 24, 64, 256\}$; client and mock pods capped at 2\,vCPU / 1\,GiB each.
+  \item Workload~2 (unpaced saturation ceiling): 0\,ms mock TTFT and 0\,\textmu s inter-chunk delay on the same 256-token SSE payload ($\approx$15.5\,KiB/stream). Concurrencies $C \in \{64, 256\}$; client and mock caps raised to 4\,vCPU / 2\,GiB each so neither bottlenecks the SUT's 4\,vCPU cap.
+\end{itemize}
+
+Every concurrency cell discarded a 1,000\,ms warmup period and executed 5 consecutive timed trials of 2,000\,ms each. Throughput means are reported with two-sided 95\% Student-$t$ confidence intervals ($n=5$, $df=4$, $t_{0.975,4}=2.7764$). Latencies (TTFT and full-stream duration) were recorded in thread-local \texttt{HdrHistogram-go v1.4.0} instances (1\,\textmu s--60\,s, 3 significant figures) and merged across workers and trials. Container memory (RSS and working set) was sampled uniformly from kubelet cgroup counters. Every completed stream verified receipt of all 256/256 tokens and upstream authentication parity. For Hanzo Pure-PQ arms, a pre-flight cryptographic gate asserted negotiated TLS~1.3, \texttt{MLKEM1024} key exchange, \texttt{TLS\_AES\_128\_GCM\_SHA256}, mutual \texttt{ML-DSA-65} peer certificates, and rejection of classical X25519 downgrade attempts.
+
+% ============================================================================
+\section{Evaluation}
+\label{sec:eval}
+% ============================================================================
+
+\subsection{Paced LLM Streaming Across Six Gateways (Workload~1)}
+\label{sec:eval_paced}
+
+Table~\ref{tab:gw_paced} and Figure~\ref{fig:gw_paced} present Workload~1 results across all tested systems, including pre-fix Hanzo baselines for direct comparison.
+
+\begin{table}[t]
+\centering
+\caption{Workload~1 paced streaming results (2.0\,ms TTFT + 64 $\times$ 100\,\textmu s chunks, 4\,vCPU / 4\,GiB SUT cap, 5 trials of 2\,s, mean $\pm$ 95\% CI). All Hanzo egress rows used the relay harness sharing the production \texttt{zap-proto.io/go} transport, not the production \texttt{hanzo-egress} binary. Italic rows show pre-fix baselines from Section~\ref{sec:frameend}. ``Keys'' counts plaintext upstream secrets in gateway pod environments.}
+\label{tab:gw_paced}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l r r r r r r r l}
+\toprule
+\textbf{System} & \textbf{$C{=}1$ TTFT} & \textbf{$C{=}64$ tok/s} & \textbf{$C{=}256$ tok/s} & \textbf{$C{=}256$ TTFT} & \textbf{Idle} & \textbf{Peak} & \textbf{Keys} & \textbf{Wire crypto} \\
+ & \textbf{p50 (ms)} & \textbf{(mean $\pm$ 95\% CI)} & \textbf{(mean $\pm$ 95\% CI)} & \textbf{p50 / p99 (ms)} & \textbf{RSS} & \textbf{RSS} & & \\
+\midrule
+\rowcolor{tintRow}
+Hanzo Egress harness \texttt{v1.9.10} & \textbf{3.97} & 797,353 $\pm$ 77,555 & \textbf{935,548 $\pm$ 86,783} & 37.1 / 130.3 & \textbf{1.42\,MiB} & 95.9\,MiB & \textbf{0} & Pure-PQ mTLS~1.3 \\
+\rowcolor{tintRow}
+Hanzo Full Stack (SSE + harness) & 4.26 & 770,140 $\pm$ 29,607 & 659,689 $\pm$ 42,251 & \textbf{22.5 / 105.8} & 3.79\,MiB & 149.9\,MiB & \textbf{0} & SSE + Pure-PQ mTLS \\
+\rowcolor{tintRow}
+Hanzo Full Stack (ZAP + harness) & 4.40 & \textbf{797,461 $\pm$ 67,023} & 598,605 $\pm$ 247,694 & 42.0 / 238.3 & 3.79\,MiB & 143.5\,MiB & \textbf{0} & Dual-hop Pure-PQ \\
+\textit{Pre-fix Egress harness \texttt{v1.9.9}} & \textit{4.78} & \textit{293,804 $\pm$ 21,821} & \textit{316,597 $\pm$ 95,989} & \textit{57.2 / 329.7} & \textit{1.43\,MiB} & \textit{53.8\,MiB} & \textit{0} & \textit{Pure-PQ mTLS~1.3} \\
+\textit{Pre-fix Full Stack (ZAP + harness)} & \textit{17.71} & \textit{57,851 $\pm$ 3,110} & \textit{56,761 $\pm$ 3,327} & \textit{974.3 / 1,541.1} & \textit{3.95\,MiB} & \textit{220.1\,MiB} & \textit{0} & \textit{Dual-hop Pure-PQ} \\
+\textit{Pre-fix Full Stack (SSE + harness)} & \textit{17.73} & \textit{60,432 $\pm$ 2,647} & \textit{55,756 $\pm$ 11,230} & \textit{1,014.8 / 1,451.0} & \textit{3.95\,MiB} & \textit{220.1\,MiB} & \textit{0} & \textit{SSE + Pure-PQ} \\
+\midrule
+Envoy v1.33 + Go gRPC \texttt{ext\_proc} & 6.65 & 284,083 $\pm$ 20,188 & 477,680 $\pm$ 91,316 & 79.2 / 301.8 & 13.77\,MiB & \textbf{32.8\,MiB} & 1 & Plaintext HTTP + gRPC \\
+Centaur \texttt{iron-proxy} v2026.12.18 & 5.62 & 145,512 $\pm$ 135,603 & 184,078 $\pm$ 251,115 & 120.1 / 5,341.2 & 6.77\,MiB & 99.3\,MiB & 1 & Classical MITM CA \\
+Centaur stack (4 services) & 4.49 & 120,496 $\pm$ 119,724 & 136,596 $\pm$ 217,231 & 122.0 / 8,585.2 & 16.08\,MiB & 105.7\,MiB & 7--11 & Classical MITM + PG \\
+Bifrost v2.9.2 (Go) & 5.84 & 205,545 $\pm$ 22,756 & 146,941 $\pm$ 63,438 & 119.4 / 545.8 & 151.71\,MiB & 337.6\,MiB & 1 & Plaintext HTTP \\
+Portkey v1.15.2 (Node.js) & 37.53 & 73,135 $\pm$ 13,175 & 75,341 $\pm$ 13,298 & 748.0 / 3,182.6 & 62.36\,MiB & 202.1\,MiB & 1 & Plaintext HTTP \\
+LiteLLM v1.114.2 (Python, 4 wk) & 34.94 & 8,758 $\pm$ 546 & OOMKilled (0) & OOMKilled & 3,631.83\,MiB & 4,038.6\,MiB & 2 & Plaintext HTTP \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=p1,
+  xbar=1.2pt,
+  bar width=4.4pt,
+  width=0.56\textwidth,
+  height=6.8cm,
+  xmin=0, xmax=1120,
+  xlabel={Paced throughput (k tok/s, higher is better)},
+  xlabel style={font=\footnotesize\sffamily},
+  symbolic y coords={lite, port, cfs, bif, iron, envoy, fzap, fsse, egress},
+  ymin=lite, ymax=egress,
+  ytick={lite, port, cfs, bif, iron, envoy, fzap, fsse, egress},
+  yticklabels={{LiteLLM v1.114.2}, {Portkey v1.15.2}, {Centaur (4 svcs)}, {Bifrost v2.9.2}, {Centaur iron-proxy}, {Envoy + gRPC}, {Hanzo Full (ZAP)}, {Hanzo Full (SSE)}, {Hanzo Egress harness}},
+  yticklabel style={font=\scriptsize\sffamily},
+  xticklabel style={font=\scriptsize\sffamily},
+  xmajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge y limits=0.08,
+  legend style={at={(0.98,0.03)}, anchor=south east, legend columns=1, font=\scriptsize\sffamily, draw=borderGray, fill=white},
+  reverse legend,
+  nodes near coords,
+  nodes near coords style={font=\tiny\sffamily, xshift=1pt},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/precision=1}
+]
+  \addplot[fill=ossLight, draw=hanzoMid] coordinates {(8.8,lite) (73.1,port) (120.5,cfs) (205.5,bif) (145.5,iron) (284.1,envoy) (797.5,fzap) (770.1,fsse) (797.4,egress)};
+  \addplot[fill=hanzoBlack, draw=hanzoBlack] coordinates {(75.3,port) (136.6,cfs) (146.9,bif) (184.1,iron) (477.7,envoy) (598.6,fzap) (659.7,fsse) (935.5,egress)};
+  \node[font=\tiny\sffamily\bfseries, text=alertRed, anchor=west, yshift=3pt] at (axis cs:18,lite) {OOMKilled ($C{=}256$)};
+  \legend{$C=64$, $C=256$}
+\end{axis}
+
+\begin{axis}[
+  name=p2,
+  at={(p1.east)}, anchor=west, xshift=0.9cm,
+  xbar=1.2pt,
+  bar width=4.4pt,
+  xmode=log,
+  log origin=infty,
+  width=0.47\textwidth,
+  height=6.8cm,
+  xmin=10, xmax=35000,
+  xtick={10,100,1000,10000},
+  xticklabels={10, 100, 1k, 10k},
+  xlabel={$C=256$ TTFT latency (ms, log scale, lower is better)},
+  xlabel style={font=\footnotesize\sffamily},
+  symbolic y coords={lite, port, cfs, bif, iron, envoy, fzap, fsse, egress},
+  ymin=lite, ymax=egress,
+  ytick={lite, port, cfs, bif, iron, envoy, fzap, fsse, egress},
+  yticklabels={},
+  xticklabel style={font=\scriptsize\sffamily},
+  xmajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge y limits=0.08,
+  legend style={at={(0.98,0.97)}, anchor=north east, legend columns=1, font=\scriptsize\sffamily, draw=borderGray, fill=white},
+  reverse legend,
+  point meta=explicit symbolic,
+  nodes near coords={\pgfplotspointmeta},
+  nodes near coords style={font=\tiny\sffamily, xshift=1pt}
+]
+  \addplot[fill=ossLight, draw=hanzoMid] coordinates {(748.0,port)[748] (122.0,cfs)[122] (119.4,bif)[119] (120.1,iron)[120] (79.2,envoy)[79] (42.0,fzap)[42] (22.5,fsse)[23] (37.1,egress)[37]};
+  \addplot[fill=hanzoBlack, draw=hanzoBlack] coordinates {(3182.6,port)[3,183] (8585.2,cfs)[8,585] (545.8,bif)[546] (5341.2,iron)[5,341] (301.8,envoy)[302] (238.3,fzap)[238] (105.8,fsse)[106] (130.3,egress)[130]};
+  \node[font=\tiny\sffamily\bfseries, text=alertRed, anchor=west] at (axis cs:14,lite) {OOMKilled (40,243 errs)};
+  \legend{TTFT p50, TTFT p99}
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Workload~1 paced gateway throughput (left) and $C=256$ TTFT p50/p99 latency on a logarithmic scale (right), across 5 trials of 2\,s on 4\,vCPU / 4\,GiB caps. Hanzo egress rows used the relay harness sharing the production \texttt{zap-proto.io/go} transport, not the production \texttt{hanzo-egress} binary. Centaur 95\% CIs exceed its means at $C \ge 64$ (Table~\ref{tab:gw_paced}).}
+\label{fig:gw_paced}
+\end{figure}
+
+Four architectural behaviors emerge from Workload~1:
+
+First, runtime memory overhead and per-stream buffering separate interpreted and event-loop gateways from compiled ones. Python LiteLLM (4 Uvicorn workers) consumed 3,631.8\,MiB of RSS while completely idle---leaving under 465\,MiB of headroom inside the 4\,GiB container limit---and required 43.0\,s to cold boot. At $C=64$, LiteLLM delivered 8,758\,tok/s (34.2\,req/s) with 594.9\,ms median TTFT and 1,380.4\,ms median full-stream latency; at $C=256$, working-set memory reached 4,068.7\,MiB and the kernel OOM-killed the container, failing all 40,243 requests. Node.js Portkey avoided OOM (62.4\,MiB idle, 202.1\,MiB peak RSS) but buffered SSE chunks before forwarding: at $C=1$, its median TTFT (37.53\,ms) was nearly identical to its full-stream median duration (37.63\,ms), whereas non-buffering gateways returned the first token in 3.97--6.65\,ms. Under $C=256$ concurrency, Portkey's single event loop saturated at 75.3k\,tok/s with a 3,182.6\,ms TTFT p99.
+
+Second, even among Go and Rust/Go gateways, concurrency scaling diverges sharply between $C=64$ and $C=256$. Bifrost~v2.9.2 reached 205.5k\,tok/s at $C=64$ (5.84\,ms $C=1$ TTFT), but its throughput dropped 28.5\% to 146.9k\,tok/s at $C=256$ while peak RSS rose to 337.6\,MiB (from 151.7\,MiB idle, 8.0\,s cold boot). Paradigm Centaur's \texttt{iron-proxy} and four-service stack achieved low single-stream TTFT (5.62\,ms and 4.49\,ms), but exhibited severe trial-to-trial variance at $C \ge 64$ (95\% CIs wider than the mean throughput) and extreme tail stalls at $C=256$: TTFT p99 reached 5,341.2\,ms for standalone \texttt{iron-proxy} and 8,585.2\,ms (8.59\,s) for the four-service stack.
+
+Third, Envoy~v1.33 paired with a Go gRPC \texttt{ext\_proc} sidecar scaled cleanly to 477.7k\,tok/s at $C=256$ with 301.8\,ms TTFT p99 and the lowest paced peak RSS among all tested systems (32.8\,MiB vs.\ 95.9\,MiB for the Hanzo egress relay harness and 143.5--149.9\,MiB for the two-hop Hanzo Full Stack). Envoy's C++ event loop avoids Go garbage collection pauses on the hot proxy path, keeping peak memory compact. However, Envoy ran plaintext HTTP/1.1 inbound and plaintext HTTP/2 gRPC loopback to its processor, with the upstream provider key stored in the processor's environment; adding mutual TLS~1.3 and key-custody isolation would increase its CPU and latency cost.
+
+Fourth, with the bundled \texttt{FrameEnd} drain and \texttt{zap-stream/1} transport enabled, the Hanzo egress relay harness reached 797.4k\,tok/s at $C=64$ (2.81$\times$ Envoy) and 935.5k\,tok/s at $C=256$ (1.96$\times$ Envoy) while enforcing Pure-PQ mTLS~1.3. The two-hop Full Stack (\texttt{hanzo-zen} + egress relay harness) achieved 770.1k--797.5k\,tok/s at $C=64$ (2.71$\times$--2.81$\times$ Envoy; 6.62$\times$ the Centaur four-service subset) and 598.6k--659.7k\,tok/s at $C=256$ (1.25$\times$--1.38$\times$ Envoy; 4.38$\times$--4.83$\times$ the Centaur subset). On the SSE-inbound Full Stack path, $C=256$ TTFT p99 fell from 8,585.2\,ms (Centaur subset) to 105.8\,ms (98.8\% lower), while idle RSS was 3.79\,MiB versus 13.77\,MiB for Envoy (72.5\% less) and 16.08\,MiB for the Centaur subset (76.4\% less). Notice one negative scaling behavior inside the two-hop Hanzo Full Stack itself: throughput dipped from 797.5k\,tok/s at $C=64$ to 598.6k\,tok/s (ZAP inbound, $\pm$247.7k CI) and from 770.1k to 659.7k\,tok/s (SSE inbound) at $C=256$, whereas the single-hop egress relay harness continued climbing to 935.5k\,tok/s. Under 256 concurrent streams split across a 3+1\,vCPU two-container boundary, internal scheduling and dual-hop Pure-PQ framing contention reduce aggregate throughput relative to single-hop operation.
+
+\subsection{Unpaced Saturation Ceiling and Memory Footprint (Workload~2)}
+\label{sec:eval_unpaced}
+
+Workload~2 removes all mock sleep delays (0\,ms TTFT, 0\,\textmu s inter-chunk spacing) and raises client and mock caps to 4\,vCPU / 2\,GiB each to expose raw proxy saturation ceilings and failure modes across the four highest-throughput architectures. Table~\ref{tab:gw_unpaced} and Figure~\ref{fig:gw_unpaced_mem} report the results.
+
+\begin{table}[t]
+\centering
+\caption{Workload~2 unpaced saturation results (0\,ms mock delay, 256-token SSE streams, 4\,vCPU / 4\,GiB SUT cap, 5 trials of 2\,s, mean $\pm$ 95\% CI). Hanzo egress rows used the relay harness sharing the production \texttt{zap-proto.io/go} transport, not the production \texttt{hanzo-egress} binary.}
+\label{tab:gw_unpaced}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l r r r r r l}
+\toprule
+\textbf{System} & \textbf{$C{=}64$ tok/s} & \textbf{$C{=}64$ TTFT} & \textbf{$C{=}256$ tok/s} & \textbf{$C{=}256$ TTFT} & \textbf{Errors} & \textbf{Wire crypto} \\
+ & \textbf{(mean $\pm$ 95\% CI)} & \textbf{p50 / p99} & \textbf{(mean $\pm$ 95\% CI)} & \textbf{p50 / p99} & \textbf{(Err \%)} & \\
+\midrule
+\rowcolor{tintRow}
+Hanzo Egress harness \texttt{v1.9.10} & 990,977 $\pm$ 118,803 & 10.29 / 24.66\,ms & \textbf{1,513,265 $\pm$ 88,328} & \textbf{20.67} / 121.15\,ms & 0 (0.00\%) & Pure-PQ mTLS~1.3 \\
+Envoy v1.33 + Go gRPC \texttt{ext\_proc} & 869,324 $\pm$ 80,669 & 12.92 / 25.07\,ms & 1,438,927 $\pm$ 176,355 & 22.96 / \textbf{67.07}\,ms & 0 (0.00\%) & Plaintext HTTP + gRPC \\
+\rowcolor{tintRow}
+Hanzo Full Stack (ZAP + harness) & 863,872 $\pm$ 63,187 & 11.79 / \textbf{19.33}\,ms & 1,113,640 $\pm$ 133,270 & 31.65 / 154.24\,ms & 0 (0.00\%) & Dual-hop Pure-PQ \\
+Centaur \texttt{iron-proxy} v2026.12.18 & \textbf{1,051,168 $\pm$ 518,045} & \textbf{8.81} / 67.65\,ms & 24,341 $\pm$ 56,849 & 204.93 / 2,693.12\,ms & 2,096 (50.17\% at $C{=}256$) & Classical MITM CA \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=u1,
+  ybar=3pt,
+  bar width=10pt,
+  width=0.50\textwidth,
+  height=5.6cm,
+  ymin=0, ymax=1850,
+  ylabel={Unpaced throughput (k tok/s)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={Egress, Envoy, FullZAP, Iron},
+  xtick=data,
+  xticklabels={{Hanzo Egress\\harness}, {Envoy +\\gRPC}, {Hanzo Full\\(ZAP)}, {Centaur\\iron-proxy}},
+  xticklabel style={font=\scriptsize\sffamily, align=center},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.22,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=2, font=\scriptsize\sffamily, draw=borderGray, fill=white},
+]
+  \addplot+[
+    fill=ossLight, draw=hanzoMid,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (Egress,991.0) +- (0,118.8)
+    (Envoy,869.3) +- (0,80.7)
+    (FullZAP,863.9) +- (0,63.2)
+    (Iron,1051.2) +- (0,518.0)
+  };
+  \addplot+[
+    fill=hanzoBlack, draw=hanzoBlack,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (Egress,1513.3) +- (0,88.3)
+    (Envoy,1438.9) +- (0,176.4)
+    (FullZAP,1113.6) +- (0,133.3)
+    (Iron,24.3) +- (0,24.3)
+  };
+  \node[font=\tiny\sffamily\bfseries, text=alertRed, fill=white, fill opacity=0.9, text opacity=1, draw=alertRed!60, rounded corners=1pt, inner sep=1.5pt, align=center] at ([xshift=14pt]axis cs:Iron,360) {50.17\% err\\($C{=}256$)};
+  \draw[-{Stealth[length=1.5mm]}, alertRed, line width=0.5pt] ([xshift=10pt]axis cs:Iron,210) -- ([xshift=7pt]axis cs:Iron,65);
+  \legend{$C=64$ ($\pm$95\% CI), $C=256$ ($\pm$95\% CI)}
+\end{axis}
+
+\begin{axis}[
+  name=u2,
+  at={(u1.east)}, anchor=west, xshift=2.6cm,
+  xbar=1.2pt,
+  bar width=4.2pt,
+  xmode=log,
+  log origin=infty,
+  width=0.45\textwidth,
+  height=5.6cm,
+  xmin=1, xmax=9000,
+  xtick={1,10,100,1000},
+  xticklabels={1, 10, 100, 1k},
+  xlabel={Container RSS (MiB, log scale, lower is better)},
+  xlabel style={font=\footnotesize\sffamily},
+  symbolic y coords={lite, bif, port, cfs, iron, envoy, fsse, egress},
+  ytick=data,
+  yticklabels={{LiteLLM}, {Bifrost}, {Portkey}, {Centaur (4 svcs)}, {iron-proxy}, {Envoy + gRPC}, {Hanzo Full}, {Hanzo Egress}},
+  yticklabel style={font=\scriptsize\sffamily},
+  xticklabel style={font=\scriptsize\sffamily},
+  xmajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge y limits=0.09,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=2, font=\scriptsize\sffamily, draw=borderGray, fill=white},
+  reverse legend,
+]
+  \addplot[fill=ossLight, draw=hanzoMid] coordinates {(3631.8,lite) (151.7,bif) (62.4,port) (16.1,cfs) (6.8,iron) (13.8,envoy) (3.8,fsse) (1.4,egress)};
+  \addplot[fill=hanzoBlack, draw=hanzoBlack] coordinates {(4038.6,lite) (337.6,bif) (202.1,port) (105.7,cfs) (99.3,iron) (32.8,envoy) (149.9,fsse) (95.9,egress)};
+  \legend{Idle RSS, Paced Peak RSS}
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Left: Workload~2 unpaced saturation throughput with 95\% Student-$t$ confidence intervals ($C=64, 256$; \texttt{iron-proxy} $C=256$ lower error bar clipped at zero, 50.17\% failure rate). Right: Idle versus Workload~1 peak RSS across all tested gateways on a logarithmic scale; Envoy+gRPC achieves the lowest paced peak RSS (32.8\,MiB) while Hanzo Egress and Full Stack achieve the lowest idle RSS (1.42 and 3.79\,MiB). All Hanzo egress data used the relay harness sharing the production \texttt{zap-proto.io/go} transport.}
+\label{fig:gw_unpaced_mem}
+\end{figure}
+
+Unpaced saturation exposes distinct trade-offs where competing systems win specific cells:
+\begin{itemize}[leftmargin=1.4em, itemsep=2pt]
+  \item At $C=64$, Paradigm Centaur \texttt{iron-proxy} achieved the highest mean throughput among the four systems (1,051.2k $\pm$ 518.0k\,tok/s, 4,106.1\,req/s) and the lowest median TTFT (8.81\,ms), though with a wide 95\% CI overlapping the other three systems and a higher p99 TTFT (67.65\,ms vs.\ 19.33--25.07\,ms). At $C=256$, however, \texttt{iron-proxy} collapsed under saturation: throughput fell to 24.3k $\pm$ 56.8k\,tok/s with 2,096 failed requests out of 4,178 attempts (50.17\% error rate) and a 2,693.1\,ms TTFT p99.
+  \item At $C=256$, the Hanzo egress relay harness reached 1,513.3k $\pm$ 88.3k\,tok/s (5,911.2\,req/s, 0 errors across 63,064 completed streams) and plaintext Envoy+gRPC reached 1,438.9k $\pm$ 176.4k\,tok/s (5,620.8\,req/s, 0 errors across 61,956 streams). Their 95\% confidence intervals overlap, and Envoy achieved a substantially lower $C=256$ TTFT p99 (67.07\,ms vs.\ 121.15\,ms for the Hanzo egress relay harness and 154.24\,ms for the two-hop Hanzo Full Stack), reflecting tighter tail pacing from Envoy's C++ worker threads without Go garbage collection or Pure-PQ AEAD work.
+  \item Physical wire ceiling: At 5,911.2\,req/s of $\approx$15.5\,KiB SSE responses, the egress relay harness moves $\approx$1.46\,Gbps of full-duplex payload over the 1\,Gbps-class switched Ethernet link (combining client-to-SUT and SUT-to-mock traffic). At this operating point, the physical link---not the Go transport---bounds throughput; on local loopback without the HTTP/1.1 mock upstream or NIC limit, the same \texttt{zap-proto.io/go v1.9.10} striped transport reaches 8,320,000\,tok/s.
+  \item Two-hop Full Stack unpaced cost: Routing through \texttt{hanzo-zen} plus the egress relay harness over dual-hop Pure-PQ mTLS~1.3 sustained 1,113.6k $\pm$ 133.3k\,tok/s (4,350.2\,req/s, 0 errors across 47,926 streams) at $C=256$---26.4\% below the single-hop egress relay harness, directly quantifying the CPU and framing cost of adding a second Pure-PQ-encrypted routing hop inside the same 4\,vCPU envelope. At $C=64$, the two-hop Full Stack recorded the lowest TTFT p99 (19.33\,ms) among the four tested systems.
+\end{itemize}
+
+\subsection{Production Egress Binary vs.\ Relay Harness}
+\label{sec:eval_prod_egress}
+
+Because Sections~\ref{sec:eval_paced}--\ref{sec:eval_unpaced} evaluated the Hanzo egress tier using a relay harness sharing the production \texttt{zap-proto.io/go v1.9.10} transport, we executed a direct head-to-head comparison against the unmodified production container binary \texttt{hanzoai/egress@8243872d} (\texttt{cmd/egress}, exact OCI digest in Appendix~\ref{app:artifacts}). The production binary ran under its real hardened security posture: \texttt{mlockall} with \texttt{CAP\_IPC\_LOCK} only (\texttt{drop: [ALL]}), \texttt{readOnlyRootFilesystem: true}, a mounted \texttt{CREDENTIALS\_DIRECTORY} PQ-age (\texttt{age1pq1...}) unsealing identity, Pure-PQ mTLS~1.3 (ML-KEM-1024 + ML-DSA-65, ALPN \texttt{zap-stream/1}), ES256 JWKS token verification, and \texttt{zap+pq://} KMS/IAM RPCs. Both SUTs ran on the x86\_64 host under the 4\,vCPU / 4\,GiB cap against the ARM64 load driver and HTTPS TLS~1.3 mock LLM (Workload~1 paced: 2.0\,ms TTFT + 64 $\times$ 100\,\textmu s, 256 tokens; $C \in \{1, 64, 256\}$; $n=10$ trials $\times$ 20\,s after 5\,s warmup; randomized order, \texttt{seed=20261220}).
+
+Two benchmark-specific configurations are disclosed explicitly: \texttt{EGRESS\_RPM} was raised from its default 600\,req/min (10\,req/s) to 10,000,000 so steady-state handler overhead and unmodified concurrency caps (\texttt{inflight=512}, \texttt{inflightOrg=64}, \texttt{inflightWho=16}) could be measured rather than per-minute rate limiting, and a benchmark-only policy route targeted the isolated-namespace HTTPS mock provider. Table~\ref{tab:prod_egress} and Figure~\ref{fig:prod_egress} compare the relay harness against three unmodified production egress modes.
+
+\begin{table}[t]
+\centering
+\caption{Unmodified production \texttt{hanzoai/egress@8243872d} (\texttt{cmd/egress}) versus the relay harness (Workload~1 paced, HTTPS mock upstream, 4\,vCPU / 4\,GiB cap, $n=10$ trials $\times$ 20\,s after 5\,s warmup, Student-$t$ 95\% CI). Production arms run with \texttt{mlockall}, ES256 JWKS verification, \texttt{zap+pq://} KMS/IAM, response secret scrubbing, and structured JSON audit logging. At $C=64$, \texttt{/v1/route/} multi-principal and relay harness 95\% CIs overlap.}
+\label{tab:prod_egress}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{l r r r r r r}
+\toprule
+\textbf{Egress arm} & \textbf{$C{=}1$ TTFT} & \textbf{$C{=}64$ tok/s} & \textbf{$C{=}256$ tok/s} & \textbf{$C{=}256$ TTFT} & \textbf{Errors (429)} & \textbf{Peak Mem} \\
+ & \textbf{p50 / p99 (ms)} & \textbf{(mean $\pm$ 95\% CI)} & \textbf{(mean $\pm$ 95\% CI)} & \textbf{p50 / p99 (ms)} & \textbf{($C{=}64$ / $C{=}256$)} & \textbf{(MiB)} \\
+\midrule
+Relay harness (\texttt{/v1/relay}, no KMS/\texttt{mlockall}) & \textbf{3.88 / 5.47} & \textbf{762,892 $\pm$ 34,674} & \textbf{916,692 $\pm$ 29,984} & 44.13 / 171.26 & 0 / 0 & \textbf{81.0} \\
+\rowcolor{tintRow}
+Prod \texttt{/v1/route/} (multi-principal, 5\,m cache) & 4.21 / 6.50 & 715,638 $\pm$ 34,161 & 852,764 $\pm$ 6,747 & 47.42 / 194.05 & 0 / 0 & 230.0 \\
+Prod \texttt{/v1/relay} (multi-principal, uncached KMS) & 5.89 / 8.79 & 531,279 $\pm$ 4,054 & 578,539 $\pm$ 23,325 & 75.97 / 231.94 & 0 / 0 & 248.0 \\
+Prod \texttt{/v1/route/} (single-principal, \texttt{inflightWho=16}) & 4.18 / 6.05 & 333,257 $\pm$ 7,623 & 231,434 $\pm$ 3,312 & 23.58 / 61.22$^{*}$ & 2.05M / 2.89M & 121.0 \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{3pt}
+\begin{minipage}{\textwidth}
+\scriptsize $^{*}$Single-principal TTFT reflects only the $\le 16$ concurrent accepted streams; 2,048,927 requests at $C=64$ (88.7\%) and 2,891,506 at $C=256$ (94.1\%) were rejected immediately with HTTP~429. Across all Exp~2 trials, the mock KMS/IAM server recorded 1,815,017 KMS hits (including 907,506 user-scope 404 fallbacks to org-scope keys), 7 JWKS fetches, and 1 token call.
+\end{minipage}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=pe1,
+  ybar=2pt,
+  bar width=10pt,
+  width=0.60\textwidth,
+  height=5.4cm,
+  ymin=0, ymax=1090,
+  ylabel={Paced throughput (k tok/s, $\pm$95\% CI)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={Harness, RouteMP, RelayMP, RouteSP},
+  xtick=data,
+  xticklabels={{Relay\\Harness}, {Prod \texttt{/v1/route/}\\(multi-princ.)}, {Prod \texttt{/v1/relay}\\(uncached KMS)}, {Prod \texttt{/v1/route/}\\(single-princ.)}},
+  xticklabel style={font=\scriptsize\sffamily, align=center},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.18,
+  legend style={at={(0.98,0.98)}, anchor=north east, legend columns=2, font=\scriptsize\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=6pt}},
+]
+  \addplot+[
+    fill=ossLight, draw=hanzoMid,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (Harness,762.9) +- (0,34.7)
+    (RouteMP,715.6) +- (0,34.2)
+    (RelayMP,531.3) +- (0,4.1)
+    (RouteSP,333.3) +- (0,7.6)
+  };
+  \addplot+[
+    fill=hanzoBlack, draw=hanzoBlack,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (Harness,916.7) +- (0,30.0)
+    (RouteMP,852.8) +- (0,6.7)
+    (RelayMP,578.5) +- (0,23.3)
+    (RouteSP,231.4) +- (0,3.3)
+  };
+  \node[font=\tiny\sffamily\bfseries, text=hanzoBlack, anchor=south] at ([xshift=7pt]axis cs:RouteMP,868) {93.0\%};
+  \node[font=\tiny\sffamily\bfseries, text=hanzoMid, anchor=south] at ([xshift=7pt]axis cs:RelayMP,610) {63.1\%};
+  \node[font=\tiny\sffamily\bfseries, text=alertRed, align=center, anchor=south] at (axis cs:RouteSP,365) {HTTP 429 cap\\(2.05M--2.89M)};
+  \legend{$C=64$, $C=256$}
+\end{axis}
+
+\begin{axis}[
+  name=pe2,
+  at={(pe1.east)}, anchor=west, xshift=1.45cm,
+  ybar,
+  bar width=16pt,
+  width=0.38\textwidth,
+  height=5.4cm,
+  ymin=0, ymax=300,
+  ylabel={Peak container memory (MiB)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={Harness, RouteSP, RouteMP, RelayMP},
+  xtick={Harness, RouteSP, RouteMP, RelayMP},
+  xticklabels={{Relay\\Harness}, {Prod\\1-princ.}, {Prod\\\texttt{/route/}}, {Prod\\\texttt{/relay}}},
+  xticklabel style={font=\scriptsize\sffamily, align=center},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.22,
+  nodes near coords,
+  nodes near coords style={font=\tiny\sffamily, yshift=1pt},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/precision=0}
+]
+  \addplot[bar shift=0pt, fill=ossLight, draw=hanzoMid] coordinates {(Harness,81) (RouteSP,121)};
+  \addplot[bar shift=0pt, fill=hanzoBlack, draw=hanzoBlack] coordinates {(RouteMP,230) (RelayMP,248)};
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Unmodified production \texttt{hanzoai/egress@8243872d} versus the relay harness (10 trials $\times$ 20\,s, 4\,vCPU / 4\,GiB cap). Left: throughput at $C=64$ and $C=256$ ($\pm$95\% CI); production \texttt{/v1/route/} retains 93.0\% of relay-harness throughput at $C=256$ (0 errors), uncached \texttt{/v1/relay} retains 63.1\% while executing 1.815M KMS calls and PQ-age decryptions, and single-principal callers hit the unmodified \texttt{inflightWho=16} HTTP~429 cap. Right: peak container memory increases by +149\,MiB (\texttt{/v1/route/}) to +167\,MiB (\texttt{/v1/relay}) from \texttt{mlockall}, scrubbing, and structured audit logging.}
+\label{fig:prod_egress}
+\end{figure}
+
+Comparing the relay harness directly against unmodified \texttt{cmd/egress} quantifies three distinct production costs absent from the harness:
+
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item Policy-route enforcement (\texttt{/v1/route/}, multi-principal): Enabling ES256 JWT verification, declarative route matching, HTTPS upstream TLS~1.3, line-by-line response secret scrubbing, \texttt{mlockall}, and structured JSON audit logging---while caching the PQ-age-decrypted provider secret (\texttt{SecretTTL=5m})---sustains 852.8k $\pm$ 6.7k\,tok/s at $C=256$ (93.0\% of the relay harness's 916.7k $\pm$ 30.0k\,tok/s) and 715.6k $\pm$ 34.2k\,tok/s at $C=64$ (93.8\% of the harness's 762.9k $\pm$ 34.7k\,tok/s, overlapping CIs) with zero errors across 1,248,358 completed streams. Single-stream median TTFT rises by +0.33\,ms (3.88 $\to$ 4.21\,ms; p99 5.47 $\to$ 6.50\,ms), $C=256$ TTFT p99 rises from 171.26\,ms to 194.05\,ms (+13.3\%), and peak container memory increases by +149.0\,MiB (81.0 $\to$ 230.0\,MiB) due to locked pages, audit buffers, and per-stream scrubbing state.
+  \item Uncached per-call custody resolution (\texttt{/v1/relay}, multi-principal): By design, \texttt{/v1/relay} caches zero provider secrets so key revocations and rotations apply on the very next request; every call invokes \texttt{custody.resolve}, issuing two \texttt{zap+pq://} KMS RPCs (a user-scope lookup returning 404 followed by the org-scope fallback) plus a PQ-age \texttt{OpenWith} decryption. Across Exp~2, this exercised 1,815,017 KMS hits (907,506 user-scope 404s) with zero request errors, sustaining 578.5k $\pm$ 23.3k\,tok/s at $C=256$ (63.1\% of harness) and 531.3k $\pm$ 4.1k\,tok/s at $C=64$ (69.6\% of harness), while adding +2.01\,ms to $C=1$ TTFT p50 (3.88 $\to$ 5.89\,ms) and +167.0\,MiB peak memory (248.0\,MiB). The 29.9-percentage-point throughput gap between cached \texttt{/v1/route/} (93.0\%) and uncached \texttt{/v1/relay} (63.1\%) directly prices immediate per-call key rotation versus 5-minute secret caching.
+  \item Per-principal concurrency isolation (\texttt{inflightWho=16}, \texttt{inflightOrg=64}): Under a single caller identity, \texttt{/v1/route/} matches multi-principal latency at $C=1$ (4.18\,ms TTFT, 0 errors), but strictly rejects concurrency above 16 with HTTP~429: 2,048,927 rejections at $C=64$ (88.7\% of attempts; 333.3k $\pm$ 7.6k\,tok/s admitted) and 2,891,506 rejections at $C=256$ (94.1\% of attempts; 231.4k $\pm$ 3.3k\,tok/s admitted). This confirms fail-closed per-tenant DoS containment and explains why benchmarking high concurrency on a single egress replica requires either multiple caller principals (as in production multi-tenant traffic) or an explicit concurrency-cap override.
+\end{enumerate}
+
+\subsection{Key-Custody and Wire-Security Posture}
+\label{sec:eval_security}
+
+Performance differences across gateways reflect differing security architectures. Table~\ref{tab:custody} summarizes key exposure, transport cryptography, memory locking, and hot-path database dependencies across the tested systems.
+
+\begin{table}[t]
+\centering
+\caption{Security and key-custody comparison across tested gateways. For Hanzo, \texttt{mlockall}, ES256 JWKS verification, response scrubbing, and PQ-\texttt{age} KMS custody are exercised directly on the unmodified production \texttt{hanzoai/egress@8243872d} binary in Section~\ref{sec:eval_prod_egress}; the six-gateway cross-comparison in Tables~\ref{tab:gw_paced}--\ref{tab:gw_unpaced} exercised the Pure-PQ mTLS~1.3 wire transport and RFC~8707 token validation via the relay harness.}
+\label{tab:custody}
+\resizebox{\textwidth}{!}{%
+\scriptsize
+\begin{tabular}{>{\raggedright\arraybackslash}p{2.7cm} >{\raggedright\arraybackslash}p{2.0cm} >{\raggedright\arraybackslash}p{3.0cm} >{\raggedright\arraybackslash}p{1.2cm} >{\raggedright\arraybackslash}p{2.9cm} >{\raggedright\arraybackslash}p{2.2cm}}
+\toprule
+\textbf{System} & \textbf{Plaintext keys in gateway env} & \textbf{Wire cryptography} & \textbf{\texttt{mlockall}} & \textbf{At-rest key custody} & \textbf{Hot-path external DB} \\
+\midrule
+\rowcolor{tintRow}
+Hanzo Zen + Egress & 0 in \texttt{hanzo-zen} & Pure-PQ mTLS~1.3 (ML-KEM-1024 + ML-DSA-65) & Yes (prod) & PQ-\texttt{age} (\texttt{aead+xwing}) KMS; per-org/user IAM & No \\
+Centaur stack (4 svcs) & 1 in \texttt{iron-proxy}; 7--11 across stack & Classical ECDSA MITM CA + plaintext local HTTP/PG & No & ActiveRecord AES + env/1Password & Yes (\texttt{pgvector} + cluster CRD) \\
+Envoy + gRPC \texttt{ext\_proc} & 1 (\texttt{ext\_proc} env) & Classical TLS / plaintext loopback tested & No & Bring your own & No \\
+Bifrost v2.9.2 & 1 (proxy env) & Classical HTTP/TLS & No & Plaintext / Vault add-on & Optional \\
+Portkey v1.15.2 & 1 (or forwarded) & Classical HTTP/TLS & No & None (OSS gateway) & No \\
+LiteLLM v1.114.2 & 2 (provider + master) & Classical HTTP/TLS & No & Optional KMS add-on & Optional Postgres \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Separating credential custody into an isolated egress process removes all upstream provider keys from the routing gateway (\texttt{hanzo-zen}), whereas every single-hop competitor and the Envoy \texttt{ext\_proc} sidecar held at least one plaintext provider key in its process environment. The Centaur four-service stack held 7 plaintext secret or key environment variables across its four containers (11 when \texttt{centaur-api-rs} is included) and required 5.14\,s to boot those four services (plus an estimated 16--22\,s for \texttt{centaur-api-rs}'s 56 SQLx migrations), compared with 0.35\,s for the two-container Hanzo stack.
+
+\subsection{Complete Multi-Service Stack Comparison}
+\label{sec:eval_full_stacks}
+
+Because Section~\ref{sec:eval_paced} evaluated only the namespace-scoped four-service Centaur subset, we ran a separate full-stack comparison deploying the complete 12-container Paradigm Centaur platform (v2026.12.18, including \texttt{centaur-api-rs}, \texttt{paradedb} PostgreSQL with 73 migrations, and its 4 \texttt{agents.x-k8s.io} CRDs) against the complete 9-container Hanzo platform (\texttt{cloud}, \texttt{zen}, \texttt{egress} relay, \texttt{ingress}, \texttt{sql}, \texttt{s3}, \texttt{pubsub}, \texttt{kv}, and OLAP \texttt{datastore}) under the same 4\,vCPU / 4\,GiB total stack cap (5 trials $\times$ 2\,s, 1\,s warmup). In this run, production \texttt{hanzoai/egress:sha-8243872d} verified \texttt{mlockall()} under \texttt{CAP\_IPC\_LOCK} and failed closed without live IAM, KMS, and \texttt{age1pq1...} keys; the matching \texttt{zap-proto.io/go v1.9.10} relay harness then occupied the \texttt{1050m / 800Mi} egress slot for mock-LLM streaming. Table~\ref{tab:full_stack} summarizes the trade-offs.
+
+\begin{table}[t]
+\centering
+\caption{Complete multi-service platform comparison under a shared 4\,vCPU / 4\,GiB total stack cap (5 trials of 2\,s; Hanzo streaming used the \texttt{v1.9.10} egress relay harness in the \texttt{1050m} egress slot). Bold indicates the favorable value in each row.}
+\label{tab:full_stack}
+\resizebox{\textwidth}{!}{%
+\scriptsize
+\begin{tabular}{l r r}
+\toprule
+\textbf{Metric (4\,vCPU / 4\,GiB total stack cap)} & \textbf{Paradigm Centaur Complete (12 containers)} & \textbf{Hanzo Complete (9 containers)} \\
+\midrule
+Paced $C=1$ TTFT p50 / p99 & 4.07 / 7.15\,ms (1-hop classical MITM TLS) & \textbf{3.95 / 5.49\,ms} (2-hop Pure-PQ ZAP) \\
+Paced $C=256$ tok/s (TTFT p50 / p99) & \textbf{844,783 $\pm$ 67,088} (\textbf{17.3 / 50.0\,ms}) & 388,991 $\pm$ 27,764 (127.3 / 277.8\,ms)$^{*}$ \\
+Unpaced $C=256$ tok/s (0 errors both) & \textbf{884,447 $\pm$ 77,853} (1.85 cores on \texttt{iron-proxy}) & 387,684 $\pm$ 13,309 (0.90 \texttt{zen} + 0.59 \texttt{egress}) \\
+Control-plane $C=64$ throughput & \textbf{2,634.3\,ops/s} (\texttt{/oauth/token} + \texttt{/api/session}) & 116.8 (\texttt{/v1/models}); 458.8\,ops/s (\texttt{/readyz}) \\
+Idle RSS / Working Set & \textbf{100.9 / 224.9\,MiB} (261.5 / 383.3 warmed) & 494.8 / 881.6\,MiB (\texttt{zen+egress} = 4.17\,MiB) \\
+Cold boot (cached images) & 12.0\,s (\texttt{api-rs}) + 14\,s CRD hook + 73 migrations$^{\dagger}$ & \textbf{8.0\,s} all 9/9 pods Running (0 external deps) \\
+Cluster-scoped RBAC / CRDs & 4 CRDs, 3 ClusterRoles, 2 Bindings, 14 NetPols & \textbf{0 CRDs, 0 ClusterRoles, 0 Bindings} \\
+Plaintext provider keys / \texttt{mlockall} & 12 env secrets + \texttt{iron-proxy} key / No & \textbf{0 provider keys in \texttt{cloud}/\texttt{zen} / Yes (prod)} \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+{\scriptsize $^{*}$Three-hop \texttt{ingress} (350m) $\to$ \texttt{zen} $\to$ \texttt{egress} SSE reached 419,064 $\pm$ 13,683\,tok/s (102.5 / 209.9\,ms TTFT p50/p99). $^{\dagger}$\texttt{slackbotv2} exited in CrashLoop without a live Slack token; 4 chart/AppArmor patches were required to boot.}
+\end{table}
+
+This full-stack experiment highlights how CPU-cap partitioning and hop count govern streaming throughput. Giving Centaur's single-hop \texttt{iron-proxy} 1,900\,mCPU (47.5\% of the 4\,vCPU stack budget) with classical TLS and zero JSON metering allowed it to sustain 844.8k\,tok/s paced and 884.4k\,tok/s unpaced with zero errors---reversing its earlier standalone collapse when \texttt{iron-proxy} ran inside a tighter unpaced harness configuration---and Centaur also led on control-plane session queries (2,634.3 vs.\ 116.8--458.8\,ops/s) and total idle RAM (100.9--261.5 vs.\ 494.8\,MiB RSS, where unified \texttt{hanzo-cloud} alone used 353.6\,MiB loading 30+ platform subsystems and OLAP \texttt{datastore} used 86.7\,MiB). Under the 9-container Hanzo split, \texttt{hanzo-zen} was limited to 1,050\,mCPU (saturating at 0.90 average cores during unpaced runs) while executing two Pure-PQ mTLS~1.3 hops and per-token JSON metering, yielding 389.0k\,tok/s paced and 387.7k\,tok/s unpaced. Hanzo Complete retained lower single-stream $C=1$ TTFT (3.95 vs.\ 4.07\,ms; p99 5.49 vs.\ 7.15\,ms), faster cached cold boot (8.0\,s with zero external dependencies or cluster-scoped CRDs), and fail-closed Pure-PQ credential isolation.
+
+% ============================================================================
+\section{Discussion and Threats to Validity}
+\label{sec:threats}
+% ============================================================================
+
+Several experimental boundaries constrain how these results generalize:
+
+\emph{Relay harness versus production egress binary.} The six-gateway comparison (Sections~\ref{sec:eval_paced}--\ref{sec:eval_unpaced}) and nine-container full-stack run (Section~\ref{sec:eval_full_stacks}) used a relay harness built on the pinned \texttt{zap-proto.io/go} transport. Section~\ref{sec:eval_prod_egress} closes this validity gap by benchmarking the unmodified production \texttt{hanzoai/egress@8243872d} binary head-to-head against the harness: cached policy routes (\texttt{/v1/route/}) retain 93.0\% of harness throughput at $C=256$ (852.8k vs.\ 916.7k\,tok/s, +0.33\,ms $C=1$ TTFT, +149\,MiB peak memory), whereas uncached per-call KMS/PQ-age custody (\texttt{/v1/relay}) retains 63.1\% (578.5k\,tok/s, +2.01\,ms $C=1$ TTFT, +167\,MiB peak memory) and single-principal callers hit the unmodified \texttt{inflightWho=16} HTTP~429 cap. Two controlled adjustments remain in Exp~2: \texttt{EGRESS\_RPM} was raised to 10,000,000 to avoid measuring the 10\,req/s default rate limit, and the benchmark policy route targeted the isolated-namespace HTTPS mock provider rather than a public WAN API.
+
+\emph{Single-factor ablation and null steps.} While the initial 5$\times$2\,s remediation bundled four changes together (Section~\ref{sec:frameend}), the randomized 10$\times$20\,s six-step ablation in Section~\ref{sec:ablation} isolates the three causal gains (\texttt{FrameEnd} drain, ALPN \texttt{zap-stream/1} multiplexing, and outbound HTTP idle pooling) and documents that \texttt{sync.Pool} buffer reuse and stat-based TLS config caching yield overlapping 95\% CIs once handshakes reach 0.0000/req. Because the ablation held inbound HTTP/1.1 SSE constant, dual-hop ZAP inbound behavior at $C=256$ remains bounded by the 3+1\,vCPU container split observed in Section~\ref{sec:eval_paced}.
+
+\emph{Synthetic mock pacing versus GPU decode.} Workload~1 emits 256 tokens in 8.3\,ms (over 30,000\,tok/s per stream), orders of magnitude faster than physical GPU token decode (typically 20--200\,tok/s per stream). Fast pacing intentionally compresses idle wait time to stress gateway CPU, framing, allocation, and pool-management paths under 4\,vCPU caps. Under slower real-model decode, throughput is bounded by active open connections and per-connection memory rather than per-second chunk rate; in that regime, idle and per-connection RSS (where Envoy+gRPC at 32.8\,MiB peak and Hanzo Egress at 1.42\,MiB idle hold large advantages over Python LiteLLM at 3,631.8\,MiB) become the primary capacity constraint.
+
+\emph{Closed-loop concurrency and coordinated omission.} The cross-gateway comparisons use fixed-concurrency closed-loop workers ($C \in \{1, 24, 64, 256\}$). As established by Schroeder et al.~\cite{schroeder2006open} and Tene~\cite{tene2015latency}, closed-loop generators cap queue depth at $C$, masking unbounded queuing delays under open-loop arrivals near saturation. Section~\ref{sec:ablation} supplements these runs with a 1,000\,req/s open-loop check on \texttt{c6\_complete} (200,000 streams, 0 errors), demonstrating how coordinated-omission correction shifts TTFT p95 from 19.02\,ms raw to 82.56\,ms corrected (p99 from 98.43\,ms to 112.89\,ms); closed-loop tail latencies in Tables~\ref{tab:gw_paced}--\ref{tab:full_stack} should therefore be interpreted as concurrency-bounded latency rather than open-loop SLA latency.
+
+\emph{Plaintext baselines and wire saturation.} Envoy+gRPC, Bifrost, Portkey, and LiteLLM were benchmarked over plaintext HTTP (and plaintext loopback gRPC for Envoy), whereas Hanzo arms enforced Pure-PQ mTLS~1.3 (on the egress hop for SSE-inbound Full Stack, and on both hops for ZAP-inbound Full Stack and standalone egress). Conversely, Workload~2 at $C=256$ saturated the 1\,Gbps-class switched LAN ($\approx$1.46\,Gbps full-duplex payload), preventing comparison of raw CPU ceilings above $\approx$1.5M\,tok/s.
+
+\emph{Trial duration, ordering, and cluster noise.} The six-gateway and full-stack matrices (Sections~\ref{sec:eval_paced}--\ref{sec:eval_unpaced} and \ref{sec:eval_full_stacks}) ran sequentially for 5 repetitions of 2\,s on a shared bare-metal cluster with 6--11\% ambient x86\_64 CPU utilization and occasional 2--4\,ms LAN RTT jitter, contributing to wide 95\% CIs on several cells (notably Centaur at $C \ge 64$ and Hanzo Full Stack ZAP at $C=256$ at $\pm$247.7k\,tok/s). The ablation (Section~\ref{sec:ablation}) and production-egress (Section~\ref{sec:eval_prod_egress}) experiments eliminated ordering bias and shortened CI widths via randomized execution order and $n=10$ trials of 20\,s after 5\,s warmups. Multi-container CPU splits (3+1\,vCPU for Hanzo Full Stack and Envoy; 1+1+0.5+1.5\,vCPU for the Centaur four-service subset) also govern per-tier headroom within the shared 4\,vCPU limit.
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ============================================================================
+
+Serving language model streams turns gateway framing, connection-pool sizing, and credential-custody semantics into first-order determinants of latency, memory footprint, and tail stability. Our cross-node evaluation across six gateway architectures, a randomized six-step ablation, and a head-to-head production egress study under uniform 4\,vCPU / 4\,GiB limits yields three conclusions grounded directly in the measurements:
+
+First, application-level stream sentinels and transport-level framing must agree on stream termination, and fixing one pooling layer immediately exposes the next. Returning upon reading SSE \texttt{[DONE]} without draining the trailing binary \texttt{FrameEnd} marker forced Pure-PQ mTLS~1.3 connection teardown on every two-hop request (1.0000 handshakes/req). Our randomized 10$\times$20\,s ablation isolates three distinct causal gains: draining \texttt{FrameEnd} eliminates single-stream re-handshakes (cutting $C=1$ TTFT 49.0\% and lifting $C=64$ throughput $3.22\times$), ALPN \texttt{zap-stream/1} multiplexing removes \texttt{zaphttp}'s 32-connection pool ceiling (cutting $C=256$ TTFT p99 from 3,803\,ms to 391\,ms, an 89.7\% reduction), and expanding Go's outbound HTTP idle pool from 2 to 1,024 eliminates mock HTTPS handshakes ($0.8980 \to 0.0000$/req, lifting $C=256$ throughput $2.34\times$ to 653.1k\,tok/s and cutting p99 to 166.3\,ms). Once handshakes reach zero, \texttt{sync.Pool} buffer reuse and TLS config caching show overlapping 95\% CIs with no statistically distinguishable steady-state throughput gain.
+
+Second, runtime and architecture choices span orders of magnitude in resource efficiency and saturation behavior under identical hardware caps. Python LiteLLM exhausted 4\,GiB RAM at $C=256$ (3,631.8\,MiB idle, 40,243 failed requests); Node.js Portkey buffered SSE streams (37.53\,ms single-stream TTFT); and Centaur \texttt{iron-proxy} reached the highest unpaced $C=64$ mean throughput (1,051.2k\,tok/s) before failing 50.17\% of requests at $C=256$. Plaintext C++ Envoy+gRPC retained the lowest paced peak RSS (32.8\,MiB) and lowest unpaced $C=256$ TTFT p99 (67.07\,ms).
+
+Third, post-quantum mutual TLS~1.3 and hardened process-isolated key custody sustain high streaming throughput when connections are properly pooled, with concrete, measurable costs for each security control. Against the relay harness (916.7k\,tok/s at $C=256$), the unmodified production \texttt{hanzoai/egress@8243872d} binary with \texttt{mlockall}, ES256 JWKS verification, response secret scrubbing, and audit logging sustains 852.8k\,tok/s (93.0\%) on cached policy routes (+0.33\,ms $C=1$ TTFT, +149\,MiB peak RAM, 0 errors), drops to 578.5k\,tok/s (63.1\%) when uncached per-call \texttt{/v1/relay} executes two KMS RPCs and PQ-age decryption per request (1.815M KMS calls, 0 errors), and enforces fail-closed HTTP~429 per-principal concurrency caps above 16 streams per identity.
+
+\vspace{4pt}
+\begin{thebibliography}{15}
+\footnotesize
+\setlength{\itemsep}{2pt}
+
+\bibitem{yu2022orca}
+G.-I.~Yu, J.~S.~Jeong, G.-W.~Kim, S.~Kim, and B.-G.~Chun,
+\emph{Orca: A Distributed Serving System for Transformer-Based Generative Models},
+in \emph{Proc.\ 16th USENIX Symposium on Operating Systems Design and Implementation (OSDI~'22)}, pp.~521--538, 2022.
+
+\bibitem{kwon2023vllm}
+W.~Kwon, Z.~Li, S.~Zhuang, Y.~Sheng, L.~Zheng, C.~H.~Yu, J.~E.~Gonzalez, H.~Zhang, and I.~Stoica,
+\emph{Efficient Memory Management for Large Language Model Serving with PagedAttention},
+in \emph{Proc.\ 29th ACM Symposium on Operating Systems Principles (SOSP~'23)}, pp.~611--626, 2023.
+
+\bibitem{zhong2024distserve}
+Y.~Zhong, S.~Liu, J.~Chen, J.~Hu, Y.~Zhu, X.~Liu, X.~Jin, and H.~Zhang,
+\emph{DistServe: Disaggregating Prefill and Decoding for Goodput-Optimized Large Language Model Serving},
+in \emph{Proc.\ 18th USENIX Symposium on Operating Systems Design and Implementation (OSDI~'24)}, 2024.
+
+\bibitem{agrawal2024sarathi}
+A.~Agrawal, N.~Kedia, A.~Panwar, J.~Mohan, N.~Kwatra, B.~S.~Gulavani, A.~Tumanov, and R.~Ramjee,
+\emph{Taming Throughput-Latency Tradeoff in LLM Inference with Sarathi-Serve},
+in \emph{Proc.\ 18th USENIX Symposium on Operating Systems Design and Implementation (OSDI~'24)}, 2024.
+
+\bibitem{dean2013tail}
+J.~Dean and L.~A.~Barroso,
+\emph{The Tail at Scale},
+\emph{Communications of the ACM}, vol.~56, no.~2, pp.~74--80, February 2013.
+
+\bibitem{schroeder2006open}
+B.~Schroeder, A.~Wierman, and M.~Harchol-Balter,
+\emph{Open Versus Closed: A Cautionary Tale},
+in \emph{Proc.\ 3rd USENIX Symposium on Networked Systems Design and Implementation (NSDI~'06)}, pp.~239--252, 2006.
+
+\bibitem{tene2015latency}
+G.~Tene,
+\emph{How NOT to Measure Latency},
+QCon / Systems Performance Technical Presentation and \texttt{HdrHistogram} Reference Documentation, 2013--2015.
+
+\bibitem{kalia2019erpc}
+A.~Kalia, M.~Kaminsky, and D.~G.~Andersen,
+\emph{Datacenter RPCs can be General and Fast},
+in \emph{Proc.\ 16th USENIX Symposium on Networked Systems Design and Implementation (NSDI~'19)}, pp.~1--16, 2019.
+
+\bibitem{whatwg-sse}
+WHATWG,
+\emph{HTML Living Standard --- Section 9.2: Server-Sent Events},
+Web Hypertext Application Technology Working Group, \url{https://html.spec.whatwg.org/multipage/server-sent-events.html}.
+
+\bibitem{rfc8446}
+E.~Rescorla,
+\emph{The Transport Layer Security (TLS) Protocol Version 1.3},
+IETF RFC~8446, August 2018.
+
+\bibitem{rfc9113}
+M.~Thomson and C.~Benfield,
+\emph{HTTP/2},
+IETF RFC~9113, June 2022.
+
+\bibitem{rfc7301}
+S.~Friedl, A.~Popov, A.~Langley, and E.~Stephan,
+\emph{Transport Layer Security (TLS) Application-Layer Protocol Negotiation Extension},
+IETF RFC~7301, July 2014.
+
+\bibitem{rfc8707}
+B.~Campbell, J.~Bradley, and H.~Tschofenig,
+\emph{Resource Indicators for OAuth 2.0},
+IETF RFC~8707, February 2020.
+
+\bibitem{fips203}
+National Institute of Standards and Technology,
+\emph{Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM)},
+FIPS PUB 203, August 2024.
+
+\bibitem{fips204}
+National Institute of Standards and Technology,
+\emph{Module-Lattice-Based Digital Signature Standard (ML-DSA)},
+FIPS PUB 204, August 2024.
+
+\end{thebibliography}
+
+\appendix
+% ============================================================================
+\section{Pinned Artifacts and Reproducibility}
+\label{app:artifacts}
+% ============================================================================
+
+Table~\ref{tab:artifacts} lists the exact container digests, commits, and library versions evaluated in Sections~\ref{sec:frameend}--\ref{sec:eval}. Benchmark harnesses (Go load driver, deterministic mock LLM, Pure-PQ ZAP egress relay harness, Envoy gRPC \texttt{ext\_proc} server, and kubelet cgroup monitor) and raw trial datasets---including the six-step ablation (\texttt{paper-exp-frameend-ablation.json}, SHA-256 \texttt{\seqsplit{4be82050b0ad7a10aace20fded9dcc0ba276b404d378e3598073ef78b07d30f4}}) and production egress study (\texttt{paper-exp-egress-production.json}, SHA-256 \texttt{\seqsplit{c1ca975d4581b02ae211b74ead90abf806510e8a70b05c53145331367835a3cb}})---are archived in \url{https://github.com/hanzoai/benchmarks}.
+
+\begin{table}[h]
+\centering
+\caption{Pinned software artifacts for the cross-node gateway, ablation, and production egress suites. \texttt{hanzoai/egress@8243872d} was evaluated both as the relay harness (Sections~\ref{sec:eval_paced}--\ref{sec:eval_unpaced}, \ref{sec:eval_full_stacks}) and as the unmodified production \texttt{cmd/egress} container binary (Section~\ref{sec:eval_prod_egress}).}
+\label{tab:artifacts}
+\scriptsize
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{3.4cm} >{\raggedright\arraybackslash}p{3.4cm} X}
+\toprule
+\textbf{Artifact} & \textbf{Version / commit} & \textbf{Pinned OCI image or library} \\
+\midrule
+\texttt{hanzo-inc/zen} (post-fix / \texttt{c6}) & \texttt{\seqsplit{3932d6de96376ab1f65c70a2b638ee0ae29b4f51}} & \texttt{\seqsplit{oci.hanzo.ai/hanzo-inc/zen:sha-3932d6de9@sha256:f3c5cb5e12c289579893e383da37010a06e037694dde544f8ce8a2f3da1278a4}} \\
+\texttt{hanzoai/egress} (prod binary \& harness) & \texttt{\seqsplit{8243872d1d5845adb0684a6d5c8f47010380e267}} & \texttt{\seqsplit{oci.hanzo.ai/hanzoai/egress:sha-8243872d@sha256:a997686707e695395f5821c6ed7884ae56a6dee270339d4c1a4c490682c7b9a3}} \\
+\texttt{hanzoai/ai} (\texttt{PurePQZAPTransport}) & \texttt{\seqsplit{e09f09a741295c8b12d22256b4d98ff5f4205e5b}} & Go library (\texttt{zap-proto.io/go v1.9.10}) \\
+\texttt{hanzo-inc/zen} (ablation \texttt{c1} base) & \texttt{2f2447e} (\texttt{zap v1.9.8}) & Pre-\#53 baseline for Exp~1 single-factor ablation \\
+\texttt{hanzo-inc/zen} (pre-fix pilot) & \texttt{sha-7e34f3f2d} & \texttt{\seqsplit{oci.hanzo.ai/hanzo-inc/zen:sha-7e34f3f2d@sha256:606a2d9b6661adb0242c40a947b8b8fc4f50f048b3d35cf1ac0cbdc53e75e2c2}} \\
+\texttt{hanzoai/egress} (pre-fix / \texttt{c1}) & \texttt{sha-9cda7702} & \texttt{\seqsplit{oci.hanzo.ai/hanzoai/egress:sha-9cda7702@sha256:cb30265f1ba54a07ca891e28d81f4155f26cb82ccf74ee725d18699de76841d8}} \\
+Envoy + Go gRPC \texttt{ext\_proc} & v1.33; gRPC v1.86.0 & \texttt{\seqsplit{envoyproxy/envoy:v1.33-latest@sha256:412756b68fdc694dd2bea90fa6b64a654b5ca6cbb8cc6a324c669eace5052496}} \\
+Centaur \texttt{iron-proxy} & v2026.12.18 (\texttt{252da02335ce}) & \texttt{\seqsplit{ghcr.io/paradigmxyz/centaur/centaur-iron-proxy:v2026.12.18@sha256:4862485a974b7fc21eac86489faf34c88dd7856777380d5b4926c27c2baec5c6}} \\
+Centaur Postgres (\texttt{pgvector}) & pg16 & \texttt{\seqsplit{pgvector/pgvector:pg16@sha256:e838cd233b5941791bc946b55c6bfc7daa2eaab344941e33345e734908a940d5}} \\
+Bifrost & v2.9.2 & \texttt{\seqsplit{maximhq/bifrost:latest@sha256:16b9fde0365c502d1b5a385d3c1b35b4e62b26e6eaa68161748d94ceaaf39778}} \\
+Portkey AI Gateway & v1.15.2 & \texttt{\seqsplit{portkeyai/gateway:latest@sha256:552b53994ffe08149af5d0de9c3e810d85d9d14d7b4cac7c0ade8bc48787d26c}} \\
+LiteLLM & v1.114.2 & \texttt{\seqsplit{ghcr.io/berriai/litellm:main-stable@sha256:485aeebdc9bf05f88d8c1d813cc2d67c5f61865647d7f65e3bc6dbcc0ce13636}} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\end{document}

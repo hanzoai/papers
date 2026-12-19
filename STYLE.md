@@ -57,9 +57,28 @@ Every empirical table or claim must document:
 5. **Variance reporting** — report standard deviation or CI half-width alongside every mean, and use tail histograms (e.g., HdrHistogram) for latency distributions.
 6. **Overlapping CIs and wide variance** — do not claim a consistent win or speedup when 95% CIs overlap or when CI half-widths approach or exceed the mean. Flag those cells directly in tables and state the variance limitation in prose.
 
+## Cover, Title Page, and arXiv Export
+
+Every paper must compile cleanly both as a branded `papers.hanzo.ai` PDF and as a standalone arXiv submission via a top-level `\newif\ifarxiv` toggle:
+
+```latex
+\newif\ifarxiv
+\arxivfalse % Set \arxivtrue for standalone arXiv upload (omits Hanzo cover)
+```
+
+- **Standalone arXiv compatibility:** Use `\ifarxiv\usepackage{geometry}\else\usepackage{../shared/hanzocover}\fi` in the preamble and wrap `\hanzocoverpage` inside `\ifarxiv\else ... \fi` so flipping `\arxivtrue` compiles with zero external `../shared/` dependencies and no `geometry` option clash.
+- **Page 1 (Optional Hanzo Cover, `\arxivfalse` only):** Keep the cover ultra-minimal — monogram, title, short subtitle (`\hanzosubtitle{...}`), author (`\hanzocoverauthor{...}`), `Hanzo AI Research`, date, and a subtle rule. Zero abstract text, zero bullet lists, and zero metrics tables on the cover page.
+- **Page 2 (Body Page 1 — Proper arXiv Academic Title Layout):** Reset page numbering (`\setcounter{page}{1}`) after the cover and suppress running headers on the first body page (`\thispagestyle{plain}`). Present a clean centered title, subtitle, author, affiliation, email (`z@hanzo.ai`), and date, followed by a concise ~175–195 word human-written abstract (single prose block or two short paragraphs; no bullet walls, no callout-box bloat, no release notes) flowing directly into `1 Introduction` on the same page.
+
+## Charts and Color Palette
+
+- **Hanzo primary series:** Use **solid black (`#000000`)** for all primary Hanzo bars, lines, and focal diagram highlights.
+- **Baselines and comparison systems:** Use muted neutral greys and slate/blue-grey tones (`#CBD5E1`, `#94A3B8`, `#64748B`, `#475569`) so Hanzo series stand out sharply on screen and in greyscale print.
+- **Zero orange bars:** Do not use orange fills in charts, table row highlights, or callout borders. Use clean neutral light grey (`#F1F5F9` / `#F8FAFC`) for row shading and callout backgrounds; reserve muted red (`#B91C1C`) only for explicit security boundaries or error/failure markers when needed.
+
 ## Pre-Publication Checks
 
-- Compile with zero errors (and check undefined references/citations).
-- Render changed pages with `pdftoppm` and visually inspect for overflow, clipped labels, and readability.
+- Compile both `\arxivfalse` (site PDF) and `\arxivtrue` (standalone arXiv mode) with zero errors and check for undefined references or citations.
+- Render changed pages (at minimum pages 1–3 and every updated figure page) with `pdftoppm` and visually inspect for overflow, clipped labels, missing footnotes, and palette compliance.
 - Scan `pdftotext` output and the git diff for internal hostnames, RFC1918/private IPs, upstream provider/model names that should not appear, and secrets.
 - Verify every number in prose, tables, captions, and plots against the archived raw JSON output.

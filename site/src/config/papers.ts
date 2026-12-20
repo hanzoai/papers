@@ -100,6 +100,18 @@ export const siteConfig: SiteConfig = {
       tags: ['LLM Serving', 'Streaming', 'Gateways', 'Post-Quantum', 'ZAP', 'Benchmarks'],
     },
     {
+      id: 'cloud-data-services',
+      title: 'Resource Efficiency in Integrated Cloud Data Services',
+      subtitle: 'Durability, Framing, and Storage Media Trade-Offs in Object Storage and Durable Event Streaming',
+      abstract: 'Cloud platforms and multi-turn agents rely on two stateful data planes: object storage for artifacts and checkpoints, and durable publish-subscribe logs for telemetry and task events. We measure throughput, tail latency, heap allocations, and cgroup resource usage across two post-quantum Go services—an embedded object store (hanzoai/s3) serving binary ZAP RPC over Pure-PQ mTLS 1.3 (ML-KEM-1024 with ML-DSA-65), and an event broker (hanzoai/pubsub) pairing JetStream FileStorage with Quasar consensus and Pure-PQ mTLS 1.3—against MinIO (HTTPS/SigV4) and vanilla NATS JetStream (TLS 1.3) on a switched Ethernet LAN under 4 CPU and 4 GiB limits. On object storage across 18 configurations, including a randomized 10×20 s rerun of seven high-variance PUT cells (CI half-widths 1.4%–13.4%, zero errors), binary ZAP lifts 4 KiB GET C=64 by 1.75× (58.2% lower p99) and single-client 4 KiB/64 KiB PUTs by 2.78×/2.47× while cutting idle RAM 67.8% and client allocation counts 78.8%–87.0%. However, concurrent small/medium PUTs reverse decisively to MinIO (0.51× at 4 KiB C=16; 0.35× at 64 KiB C=64) due to single-connection ZAP serialization against MinIO\'s 256-connection pool, large 4 MiB PUTs tie at the 1 Gbps ceiling (0.99×–1.04×), and unpooled ZAP writes inflate peak RAM. On event streaming, vanilla NATS outperforms on 256 B C=16/64 (0.51×/0.61×) while hanzoai/pubsub cuts idle RAM 31.0% and peak CPU 38.9%.',
+      pdfUrl: '/pdfs/cloud-data-services.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/cloud-data-services/cloud-data-services.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-12-20',
+      authors: ['Zach Kelling', 'Hanzo AI Research'],
+      tags: ['Object Storage', 'Event Streaming', 'Post-Quantum', 'ZAP', 'Benchmarks', 'Systems'],
+    },
+    {
       id: 'hanzo-jin',
       title: 'Jin 2: Predictive Latent World-Model State and Bounded One-Step Dynamics',
       subtitle: 'Architecture, Regularization Ablations, and Measured Integration Across Enso, Kai, Zen, and Sekai',

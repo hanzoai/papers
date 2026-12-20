@@ -7,6 +7,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `astle-reactive-sdk` | `astle-reactive-sdk/astle-reactive-sdk.tex` |
 | `attestation` | `attestation/attestation.tex` |
 | `clearing` | `clearing/clearing.tex` |
+| `cloud-data-services` | `cloud-data-services/cloud-data-services.tex` |
 | `cloud-plugin-decomposition` | `cloud-plugin-decomposition/main.tex` |
 | `cloud-unified-binary` | `cloud-unified-binary/main.tex` |
 | `code-trajectory` | `code-trajectory/code-trajectory.tex` |
@@ -268,4 +269,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 263 papers
+**Total**: 264 papers

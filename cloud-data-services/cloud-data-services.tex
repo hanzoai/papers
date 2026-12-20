@@ -105,7 +105,7 @@
 \begin{abstract}
 \noindent Cloud platforms and multi-turn agents rely on two stateful data planes: object storage for artifacts and checkpoints, and durable publish-subscribe logs for telemetry and task events. We measure throughput, tail latency, heap allocations, and cgroup resource usage across two post-quantum Go services---an embedded object store (\texttt{hanzoai/s3}) serving binary ZAP RPC over Pure-PQ mTLS~1.3 (ML-KEM-1024 with ML-DSA-65), and an event broker (\texttt{hanzoai/pubsub}) pairing JetStream \texttt{FileStorage} with Quasar consensus and Pure-PQ mTLS~1.3---against MinIO (HTTPS/SigV4) and vanilla NATS JetStream (TLS~1.3) on a switched Ethernet LAN under 4\,CPU and 4\,GiB limits.
 
-On object storage across 18 configurations, including a randomized 10$\times$20\,s rerun of seven high-variance PUT cells (CI half-widths 1.4\%--13.4\%, zero errors), binary ZAP lifts 4\,KiB GET $C{=}64$ by 1.75$\times$ (58.2\% lower p99) and single-client 4\,KiB/64\,KiB PUTs by 2.78$\times$/2.47$\times$ while cutting idle RAM 67.8\% and client allocation counts 78.8\%--87.0\%. However, concurrent small/medium PUTs reverse decisively to MinIO (0.51$\times$ at 4\,KiB $C{=}16$; 0.35$\times$ at 64\,KiB $C{=}64$) due to single-connection ZAP serialization against MinIO's 256-connection pool, large 4\,MiB PUTs tie at the 1\,Gbps ceiling (0.99$\times$--1.04$\times$), and unpooled ZAP writes inflate peak RAM. On event streaming, vanilla NATS outperforms on 256\,B $C{=}16/64$ (0.51$\times$/0.61$\times$) while \texttt{hanzoai/pubsub} cuts idle RAM 31.0\% and peak CPU 38.9\%.
+On object storage across 18 configurations, including a randomized 10$\times$20\,s rerun of seven high-variance PUT cells (CI half-widths 1.4\%--13.4\%, zero errors), baseline \texttt{hanzoai/s3 v1.0.50} over single-connection binary ZAP lifts 4\,KiB GET $C{=}64$ by 1.75$\times$ (58.2\% lower p99) and single-client 4\,KiB/64\,KiB PUTs by 2.78$\times$/2.47$\times$ while cutting idle RAM 67.8\% and client allocation counts 78.8\%--87.0\%, whereas concurrent small/medium PUTs reverse to MinIO (0.51$\times$ at 4\,KiB $C{=}16$; 0.35$\times$ at 64\,KiB $C{=}64$) and 4\,MiB PUTs tie at the 1\,Gbps ceiling (0.99$\times$--1.04$\times$). A post-RCBD engine follow-up (\texttt{hanzoai/s3\#89}: WAL group-commit, colocated in-process bridges, 4-lane adaptive Pure-PQ striping, and bounded sharded caches) raises local 17-cell throughput 2.84$\times$--15.90$\times$ (0 errors, \texttt{syncWrites=true}) and lifts preliminary $n{=}3$ cross-host reads and metadata against MinIO to 2.52$\times$ (4\,KiB GET $C{=}64$), 1.91$\times$ (STAT $C{=}64$), and 8.33$\times$ (LIST $C{=}16$), while the full 10$\times$20\,s cross-host PUT RCBD rerun remains deferred after shared-disk fsync stalls and an etcd quorum interruption on the SUT host. On event streaming, vanilla NATS outperforms on 256\,B $C{=}16/64$ (0.51$\times$/0.61$\times$) while \texttt{hanzoai/pubsub} cuts idle RAM 31.0\% and peak CPU 38.9\%.
 \end{abstract}
 
 \vspace{4pt}
@@ -234,6 +234,9 @@ Exact latencies were sorted per trial (initial sweep) or recorded via HdrHistogr
 \section{Object Storage Evaluation (Suite~A)}
 \label{sec:eval_s3}
 % ============================================================================
+
+\subsection{Baseline 18-Cell Evaluation and RCBD Audit (\texttt{v1.0.50})}
+\label{sec:eval_s3_base}
 
 Table~\ref{tab:s3} presents the complete 18-cell Suite~A matrix combining the 10$\times$20\,s RCBD measurements ($^{\text{R}}$) for the seven re-measured PUT cells with the 4$\times$2.5\,s screening measurements for the eleven cells whose CI95 half-widths stayed at or below 25\%. Figure~\ref{fig:ratios} (left) plots the resulting $\log_2$ mean throughput ratios across both data planes, Figure~\ref{fig:s3_rcbd} details throughput with 95\% CIs across all seven RCBD PUT cells, and Table~\ref{tab:s3_reversal} contrasts the short sequential pilot directly against the 10$\times$20\,s RCBD rerun.
 
@@ -484,6 +487,84 @@ Two coupled bottlenecks explain this concurrency ceiling. First, \texttt{hanzoai
 
 \emph{Client allocation count versus byte-copy regression.} Binary ZAP reduced client heap allocation counts by 78.8\%--87.0\% across all 18 cells (19.0--29.2 allocs/op vs.\ 127.2--163.4 allocs/op for HTTP+SigV4). Inspecting client allocated bytes per operation, however, reveals a persistent memory-copy regression on medium and large objects: for 4\,MiB GET, ZAP allocated 4.20\,MB/op (1$\times$ payload) versus 11.0--12.3\,KB/op for streaming HTTP \texttt{io.Copy}; for 4\,MiB PUT, ZAP allocated 12.61--12.62\,MB/op ($\approx$3$\times$ payload in the RCBD harness; 16.80--16.81\,MB/op or $\approx$4$\times$ in the initial harness) versus 43.2--60.6\,KB/op for streaming HTTP, caused by intermediate copies across \texttt{zap.Builder}, \texttt{rpc.BuildRequest}, and frame serialization. Pooling write buffers and streaming chunked ZAP frames directly from an \texttt{io.Reader} is required to eliminate this client byte amplification.
 
+\subsection{Post-RCBD Engineering Follow-Up (\texttt{hanzoai/s3\#89})}
+\label{sec:eval_s3_opt}
+
+To address the concurrent PUT serialization and metadata-commit bottlenecks diagnosed in Section~\ref{sec:eval_s3_base}, we implemented a targeted follow-up in \texttt{hanzoai/s3\#89} (commit \texttt{abecf3bb}) while keeping \texttt{syncWrites=true}, IAM enforcement, and pure post-quantum mTLS~1.3 (\texttt{MLKEM1024 + ML-DSA-65}) intact:
+\begin{enumerate}[leftmargin=1.6em, itemsep=1.5pt]
+  \item WAL group-commit batching in the embedded filer metadata store coalescing concurrent entry inserts and deletes into a single durable write-ahead batch without relaxing \texttt{syncWrites=true}.
+  \item Colocated in-process Filer, Master, and Volume bridges eliminating loopback TCP/HTTP serialization inside the embedded binary.
+  \item Four-lane adaptive pure post-quantum ZAP striping (\texttt{adaptiveStripedConn} over \texttt{zap-proto.io/go v1.9.10} zero-copy \texttt{CallDirect} / \texttt{ListenCallPurePQ}), pinning sequential $C{=}1$ calls to lane~0 for warm TCP congestion windows and striping $C \ge 2$ calls across four \texttt{MLKEM1024 + ML-DSA-65} lanes.
+  \item Bounded sharded caches (32\,MiB sharded entry cache with generation-fenced coherence, 384\,MiB sharded immutable chunk cache), 1,024-shard key locks, exact $\le 4$\,KiB inline threshold handling, prefix-seeking \texttt{ListObjects}, and safe FID batch prefetching.
+\end{enumerate}
+
+Table~\ref{tab:s3_opt_local} compares \texttt{hanzoai/s3} before (\texttt{v1.0.50}) and after (\texttt{abecf3bb}) across 17 local pure post-quantum ZAP (\texttt{:18901}) cells with real disk durability (\texttt{syncWrites=true}) and IAM enabled (0 errors across all 17 cells). Write throughput increased 5.34$\times$--15.90$\times$ on 4\,KiB PUT (4\,KiB $C{=}16$: 290.5 $\to$ 4,619.0\,ops/s; $C{=}64$: 1,268.0 $\to$ 7,400.0\,ops/s) and 2.84$\times$--7.59$\times$ on 64\,KiB PUT (64\,KiB $C{=}64$: 980.0 $\to$ 7,433.0\,ops/s), while reads and metadata rose 8.83$\times$ on 4\,KiB GET $C{=}64$ (9,415 $\to$ 83,163\,ops/s), 6.61$\times$ on STAT $C{=}64$ (14,166 $\to$ 93,695\,ops/s), and 9.61$\times$--12.48$\times$ on LIST.
+
+\begin{table}[t]
+\centering
+\caption{Post-RCBD local Pure-PQ mTLS~1.3 ZAP (\texttt{:18901}) before-versus-after comparison for \texttt{hanzoai/s3\#89} (\texttt{v1.0.50} vs.\ \texttt{abecf3bb}, 17 cells, real disk \texttt{syncWrites=true}, IAM enabled, 0 errors across all cells).}
+\label{tab:s3_opt_local}
+\resizebox{\textwidth}{!}{%
+\scriptsize
+\begin{tabular}{l r r r | l r r r}
+\toprule
+\textbf{Local ZAP Cell} & \textbf{\texttt{v1.0.50}} & \textbf{\texttt{abecf3bb}} & \textbf{Gain} & \textbf{Local ZAP Cell} & \textbf{\texttt{v1.0.50}} & \textbf{\texttt{abecf3bb}} & \textbf{Gain} \\
+\midrule
+4\,KiB PUT $C{=}1$ & 330.0 & \textbf{1,763.0} & \textbf{5.34$\times$} & 64\,KiB GET $C{=}1$ & 672.0 & \textbf{4,775.0} & \textbf{7.11$\times$} \\
+\rowcolor{tintRow}
+4\,KiB PUT $C{=}16$ & 290.5 & \textbf{4,619.0} & \textbf{15.90$\times$} & 64\,KiB GET $C{=}16$ & 3,890.0 & \textbf{23,535.0} & \textbf{6.05$\times$} \\
+4\,KiB PUT $C{=}64$ & 1,268.0 & \textbf{7,400.0} & \textbf{5.84$\times$} & 64\,KiB GET $C{=}64$ & 4,093.0 & \textbf{25,549.0} & \textbf{6.24$\times$} \\
+64\,KiB PUT $C{=}1$ & 144.0 & \textbf{410.0} & \textbf{2.84$\times$} & STAT $C{=}1$ & 2,821.0 & \textbf{9,963.0} & \textbf{3.53$\times$} \\
+64\,KiB PUT $C{=}16$ & 810.0 & \textbf{2,812.0} & \textbf{3.47$\times$} & STAT $C{=}16$ & 10,781.0 & \textbf{64,709.0} & \textbf{6.00$\times$} \\
+\rowcolor{tintRow}
+64\,KiB PUT $C{=}64$ & 980.0 & \textbf{7,433.0} & \textbf{7.59$\times$} & STAT $C{=}64$ & 14,166.0 & \textbf{93,695.0} & \textbf{6.61$\times$} \\
+4\,KiB GET $C{=}1$ & 1,124.0 & \textbf{9,806.0} & \textbf{8.72$\times$} & LIST $C{=}1$ & 154.0 & \textbf{1,920.0} & \textbf{12.48$\times$} \\
+4\,KiB GET $C{=}16$ & 7,073.0 & \textbf{54,038.0} & \textbf{7.64$\times$} & LIST $C{=}16$ & 576.0 & \textbf{5,539.0} & \textbf{9.61$\times$} \\
+\rowcolor{tintRow}
+4\,KiB GET $C{=}64$ & 9,415.0 & \textbf{83,163.0} & \textbf{8.83$\times$} & \textit{All 17 cells} & \multicolumn{3}{c}{0 errors; \texttt{syncWrites=true} + IAM} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+On the cross-host 1\,Gbps switched LAN (4\,CPU / 4\,GiB x86\_64 SUT vs.\ 2\,CPU / 1\,GiB ARM64 client), Table~\ref{tab:s3_opt_xhost} reports preliminary $n{=}3$ paired blocks ($df{=}2$, 0/0 errors) across 14 read and metadata cells against MinIO HTTPS, alongside wire-security and HTTP \texttt{:9000} cross-compatibility checks. Three cells achieve non-overlapping 95\% CIs favoring \texttt{abecf3bb}: 4\,KiB GET $C{=}64$ improves from 1.75$\times$ (\texttt{v1.0.50}) to 2.52$\times$ (16,991.9 $\pm$ 8,697.4 vs.\ 6,738.1 $\pm$ 1,135.5\,ops/s; p99 falling from 26.93 to 8.37\,ms, 68.9\% lower; Round~3 peak 20,140.5\,ops/s; client allocations dropping to 11.0 vs.\ 157.0/op, 93.0\% fewer), STAT $C{=}16$ reaches 1.54$\times$ (8,682.3 vs.\ 5,645.0\,ops/s), and LIST $C{=}16$ reaches 8.33$\times$ (3,215.0 vs.\ 386.1\,ops/s; p99 falling from 96.03 to 12.29\,ms, 87.2\% lower). STAT $C{=}64$ averages 1.91$\times$ (18,241.6 vs.\ 9,541.4\,ops/s, Round~3 peak 37,657.1\,ops/s) with overlapping $n{=}3$ CIs, and 64\,KiB / 4\,MiB GETs tie at the 1\,Gbps wire ceiling (0.95$\times$--1.06$\times$). Cross-host audits verified 4-lane Pure-PQ mTLS~1.3 (\texttt{MLKEM1024 + ML-DSA-65}, plaintext rejected) and 3/3 SHA-256 and ETag parity between ZAP writes and HTTP \texttt{:9000} reads across 4\,KiB, 64\,KiB, and 4\,MiB payloads.
+
+\begin{table}[t]
+\centering
+\caption{Preliminary cross-host switched-LAN read and metadata evaluation for \texttt{hanzoai/s3\#89} (\texttt{abecf3bb}, 4-lane Pure-PQ ZAP) vs.\ MinIO HTTPS ($n{=}3$ paired blocks, $df{=}2$, 1\,Gbps LAN, 4\,CPU / 4\,GiB SUT, 0/0 errors across all 14 cells). Flags: $\dagger$ = CI half-width $>50\%$ of mean in $\ge 1$ arm; $\ddagger$ = 95\% CIs overlap between arms. Shaded rows have non-overlapping 95\% CIs.}
+\label{tab:s3_opt_xhost}
+\resizebox{\textwidth}{!}{%
+\scriptsize
+\begin{tabular}{l r r r r r r}
+\toprule
+\textbf{Cross-Host Cell ($n{=}3$ prelim.)} & \textbf{Hanzo S3 \texttt{abecf3bb}} & \textbf{MinIO HTTPS} & \textbf{Ratio} & \textbf{Hanzo p50 / p99} & \textbf{MinIO p50 / p99} & \textbf{Hanzo r3 Peak} \\
+ & \textbf{(ops/s $\pm$ 95\% CI)} & \textbf{(ops/s $\pm$ 95\% CI)} & & & & \textbf{(ops/s)} \\
+\midrule
+4\,KiB GET $C{=}1$$^{\dagger\ddagger}$ & 516.2 $\pm$ 370.4 & 337.0 $\pm$ 117.8 & 1.53$\times$ & 1.97 / 4.85\,ms & 2.54 / 6.67\,ms & 823.5 \\
+4\,KiB GET $C{=}16$$^{\dagger\ddagger}$ & 5,009.7 $\pm$ 4,090.0 & 4,577.5 $\pm$ 669.5 & 1.09$\times$ & 3.31 / 7.17\,ms & 3.19 / 7.61\,ms & 10,195.4 \\
+\rowcolor{tintRow}
+4\,KiB GET $C{=}64$$^{\dagger}$ & \textbf{16,991.9 $\pm$ 8,697.4} & 6,738.1 $\pm$ 1,135.5 & \textbf{2.52$\times$} & \textbf{3.68 / 8.37\,ms} & 8.43 / 26.93\,ms & 20,140.5 \\
+64\,KiB GET $C{=}1$$^{\dagger\ddagger}$ & 292.6 $\pm$ 207.1 & 247.1 $\pm$ 41.1 & 1.18$\times$ & 3.40 / 7.58\,ms & 3.55 / 8.86\,ms & 408.6 \\
+64\,KiB GET $C{=}16$$^{\ddagger}$ & 1,519.4 $\pm$ 269.7 & 1,602.5 $\pm$ 108.6 & 0.95$\times$ & 10.37 / 17.12\,ms & 9.88 / 16.05\,ms & 1,700.5 \\
+64\,KiB GET $C{=}64$$^{\ddagger}$ & 1,617.8 $\pm$ 74.6 & 1,604.2 $\pm$ 166.7 & 1.01$\times$ & 35.21 / 83.23\,ms & 37.54 / 111.25\,ms & 1,235.1 \\
+4\,MiB GET $C{=}1$$^{\dagger\ddagger}$ & 17.7 $\pm$ 6.2 & 16.7 $\pm$ 13.9 & 1.06$\times$ & 54.94 / 83.88\,ms & 51.34 / 116.61\,ms & 21.5 \\
+4\,MiB GET $C{=}16$$^{\ddagger}$ & 25.5 $\pm$ 1.3 & 25.0 $\pm$ 1.4 & 1.02$\times$ & 609.63 / 862.43\,ms & 577.98 / 1,000.64\,ms & 26.7 \\
+4\,MiB GET $C{=}64$$^{\ddagger}$ & 25.1 $\pm$ 2.0 & 25.3 $\pm$ 1.5 & 0.99$\times$ & 2.40 / 2.82\,s & 2.39 / 4.02\,s & 25.3 \\
+\midrule
+STAT $C{=}1$$^{\dagger\ddagger}$ & 729.5 $\pm$ 179.6 & 474.7 $\pm$ 246.3 & 1.54$\times$ & 1.09 / 4.46\,ms & 1.83 / 5.18\,ms & 1,124.6 \\
+\rowcolor{tintRow}
+STAT $C{=}16$ & \textbf{8,682.3 $\pm$ 1,334.9} & 5,645.0 $\pm$ 959.5 & \textbf{1.54$\times$} & \textbf{1.49 / 5.50\,ms} & 2.53 / 6.54\,ms & 12,072.9 \\
+STAT $C{=}64$$^{\dagger\ddagger}$ & 18,241.6 $\pm$ 10,309.2 & 9,541.4 $\pm$ 2,020.9 & 1.91$\times$ & 3.47 / 8.15\,ms & 6.12 / 17.25\,ms & 37,657.1 \\
+LIST $C{=}1$$^{\dagger\ddagger}$ & 237.1 $\pm$ 168.5 & 155.3 $\pm$ 49.2 & 1.53$\times$ & 4.02 / 10.56\,ms & 6.12 / 10.85\,ms & 382.3 \\
+\rowcolor{tintRow}
+LIST $C{=}16$ & \textbf{3,215.0 $\pm$ 128.5} & 386.1 $\pm$ 27.1 & \textbf{8.33$\times$} & \textbf{4.40 / 12.29\,ms} & 38.07 / 96.03\,ms & 3,192.3 \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+\emph{Deferral of the full 10$\times$20\,s cross-host PUT RCBD rerun.} A full 10$\times$20\,s cross-host heavy-disk PUT RCBD comparison for \texttt{abecf3bb} was halted and deferred after Round~2 plus Round~3 Hanzo when the shared SUT host experienced shared-disk fsync and writeback stalls alongside an etcd quorum interruption while cluster root disks reached 75\%--83\% (approaching the 85\% operational ceiling). No Hanzo errors occurred across all completed rounds (versus 62 MinIO timeout errors on 4\,MiB PUT $C{=}64$). Consequently, while local 17-cell measurements confirm 2.84$\times$--15.90$\times$ PUT gains under \texttt{syncWrites=true} and preliminary $n{=}3$ cross-host blocks confirm read and metadata gains, cross-host concurrent PUT parity against MinIO on dedicated isolated storage remains to be re-measured in a clean 10$\times$20\,s RCBD campaign.
+
 % ============================================================================
 \section{Event Streaming Evaluation (Suite~B)}
 \label{sec:eval_pubsub}
@@ -732,7 +813,7 @@ Several methodological and architectural boundaries define the scope of these me
 
 \emph{Concrete engineering actions exposed by measurement.} Three negative results directly guide implementation fixes:
 \begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
-  \item Striped multi-lane ZAP client connections in \texttt{hanzoai/s3}: Replacing \texttt{object.DialPurePQ}'s single shared Pure-PQ mTLS~1.3 TCP connection with striped multi-lane connections (\texttt{transport.DialStripedPurePQ}, already deployed on our streaming inference path) directly targets the 0.51$\times$ (4\,KiB $C{=}16$) and 0.35$\times$ (64\,KiB $C{=}64$) concurrent PUT deficit relative to MinIO's 256-connection HTTP pool, and will isolate how much remaining serialization comes from server-side filer/volume metadata commits.
+  \item Striped multi-lane ZAP client connections and WAL group-commit in \texttt{hanzoai/s3}: \texttt{hanzoai/s3\#89} (\texttt{abecf3bb}, Section~\ref{sec:eval_s3_opt}) shipped 4-lane adaptive Pure-PQ striping (\texttt{adaptiveStripedConn}), WAL group-commit batching (\texttt{syncWrites=true}), colocated in-process bridges, and bounded sharded caches, delivering 2.84$\times$--15.90$\times$ local PUT/GET/STAT/LIST speedups and preliminary $n{=}3$ cross-host read/metadata gains (up to 2.52$\times$ on 4\,KiB GET $C{=}64$ and 8.33$\times$ on LIST $C{=}16$). Completing a clean 10$\times$20\,s cross-host PUT RCBD rerun on dedicated non-shared storage remains pending after the SUT host disk-stall and etcd quorum interruption.
   \item Streaming and pooled S3 ZAP buffers: Replacing full-frame builder copies in \texttt{hanzoai/s3}'s ZAP \texttt{PutObject} and \texttt{GetObject} paths with pooled chunked streaming will eliminate the 3$\times$--4$\times$ client byte allocation on 4\,MiB PUT (12.6--16.8\,MB/op), lower server peak working set below 2.49\,GiB, and close the 0.89$\times$ gap to MinIO on single-stream 4\,MiB GET.
   \item Small-frame write coalescing in \texttt{hanzoai/pubsub}: Batching concurrent 256\,B publishes into coalesced TLS~1.3 records---analogous to the leader-follower \texttt{writeLoop} coalescer in \texttt{zap-proto.io/go}---directly targets the 0.51$\times$--0.61$\times$ small-frame throughput deficit relative to vanilla NATS.
 \end{enumerate}
@@ -748,7 +829,7 @@ First, on object storage (Suite~A), binary ZAP over Pure-PQ mTLS~1.3 outperforms
 
 Second, on durable \texttt{FileStorage} event streaming (Suite~B), vanilla NATS JetStream outperformed Hanzo PubSub on 256\,B small-frame high-concurrency publishes (0.51$\times$ at $C{=}16$, 0.61$\times$ at $C{=}64$, with 6.04 vs.\ 38.14\,ms p99 at $C{=}64$) due to per-message Pure-PQ TLS framing without small-frame coalescing and writeback stalls. Hanzo PubSub delivered higher mean throughput at 256\,B $C{=}1$ (1.08$\times$, 37.0\% lower p99.9) and 4\,KiB $C{=}16$ (1.43$\times$), tighter tail latency at 4\,KiB $C{=}64$, 31.0\% less idle working-set RAM (7.10 vs.\ 10.29\,MiB), and 38.9\% lower peak CPU (1.346 vs.\ 2.202 cores), with all six cells showing overlapping 95\% CIs.
 
-Third, re-running all seven high-variance S3 PUT cells under 10$\times$20\,s randomized complete blocks collapsed CI half-widths from 32\%--318\% down to 1.4\%--13.4\% and overturned two apparent multi-fold wins into clean MinIO leads. Striped ZAP client lanes (\texttt{transport.DialStripedPurePQ}), pooled chunked S3 buffers, PubSub small-frame coalescing, and 10$\times$20\,s RCBD multi-node replicated evaluations define the concrete next steps.
+Third, re-running all seven high-variance S3 PUT cells under 10$\times$20\,s randomized complete blocks collapsed CI half-widths from 32\%--318\% down to 1.4\%--13.4\% and overturned two apparent multi-fold wins into clean MinIO leads. Directly addressing those diagnosed bottlenecks in \texttt{hanzoai/s3\#89} (\texttt{abecf3bb}) lifted local 17-cell Pure-PQ ZAP throughput 2.84$\times$--15.90$\times$ under \texttt{syncWrites=true} (0 errors) and lifted preliminary $n{=}3$ cross-host reads and metadata to 2.52$\times$ (4\,KiB GET $C{=}64$) and 8.33$\times$ (LIST $C{=}16$) with 3/3 HTTP \texttt{:9000} SHA-256 compatibility. Completing the deferred 10$\times$20\,s cross-host PUT RCBD rerun on isolated storage, adding pooled chunked S3 buffers, shipping PubSub small-frame coalescing, and running multi-node replicated RCBD evaluations define the concrete next steps.
 
 \vspace{4pt}
 \begin{thebibliography}{12}
@@ -823,7 +904,7 @@ FIPS PUB 204, August 2024.
 \label{app:trials}
 % ============================================================================
 
-Table~\ref{tab:s5_artifacts} lists the evaluated container images, digests, and raw result archive for Suites~A and~B. Table~\ref{tab:per_trial} reports the individual trial trajectories for the initial 4--5$\times$2.5\,s persistent-write cells alongside the 10-round RCBD min--max ranges from \texttt{paper-exp-s3-rerun.json} (SHA-256 \texttt{\seqsplit{74680a8131a5e421408c7ed71a0ce9e962ec2e5b1b6b30dbfc8f60458e84656f}}).
+Table~\ref{tab:s5_artifacts} lists the evaluated container images, digests, and raw result archive for Suites~A and~B. Table~\ref{tab:per_trial} reports the individual trial trajectories for the initial 4--5$\times$2.5\,s persistent-write cells alongside the 10-round RCBD min--max ranges from \texttt{paper-exp-s3-rerun.json} (SHA-256 \texttt{\seqsplit{74680a8131a5e421408c7ed71a0ce9e962ec2e5b1b6b30dbfc8f60458e84656f}}). The post-RCBD follow-up measurements (\texttt{hanzoai/s3\#89}, commit \texttt{abecf3bb}) are archived in \texttt{paper-exp-s3-optimized.json} (SHA-256 \texttt{\seqsplit{96de1f2f8a86869e19017724fe7303527eec83d98673d68a1ebbd116924541e4}}).
 
 \begin{table}[h]
 \centering
@@ -834,7 +915,8 @@ Table~\ref{tab:s5_artifacts} lists the evaluated container images, digests, and 
 \toprule
 \textbf{System} & \textbf{Version} & \textbf{Runtime} & \textbf{Container image / digest} \\
 \midrule
-Hanzo S3 & \texttt{v1.0.50} & Go~1.27.1 & \texttt{oci.hanzo.ai/hanzoai/s3:v1.0.50} \newline (\texttt{sha256:5ed7a632...876b2cf}) \\
+Hanzo S3 (baseline) & \texttt{v1.0.50} & Go~1.27.1 & \texttt{oci.hanzo.ai/hanzoai/s3:v1.0.50} \newline (\texttt{sha256:5ed7a632...876b2cf}) \\
+Hanzo S3 (PR~\#89) & \texttt{abecf3bb} & Go~1.27.1 & \texttt{hanzoai/s3\#89} (\texttt{\seqsplit{abecf3bb9ba3f5a6b06b3ae9523a4930489abe57}}) \\
 MinIO (Chainguard) & \texttt{RELEASE.2026-12-14T00-10-59Z} & Go~1.27.5 & \texttt{cgr.dev/chainguard/minio:latest} \newline (\texttt{sha256:e4d7e793...cb9a6}) \\
 Hanzo PubSub & \texttt{1.5.3} & Go~1.27.1 & \texttt{oci.hanzo.ai/hanzoai/pubsub:1.5.3} \\
 Vanilla NATS & \texttt{v2.15.4} & Go (official) & \texttt{nats:2-alpine} \\

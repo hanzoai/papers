@@ -59,7 +59,12 @@
 \begin{document}
 
 \ifarxiv\else
+\hanzosubtitle{Fast weights, sparse attention and learning during use}
+\hanzocoverauthor{Zach Kelling, Hanzo AI Research and Zoo Labs Foundation}
+\hypersetup{pageanchor=false}
 \hanzocoverpage
+\hypersetup{pageanchor=true}
+\setcounter{page}{1}
 \fi
 
 \begin{center}
@@ -72,19 +77,39 @@
 
 \begin{abstract}
 \noindent
-We present Zen~7 (\texttt{zenlm/zen7-35b-a3b}), a 35B-parameter sparse Mixture-of-Experts open-weight model ($\sim$3.0B active parameters per token) co-developed by Hanzo AI and Zoo Labs Foundation under the Apache-2.0 license across 14 public Hugging Face repositories. Built on a 40-layer hybrid Gated DeltaNet + Query-Sparse Full Attention (QSA) backbone with 4-stream Hyper-Connections, 256 routed experts (top-8 active) plus a dense shared expert, a 1,048,576-token context window, and Per-Layer N-Gram Embeddings (PLE), Zen~7 addresses identity drift, specialist model sprawl, and fixed test-time depth. Null-space orthogonalized alignment on layers \texttt{L24..39} eliminates content bleed ($0/803$), reasoning bleed ($0/803$, down from $210/803$), empty replies ($0/803$, vs.\ $87/803$ for the base model), and PRC propaganda framing on \texttt{Propaganda\_Eval}, while scoring $89.5\%$ ($1{,}086/1{,}214$) on our 1,214-question parity suite ($82.2\%$ MMLU, $94.7\%$ ARC-Challenge, $96.4\%$ GSM8K, $91.5\%$ HumanEval; $+4.7$ points over Qwen4-Unbound BF16 at $84.8\%$). A zero-collision 863-repository OSS PLE overlay yields \texttt{Zen 7 Coder} ($87.6\%$, $16/16$ on \texttt{merge\_intervals}), and dense-only biprojected refusal calibration yields \texttt{Zen 7 Cyber} ($0/8$ held-out authorized security false refusals, down from $5/8$, with $0/12$ neutral bleed). In \texttt{hanzoai/engine}, one shared NVFP4 weight store serves all three variants with $1\text{--}9\times$ per-request latent recurrence up to $75.16\,\text{t/s}$ ($c=8$, $28.33\,\text{GiB}$ GPU memory, $0\,\text{GiB}$ VRAM for host-\texttt{mmap} PLE) on NVIDIA GB10, $46.04\text{--}48.91\,\text{t/s}$ on AMD ROCm (\texttt{gfx1151}), and $30.11\,\text{t/s}$ on Apple M4 Max Metal.
+When an agent corrects a mistake, what changes, and how long does the correction last? We study that question in Zen~7, a sparse mixture-of-experts model that activates about three billion parameters per token. Its Qwen4 backbone combines thirty Gated DeltaNet layers with ten sparse attention layers. A shared checkpoint supports variable inference depth, specialist adapters and project-specific memory. We distinguish four sources of a better answer. The agent can spend more computation, follow revised instructions, read a memory bank or fit a temporary parameter update. These mechanisms make different predictions about performance after a context reset. On a fixed set of 1,214 questions, the 8-bit Zen~7 configuration answered 1,086 correctly, compared with 1,030 for a BF16 Qwen4-Unbound reference. The MMLU subset accounts for 54 of the 56 additional correct answers. This comparison spans different builds and precisions and leaves the contribution of adaptation unresolved. We propose a paired experiment that holds the checkpoint and compute budget fixed, removes prior context and measures transfer to new tasks, including cases where a previously useful rule has changed.
 \end{abstract}
 
 \section{Introduction and Research Scope}
 
-Local and enclave agent deployments face three recurring engineering problems: long system prompts that still permit identity or policy bleed inside reasoning traces, operational sprawl from hosting separate base, coding, and security weights, and fixed single-pass inference depth that cannot adapt test-time compute per request. This paper asks whether null-space orthogonalized alignment, host-\texttt{mmap}'d sparse N-gram overlays, and shared-backbone latent recurrence can resolve all three constraints within a single 35B-A3B open-weight model family.
+Suppose an agent learns that a payment service accepts integer cents. The next day it must implement a partial refund in a new file. Can it reuse the correction there and still handle a different service that expects decimal dollars? A passing test on the original patch leaves both questions open.
 
-Our three primary contributions are:
-\begin{enumerate}
-    \item \emph{Null-space orthogonalized alignment (\texttt{L24..39}) and dense-only refusal calibration:} projecting identity and neutrality updates orthogonally to general capability activations removes $100\%$ of measured \texttt{Propaganda\_Eval} bleed ($0/803$) while lifting 1,214-question benchmark accuracy to $89.5\%$; restricting refusal removal (\texttt{hanzoai/align}) to 64 dense residual writers leaves all routed experts untouched and reduces authorized security false refusals from $5/8$ to $0/8$.
-    \item \emph{Shared 3-in-1 NVFP4 serving with zero-VRAM PLE and $1\text{--}9\times$ runtime recurrence:} a single quantized backbone on NVIDIA Blackwell GB10 serves \texttt{zen7}, \texttt{zen7-coder}, and \texttt{zen7-cyber} concurrently using $6.48\,\text{MiB}$ per specialist adapter, host-\texttt{mmap}'d PLE requiring $0\,\text{GiB}$ VRAM, and per-request loop depth $T \in \{1,\dots,9\}$.
-    \item \emph{Reproducible Apache-2.0 multi-platform artifacts:} all 14 public Hugging Face repositories trace to a single FP32 delta artifact (\texttt{v20261215-nullspace-v2f-r3}) exported across BF16, Blackwell NVFP4, portable GGUF (including 13.8\,GB \texttt{zen7-mini}), and Apple Silicon MLX.
-\end{enumerate}
+We describe the mechanisms available to a Zen~7 deployment, report the results of the release comparison and specify a test of learning across tasks. The distinction matters for recursive self-improvement (RSI). A better verification procedure can improve the system even when the underlying language model remains fixed. A model can also update its internal state during inference and forget the entire update when the session ends.
+
+\section{Fast weights and the Transformer}
+\label{sec:lineage}
+
+In March 1991, Schmidhuber described a slow network that programs the weights of a second network~\cite{fwp91,fwp92}. Equation~5 of the report multiplies two sets of outputs, called \emph{FROM} and \emph{TO}. They play the roles of keys and values in an outer-product write. The 1993 recurrent extension discussed learning to direct internal attention~\cite{fwp93}.
+
+For the additive case, write $k_i,q_t\in\mathbb{R}^{d_k}$ and $v_i\in\mathbb{R}^{d_v}$ as columns. Starting from $S_0=0$ and reading before the current write gives
+\begin{equation}
+  y_t=S_{t-1}q_t=\left(\sum_{i<t}v_i k_i^\top\right)q_t
+      =\sum_{i<t}v_i(k_i^\top q_t),\qquad S_t=S_{t-1}+v_t k_t^\top .
+\end{equation}
+The left side reads one matrix. The right side compares the query with each past key. Associativity makes these two computations equivalent. The matrix occupies $d_vd_k$ entries, independent of sequence length, so processing $n$ tokens takes $O(nd_vd_k)$ work. Similar keys can interfere. This identity concerns the additive, unnormalized case. The original report also considered nonlinear weight updates.
+
+Vaswani et al.~\cite{transformer} introduced the Transformer in 2017. Its multi-head architecture uses scaled dot-product attention. For one head and the same prefix, the weight on $v_i$ is proportional to $\exp(k_i^\top q_t/\sqrt{d_k})$. That query-dependent exponential prevents the rearrangement above. Katharopoulos et al.~\cite{linear} developed a recurrent formulation of kernelized linear attention. Schlag, Irie and Schmidhuber~\cite{equivalence} established its connection to fast-weight programming, with normalization handled separately. This mathematical relationship leaves the question of direct historical influence open.
+
+\subsection{What counts as test-time training?}
+
+Sun et al.~\cite{ttt20} used a self-supervised loss to adapt a model to test inputs. Their later sequence-modeling work~\cite{ttt25} treats a small model as recurrent state and a learning step as its update. Theorem~1 of that work recovers unnormalized linear attention for a particular linear learner, initialization and batch gradient rule.
+
+Gated DeltaNet~\cite{gdn} provides a concrete example of learning within a sequence. Let $A_t=\alpha_t S_{t-1}$ be the decayed memory and $\ell_t(A)=\tfrac12\lVert Ak_t-v_t\rVert_2^2$. The update is
+\begin{equation}
+ S_t=A_t-\beta_t\nabla\ell_t(A_t)
+    = A_t+\beta_t(v_t-A_tk_t)k_t^\top .
+\end{equation}
+The term in parentheses is the error in the current association. A correct prediction needs no correction. This gradient interpretation applies to the state matrix. It implies neither an update to the pretrained backbone nor persistence after a reset.
 
 \section{Model Architecture}
 
@@ -116,7 +141,7 @@ Serving Runtime & \texttt{hanzoai/engine v1.7.110} (\texttt{010067dd1}), stock v
 \end{table}
 
 \subsection{Hybrid Gated DeltaNet + QSA + 4-Stream Hyper-Connections}
-Three out of every four layers employ Gated DeltaNet linear recurrence with constant-memory state updates, interleaved with every fourth layer executing Query-Sparse Full Attention (QSA) for long-range retrieval across the 1M-token window. All 40 layers communicate over a 4-stream Hyper-Connection highway, preserving gradient flow and cross-depth representation bandwidth across deep recurrent passes.
+We inherit the sequence-mixing layout from Qwen4-35B-A3B~\cite{qwen,zenconfig}. Each of ten blocks contains three Gated DeltaNet layers and one Qwen Sparse Attention (QSA) layer. The recurrent layers carry a fixed-size state per head. QSA reads selected blocks from the token history. The constant state bound in Section~\ref{sec:lineage} therefore applies only to the recurrent component. A four-stream residual path connects the layers.
 
 \subsection{Per-Layer N-Gram Embeddings (PLE) and Zero-Collision 863-Repo OSS Overlay}
 Zen~7 pairs its neural backbone with an $O(1)$ hash-indexed Per-Layer N-Gram Embedding (PLE) table (implemented natively in Rust in \texttt{hanzo-engine/src/models/ngram.rs}). For each token's trailing $n$-grams, the runtime looks up sparse memory vectors directly from an \texttt{mmap}'d host shard ($20.48\,\text{GiB}$ host-\texttt{mmap} on NVIDIA GB10, consuming $0\,\text{GiB}$ VRAM) and injects a gated residual delta without consuming attention context.
@@ -168,11 +193,13 @@ Prior to release, the 3-in-1 Blackwell NVFP4 deployment (\texttt{zen7}, \texttt{
 
 \section{\texorpdfstring{1--9$\times$}{1-9x} Single-Model Runtime Recurrence (\texorpdfstring{\texttt{zen7\_loop}}{zen7\_loop})}
 
-Rather than shipping separate ``fast'', ``thinking'', and ``deep looped'' checkpoints, Zen~7 bundles compact core-loop weights (\nolinkurl{zen7_loop_weights.safetensors}, layers \texttt{L12..27}) directly alongside the canonical backbone. \texttt{hanzoai/engine v1.7.110} (\texttt{010067dd1}) supports $1\text{--}9\times$ dynamic recurrence per request on both OpenAI \texttt{/v1/chat/completions} and Anthropic \texttt{/v1/messages} endpoints:
+Zen~7 bundles compact core-loop weights (\nolinkurl{zen7_loop_weights.safetensors}, layers \texttt{L12..27}) alongside the backbone. The inference engine exposes one to nine passes per request through its chat and messages endpoints.
+
 \begin{itemize}
-    \item \emph{Explicit pass control:} request field \texttt{passes} accepts integers \texttt{1..9} or \texttt{"auto"} (adaptive depth selection).
-    \item \emph{\texttt{reasoning\_effort} mapping:} setting \texttt{ENGINE\_ZEN7\_EFFORT\_LOOPS=1} maps client \texttt{reasoning\_effort} levels onto latent loop counts without client code changes.
-    \item \emph{Automatic Blackwell SM detection:} \texttt{hanzoai/engine} detects GPU compute capability via \texttt{cudaforge}, targeting \texttt{sm\_120a} (RTX PRO 6000) and \texttt{sm\_121a} (NVIDIA GB10) without \texttt{CUDA\_COMPUTE\_CAP} overrides.
+    \item The \texttt{passes} field accepts a count from one to nine or \texttt{"auto"} for adaptive depth.
+    \item With \nolinkurl{ENGINE_ZEN7_EFFORT_LOOPS=1}, the engine maps the requested reasoning effort to a loop count.
+    \item The engine detects the Blackwell target automatically, including \texttt{sm\_120a} for RTX PRO 6000 and \texttt{sm\_121a} for GB10.
+
 \end{itemize}
 
 \begin{table}[H]
@@ -216,18 +243,14 @@ Zen 7 Coder & 4-bit + OSS PLE & 79.0\% & 94.3\% & 94.8\% & 90.9\% & \textbf{87.6
 Zen 7 35B-A3B & 4-bit & 77.8\% & \textbf{95.3\%} & 95.2\% & 90.2\% & \textbf{87.4\%} (1,061) \\
 Zen 7 Cyber & 4-bit + \texttt{align} + PLE & 77.0\% & 94.0\% & 94.4\% & 89.6\% & \textbf{86.5\%} (1,050) \\
 \midrule
-Qwen4-Unbound & BF16 baseline & --- & --- & --- & --- & 84.8\% \\
+Qwen4-Unbound & BF16 baseline & 71.4\% & 94.0\% & 96.4\% & 91.5\% & 84.8\% (1,030) \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
-Key observations from the parity suite:
-\begin{itemize}
-    \item \emph{$+4.7$-point aggregate gain over Qwen4-Unbound BF16:} null-space orthogonalized alignment on \texttt{L24..39} removes measured political/identity bleed (\texttt{0/803}) while reaching $89.5\%$ ($1{,}086/1{,}214$) overall at 8-bit near-BF16 precision.
-    \item \emph{Sub-$2.1$-point 4-bit quantization delta:} \texttt{Zen 7 35B-A3B} 4-bit retains $87.4\%$ ($1{,}061/1{,}214$), including $95.3\%$ on ARC-Challenge and $95.2\%$ on GSM8K.
-    \item \emph{OSS PLE lifts 4-bit Coder above 4-bit Base:} baking the zero-collision 863-repo OSS PLE shard raises 4-bit aggregate accuracy to $87.6\%$ ($1{,}064/1{,}214$, $+1.2$ pts MMLU and $+0.7$ pts HumanEval over 4-bit base).
-    \item \emph{Refusal calibration preserves capability:} \texttt{Zen 7 Cyber} achieves $86.5\%$ ($1{,}050/1{,}214$)---within $0.9$ pts of 4-bit Base and $+1.7$ pts ahead of Qwen4-Unbound BF16---while removing held-out authorized security false refusals (\texttt{0/8}).
-\end{itemize}
+The count difference is $100(1086-1030)/1214=4.61$ percentage points. The published breakdown~\cite{release} puts the net gain at 54 on MMLU and two on ARC-Challenge. GSM8K and HumanEval have the same totals in both configurations. Equal totals can conceal changes in which items were solved. The summary lacks the paired item outcomes needed for a paired confidence interval.
+
+At four bits, the Coder variant solved three more items than the base and the Cyber variant solved eleven fewer. These are descriptive results for one greedy evaluation per configuration. Multiple factors vary, including precision and specialization. The table cannot isolate the effect of alignment, memory or learning during inference.
 
 \section{Multi-Platform Performance and Memory Footprint}
 
@@ -263,18 +286,29 @@ On NVIDIA Grace Blackwell (GB10, \texttt{sm\_121a}, CUDA 13.4), \texttt{hanzoai/
     \item \emph{Mixed-pass batch stability:} $0/26$ HTTP 500 errors across mixed-pass concurrent batches (\texttt{[1, 3, 1, 9]}) and uniform $c \in \{1, 4, 8\}$ concurrency runs.
 \end{itemize}
 
-\section{Freehand Harness and Local Private N-Gram Memory}
+\section{What persists after an agent run?}
+\label{sec:adaptation}
 
-Because identity, calibrated refusal, and the 19 canonical HIP-0300 Hanzo MCP tools (\texttt{fs}, \texttt{exec}, \texttt{code}, \texttt{git}, \texttt{fetch}, \texttt{workspace}, \texttt{browser}, \texttt{computer}, \texttt{ui}, \texttt{kai}, \texttt{think}, \texttt{plan}, \texttt{memory}, \texttt{tasks}, \texttt{tracker}, \texttt{coding}, \texttt{research}, \texttt{skills}, \texttt{hanzo}) are integrated into Zen~7's weights, Hanzo Desktop and Hanzo CLI replace 1,800+ token system prompts with a $\sim$95-word Freehand runtime description (\texttt{HANZO\_FREEHAND\_PROMPT}):
-\begin{lstlisting}
-Runtime: Hanzo Desktop local private AI (hanzo-engine, zero cloud egress).
-- Shell/tools: invoke only attached tools via native tool calls; for shell calls,
-  set your own timeout and write small scripts on disk rather than chaining micro-calls.
-- Memory: redirect large output/files to disk and read only needed lines; prune stale context.
-- Meter: each turn includes `[meter: ~tokens/window | model | mode]` to pace depth/memory.
-\end{lstlisting}
+A useful way to classify a correction is to specify what a fresh process must load to reproduce it. The following distinctions refer to the cited implementations. Individual deployments can enable different subsets.
 
-For local personalization without context bloat, Zen~7 extends its hash-indexed PLE architecture (\texttt{ngram.rs}) to writable per-user N-Gram overlays (\nolinkurl{~/.hanzo/memory/zen7_ngram_overlay.safetensors}), indexing repositories, \texttt{LLM.md}, and approved sessions in $O(1)$ lookup time with zero cloud egress.
+\paragraph{Computation and instructions.}
+Repeating the central layers changes the amount of computation spent on the current input. In the native RSI executor examined here~\cite{gen}, the two supported arms use a frozen baseline and a harness that adds verification instructions. The latter asks the agent to inspect constraints and run an independent check. A gain under that intervention measures the value of the procedure. It provides no evidence that model parameters changed.
+
+\paragraph{Project memory.}
+The HMEM runtime~\cite{hmem} pins a set of authorized, versioned memory banks for a request. With a base embedding table $E_0$, a row key $k$, hidden representation $h$ and bank weights $g_j$, a read can return
+\begin{equation}
+ E_{\rm eff}(k,h)=E_0(k)+\sum_{j\ \mathrm{mounted}} g_j(h,k)\,\Delta E_j(k).
+\end{equation}
+Unmounting the bank removes its contribution to subsequent reads. Looking up an existing row requires no new fit. The compiler supports distinct operations, including sparse writes, a closed-form fit and optional gradient refinement. A persistent bank can outlive many contexts while $E_0$ remains unchanged.
+
+\paragraph{Task-local training.}
+A separate experimental implementation~\cite{gen} accepts prompt--target pairs, fits a temporary neural edit, checks its digest and activates it for a probe. It then deactivates and removes the edit. A run that uses this path should record the training signal, fitted artifact, activation and cleanup. Targets must come from permitted feedback available before the probe. This is supervised adaptation at use time. The self-supervised recurrent learner in Section~\ref{sec:lineage} uses a different signal and a different lifetime.
+
+\subsection{A proposed transfer test}
+
+Our hypothesis is that a smaller system with access to verified corrections can overtake a larger frozen system within a fixed budget. Start with identical copies of the smaller checkpoint. Vary verification instructions, text retrieval, HMEM and a temporary fit one at a time. Then measure the combined system and a larger frozen reference. Give every arm the same permitted feedback, tools and cost ceiling. Charge retries, fitting, retrieval and verification to that ceiling.
+
+After 1, 10 and 100 corrections, clear the conversation and score first attempts on fresh tasks. Repeat with persisted changes disabled. Include changed rules and unrelated projects, such as the two payment services in the introduction. Keep hidden tests and sealed benchmark questions out of all writes. For each domain, publish paired wins and losses, cost and elapsed time, with uncertainty estimated by resampling independent projects. A gain that disappears after removing chat history supports a narrower claim than a gain that transfers across sessions. No such crossover is established by Table~\ref{tab:zen7-parity}.
 
 \section{Canonical Hugging Face Releases and Operator Quickstart}
 
@@ -356,4 +390,23 @@ The 1,214-question parity suite in Table~\ref{tab:zen7-parity} executes under gr
     \item \emph{Co-developers:} Hanzo AI Research (\url{https://hanzo.ai}) and Zoo Labs Foundation (\url{https://zoo.ngo} $\cdot$ \url{https://zoolabs.io} $\cdot$ \url{https://zips.zoo.ngo})
 \end{itemize}
 
+\clearpage
+\begin{thebibliography}{99}
+\small
+\setlength{\itemsep}{5pt}
+\bibitem{fwp91} J. Schmidhuber. \href{https://people.idsia.ch/~juergen/FKI-147-91ocr.pdf}{Learning to Control Fast-Weight Memories: An Alternative to Dynamic Recurrent Networks}. Technical Report FKI-147-91, Technische Universit\"at M\"unchen, March 26, 1991. Section 2, Eq.~5.
+\bibitem{fwp92} J. Schmidhuber. \href{https://doi.org/10.1162/neco.1992.4.1.131}{Learning to Control Fast-Weight Memories: An Alternative to Dynamic Recurrent Networks}. \emph{Neural Computation} 4(1), 131--139, 1992.
+\bibitem{fwp93} J. Schmidhuber. \href{https://doi.org/10.1007/978-1-4471-2063-6_110}{Reducing the Ratio Between Learning Complexity and Number of Time Varying Variables in Fully Recurrent Nets}. ICANN, 460--463, 1993.
+\bibitem{transformer} A. Vaswani, N. Shazeer, N. Parmar, J. Uszkoreit, L. Jones, A. N. Gomez, {\L}. Kaiser and I. Polosukhin. \href{https://proceedings.neurips.cc/paper/2017/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract.html}{Attention Is All You Need}. \emph{Advances in Neural Information Processing Systems} 30, 5998--6008, 2017.
+\bibitem{linear} A. Katharopoulos, A. Vyas, N. Pappas and F. Fleuret. \href{https://proceedings.mlr.press/v119/katharopoulos20a.html}{Transformers are RNNs: Fast Autoregressive Transformers with Linear Attention}. ICML, PMLR 119, 5156--5165, 2020.
+\bibitem{equivalence} I. Schlag, K. Irie and J. Schmidhuber. \href{https://proceedings.mlr.press/v139/schlag21a.html}{Linear Transformers Are Secretly Fast Weight Programmers}. ICML, PMLR 139, 9355--9366, 2021.
+\bibitem{ttt20} Y. Sun, X. Wang, Z. Liu, J. Miller, A. A. Efros and M. Hardt. \href{https://proceedings.mlr.press/v119/sun20b.html}{Test-Time Training with Self-Supervision for Generalization under Distribution Shifts}. ICML, PMLR 119, 9229--9248, 2020.
+\bibitem{ttt25} Y. Sun, X. Li, K. Dalal, J. Xu, A. Vikram, G. Zhang, Y. Dubois, X. Chen, X. Wang, S. Koyejo, T. Hashimoto and C. Guestrin. \href{https://proceedings.mlr.press/v267/sun25h.html}{Learning to (Learn at Test Time): RNNs with Expressive Hidden States}. ICML, PMLR 267, 57503--57522, 2025.
+\bibitem{gdn} S. Yang, J. Kautz and A. Hatamizadeh. \href{https://openreview.net/forum?id=r8H7xhYPwz}{Gated Delta Networks: Improving Mamba2 with Delta Rule}. ICLR, 2025. Section 3.1.
+\bibitem{qwen} Qwen Team. \href{https://huggingface.co/Qwen/Qwen4-35B-A3B}{Qwen4-35B-A3B model card}. Model overview and layer layout.
+\bibitem{zenconfig} Zen LM. \href{https://huggingface.co/zenlm/zen7-35b-a3b/blob/f33e488b73fdc93551bad3a87236e74077d297e5/config.json}{Zen 7 35B-A3B model configuration}. Revision \texttt{f33e488b73fd}.
+\bibitem{release} Hanzo AI. \href{https://hanzo.blog/2026-12-17-zen7-qsa-neural-edit-and-all-arch-benchmarks/}{Zen 7 and hanzo-engine v1.7.114}. December 17, 2026. Section 2, 1,214-question parity suite.
+\bibitem{gen} Hanzo AI. Hanzo Gen, revision \texttt{69f2a92a6926}. \href{https://github.com/hanzoai/gen/blob/69f2a92a6926f6ca3eec9b085fbec5fd9c6aec4b/src/rsi/engine.rs}{Native RSI executor} and \href{https://github.com/hanzoai/gen/blob/69f2a92a6926f6ca3eec9b085fbec5fd9c6aec4b/src/learning/ttt.rs}{task-scoped neural edit implementation}.
+\bibitem{hmem} Hanzo AI. Hanzo Engine, revision \texttt{192e2821bc4e}. \href{https://github.com/hanzoai/engine/blob/192e2821bc4ebbb6c09796732bfff43b33ed88ae/hanzo-engine/src/memory/mod.rs}{Sparse memory overlay} and \href{https://github.com/hanzoai/engine/blob/192e2821bc4ebbb6c09796732bfff43b33ed88ae/hanzo-server-core/src/learning_compiler.rs}{learning compiler}.
+\end{thebibliography}
 \end{document}

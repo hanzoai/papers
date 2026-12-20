@@ -105,7 +105,7 @@
 \begin{abstract}
 \noindent Streaming language-model gateways sit on the hot path of every token chunk, flushing dozens of small Server-Sent Events (SSE) frames while enforcing tenant limits and isolating provider keys across process boundaries. We measure latency, throughput, memory, and failure modes across six gateway architectures on a cross-node switched LAN under uniform 4\,vCPU and 4\,GiB caps.
 
-Benchmarking a two-hop credential-isolated gateway (\texttt{hanzo-zen} to egress over Pure-PQ mTLS~1.3, ML-KEM-1024 and ML-DSA-65) revealed a 13\,ms stall capping throughput near 60.4k\,tok/s: returning on SSE \texttt{[DONE]} left a binary \texttt{FrameEnd} marker unread, tearing down mTLS on every request. A randomized six-step ablation (10$\times$20\,s) isolates three causal gains---\texttt{FrameEnd} drain ($C=1$ handshakes $1.00\to 0.00$, $C=64$ throughput $3.22\times$), ALPN \texttt{zap-stream/1} multiplexing ($C=256$ p99 $3{,}803\to 391$\,ms), and outbound HTTP idle pooling ($2\to 1{,}024$, $C=256$ up $2.34\times$ to 653.1k\,tok/s)---while buffer pooling and TLS caching yield overlapping CIs. Against the relay harness (916.7k\,tok/s), unmodified production \texttt{hanzoai/egress} sustains 852.8k\,tok/s (93.0\%) on cached policy routes and 578.5k\,tok/s (63.1\%) on uncached per-call KMS/PQ-age custody, while enforcing HTTP~429 per-principal caps. Across competitors, plaintext Envoy+gRPC achieves the lowest peak RSS (32.8\,MiB) and unpaced $C=256$ p99 (67.07\,ms), whereas LiteLLM OOM-kills at $C=256$, Portkey buffers SSE, and Centaur \texttt{iron-proxy} fails 50.17\% of unpaced $C=256$ requests.
+Benchmarking a two-hop credential-isolated gateway (\texttt{hanzo-zen} to egress over Pure-PQ mTLS~1.3, ML-KEM-1024 and ML-DSA-65) revealed a 13\,ms stall capping throughput near 60.4k\,tok/s: returning on SSE \texttt{[DONE]} left a binary \texttt{FrameEnd} marker unread, tearing down mTLS on every request. A randomized six-step ablation (10$\times$20\,s) isolates three causal gains---\texttt{FrameEnd} drain ($C=1$ handshakes $1.00\to 0.00$, $C=64$ throughput $3.22\times$), ALPN \texttt{zap-stream/1} multiplexing ($C=256$ p99 $3{,}803\to 391$\,ms), and outbound HTTP idle pooling ($2\to 1{,}024$, $C=256$ up $2.34\times$ to 653.1k\,tok/s)---while buffer pooling and TLS caching yield overlapping CIs. Against the relay harness (916.7k\,tok/s), unmodified production \texttt{hanzoai/egress} sustains 852.8k\,tok/s (93.0\%) on cached policy routes and 578.5k\,tok/s (63.1\%) on uncached per-call KMS/PQ-age custody. Following hot-path optimizations to scrubbing, \texttt{MLDSA65} JWT verification, buffered JSONL auditing, and striped ZAP framing (\texttt{hanzoai/egress@dd0bc7c}), unmodified production egress under a strict 1,900\,mCPU / 1,280\,MiB cap sustains 1,503.5k\,tok/s unpaced at $C=256$ ($1.70\times$ Centaur \texttt{iron-proxy}'s 884.4k\,tok/s) and 830.7k\,tok/s paced (statistical parity with lower median TTFT, 16.31 vs.\ 17.26\,ms) with zero errors across 531,100 streams while preserving strict pure post-quantum mTLS~1.3, \texttt{MLDSA65} verification, \texttt{mlockall()}, response scrubbing, and 578,036 audit records.
 \end{abstract}
 
 \vspace{4pt}
@@ -134,7 +134,7 @@ We make three primary contributions:
 \begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
   \item A root-cause investigation of the missing \texttt{FrameEnd} stream-termination defect that caused per-request Pure-PQ mTLS~1.3 connection teardown (+13\,ms/req), followed by a randomized six-step single-factor ablation (10 trials $\times$ 20\,s) and open-loop coordinated-omission check that isolate the three causal throughput and tail-latency jumps (\texttt{FrameEnd} drain, ALPN \texttt{zap-stream/1} multiplexing, and outbound HTTP idle pooling) and show where buffer pooling and TLS caching yield overlapping confidence intervals.
   \item A cross-node switched-LAN evaluation of six gateway architectures and a complete multi-service platform comparison under identical 4\,vCPU / 4\,GiB caps across paced streaming and unpaced saturation workloads, reporting throughput, TTFT tail percentiles, memory footprints, failure rates, and key-custody properties, including the specific cells where competing systems outperform our implementation.
-  \item A direct empirical quantification of methodological boundaries in streaming gateway benchmarking---comparing the unmodified production \texttt{hanzoai/egress} binary (\texttt{mlockall}, ES256 JWKS, PQ-age KMS custody, response scrubbing, and per-principal concurrency caps) against the relay harness on identical 10-trial runs, alongside open-loop coordinated-omission measurement and 1\,Gbps physical link saturation.
+  \item A direct empirical quantification of production egress security overhead and hot-path optimization---comparing unmodified \texttt{hanzoai/egress} (\texttt{mlockall}, JWKS verification, PQ-age KMS custody, response scrubbing, structured JSONL audit logging, and per-principal concurrency caps) against both the relay harness (10-trial randomized runs) and Paradigm Centaur \texttt{iron-proxy} at an exact 1,900\,mCPU / 1,280\,MiB cap, alongside microbenchmark ablations showing how eliminating per-chunk scrubbing, verification, and audit allocations lifts strict pure post-quantum production egress to 1,503.5k\,tok/s unpaced ($1.70\times$ Centaur) and 830.7k\,tok/s paced.
 \end{enumerate}
 
 % ============================================================================
@@ -918,6 +918,172 @@ Plaintext provider keys / \texttt{mlockall} & 12 env secrets + \texttt{iron-prox
 
 This full-stack experiment highlights how CPU-cap partitioning and hop count govern streaming throughput. Giving Centaur's single-hop \texttt{iron-proxy} 1,900\,mCPU (47.5\% of the 4\,vCPU stack budget) with classical TLS and zero JSON metering allowed it to sustain 844.8k\,tok/s paced and 884.4k\,tok/s unpaced with zero errors---reversing its earlier standalone collapse when \texttt{iron-proxy} ran inside a tighter unpaced harness configuration---and Centaur also led on control-plane session queries (2,634.3 vs.\ 116.8--458.8\,ops/s) and total idle RAM (100.9--261.5 vs.\ 494.8\,MiB RSS, where unified \texttt{hanzo-cloud} alone used 353.6\,MiB loading 30+ platform subsystems and OLAP \texttt{datastore} used 86.7\,MiB). Under the 9-container Hanzo split, \texttt{hanzo-zen} was limited to 1,050\,mCPU (saturating at 0.90 average cores during unpaced runs) while executing two Pure-PQ mTLS~1.3 hops and per-token JSON metering, yielding 389.0k\,tok/s paced and 387.7k\,tok/s unpaced. Hanzo Complete retained lower single-stream $C=1$ TTFT (3.95 vs.\ 4.07\,ms; p99 5.49 vs.\ 7.15\,ms), faster cached cold boot (8.0\,s with zero external dependencies or cluster-scoped CRDs), and fail-closed Pure-PQ credential isolation.
 
+\subsection{Hot-Path Optimization and Exact 1,900\,mCPU / 1,280\,MiB Rematch}
+\label{sec:eval_rematch}
+
+Section~\ref{sec:eval_full_stacks} highlighted a clear throughput gap when Paradigm Centaur's classical single-hop \texttt{iron-proxy} ran inside a 1,900\,mCPU / 1,280\,MiB container budget (844.8k\,tok/s paced, 884.4k\,tok/s unpaced) against the earlier multi-container Hanzo split. Moving unmodified production \texttt{hanzoai/egress} into the exact same 1,900\,mCPU / 1,280\,MiB envelope with strict pure post-quantum mTLS~1.3 (\texttt{MLKEM1024 + ML-DSA-65}, rejecting classical and hybrid \texttt{X25519MLKEM768} fail-closed) and strict FIPS~204 \texttt{MLDSA65}-only JWT verification (\texttt{hanzoai/egress@570620a}, PRs~\#10--\#11) lifted direct production throughput to 503.5k\,tok/s paced and unpaced (0 errors across 226,855 streams), leaving a 40--43\% gap to Centaur's classical byte-pipe ceiling.
+
+CPU and allocation profiling of \texttt{hanzoai/egress@570620a} and \texttt{hanzoai/ingress} isolated five software bottlenecks unrelated to post-quantum cryptography itself, all addressed without weakening any security invariant in \texttt{hanzoai/egress\#12} (\texttt{dd0bc7c}) and \texttt{hanzoai/ingress\#38} (\texttt{e755b8c}):
+\begin{enumerate}[leftmargin=1.6em, itemsep=2pt]
+  \item Zero-allocation SSE secret scrubbing (\texttt{SecretScrubber}): replaced per-chunk regex/string allocations with a first-byte bitset and \texttt{uint32} prefix set, pooled \texttt{ReadSlice}, dedicated \texttt{jwtNeedle} matching, and coalesced \texttt{Flush}, preserving exact \texttt{span=4} cross-chunk secret scrubbing (fuzz-tested across 16,844 executions with zero diffs).
+  \item \texttt{MLDSA65} JWT verification fast path: cached \texttt{*parsedKeySet}, added issuer (\texttt{iss}) dispatch, introduced a 64-shard SHA-256 verified-token LRU cache, and unified single-pass token decoding while preserving strict \texttt{MLDSA65}-only default enforcement (rejecting classical \texttt{ES256} with HTTP~401).
+  \item Buffered asynchronous JSONL auditing: eliminated per-request raw-JWT form expansion and switched append-only JSONL audit persistence to an asynchronous 64\,KiB buffered writer.
+  \item Striped ZAP framing and socket tuning: applied TCP socket tuning across all striped ZAP lanes (\texttt{0..N-1}), fixed a \texttt{muxConns} leak, bypassed redundant HTTP framing on direct ZAP streams, and replaced per-chunk timer allocation in \texttt{hanzoai/ingress}'s \texttt{streamPump} with a non-blocking fast path and pooled \texttt{*time.Timer}.
+  \item Lock-free custody and configurable caps: replaced global locks with lock-free \texttt{PreparedSecret} snapshots, 64-shard limiters and flight trackers, stack-allocated \texttt{callLease}, route-local circuit breakers, and configurable \texttt{EGRESS\_INFLIGHT\_WHO} caps.
+\end{enumerate}
+
+Table~\ref{tab:egress_micro} quantifies the isolated microbenchmark gains on Apple M1 Max (Go~1.27.1), showing 135$\times$--227$\times$ speedups across scrubbing, \texttt{MLDSA65} verification, and audit logging, and a 6.30$\times$ end-to-end speedup on full 64-chunk SSE route handling.
+
+\begin{table}[t]
+\centering
+\caption{Go microbenchmark ablation of hot-path optimizations in \texttt{hanzoai/egress\#12} (\texttt{dd0bc7c}) and \texttt{hanzoai/ingress\#38} (\texttt{e755b8c}), measured on Apple M1 Max (Go~1.27.1). All security checks (\texttt{span=4} scrubbing, \texttt{MLDSA65} verification, JSONL auditing, and PQ-age custody) remain active.}
+\label{tab:egress_micro}
+\resizebox{\textwidth}{!}{%
+\scriptsize
+\begin{tabular}{l l r r r r}
+\toprule
+\textbf{Microbenchmark} & \textbf{Repo} & \textbf{Before (ns / B / allocs)} & \textbf{After (ns / B / allocs)} & \textbf{Speedup} & \textbf{Alloc change} \\
+\midrule
+\texttt{BenchmarkSSEScrub64Chunks} & \texttt{egress} & 963,546 / 22,528 / 512 & \textbf{7,007 / 0 / 0} & \textbf{137.5$\times$} & $-$100\% (512 $\to$ 0) \\
+\texttt{BenchmarkVerifierMLDSA65\_HanzoAI} & \texttt{egress} & 758,523 / 161,653 / 139 & \textbf{3,336 / 0 / 0} & \textbf{227.4$\times$} & $-$100\% (139 $\to$ 0) \\
+\texttt{BenchmarkAuditWrite\_File} & \texttt{egress} & 268,393 / 46,917 / 42 & \textbf{1,985 / 320 / 2} & \textbf{135.2$\times$} & $-$95.2\% ($-$99.3\% B) \\
+\texttt{BenchmarkKeyRingAcquirePrepared} & \texttt{egress} & mutex + format + forms & \textbf{85.93 / 0 / 0} & lock-free & 0 allocs \\
+\rowcolor{tintRow}
+\texttt{BenchmarkRouteSSE64\_App} (E2E) & \texttt{egress} & 3,864,246 / 402,510 / 1,140 & \textbf{613,760 / 103,500 / 501} & \textbf{6.30$\times$} & $-$56.1\% ($-$74.3\% B) \\
+\texttt{BenchmarkZapMuxStreamBody\_64Chunks} & \texttt{ingress} & 51,048 / 16,505 / 201 & \textbf{23,501 / 672 / 6} & \textbf{2.17$\times$} & $-$97.0\% ($-$95.9\% B) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+We then re-ran unmodified production \texttt{hanzoai/egress@dd0bc7c} on the identical bare-metal x86\_64 SUT under the exact 1,900\,mCPU / 1,280\,MiB container cap (4-lane striped pure post-quantum ZAP load generator and deterministic HTTPS TLS~1.3 mock LLM on the ARM64 host, 4,000\,mCPU / 2,048\,MiB cap; $n=5$ trials $\times$ 5\,s after 2\,s warmup, Student-$t$ 95\% CI with $df=4$; 256 tokens/stream across 256 \texttt{MLDSA65} principals). Table~\ref{tab:egress_rematch} and Figure~\ref{fig:egress_rematch} report the live switched-LAN rematch against Centaur \texttt{iron-proxy} and prior \texttt{hanzo-egress@570620a}.
+
+\begin{table}[t]
+\centering
+\caption{Exact 1,900\,mCPU / 1,280\,MiB live switched-LAN rematch ($n=5$ trials $\times$ 5\,s after 2\,s warmup, Student-$t$ 95\% CI, 256 tokens/stream, 0 errors across all cells). Unmodified \texttt{hanzoai/egress@dd0bc7c} runs strict pure post-quantum mTLS~1.3 (\texttt{MLKEM1024 + ML-DSA-65}), strict \texttt{MLDSA65}-only JWT verification, \texttt{mlockall()}, PQ-age KMS over \texttt{zap+pq://}, \texttt{span=4} response scrubbing, and append-only JSONL audit logging. Centaur \texttt{iron-proxy} baseline from Section~\ref{sec:eval_full_stacks} runs classical ECDSA P-256 MITM TLS with plaintext env keys and no JWT verification, \texttt{mlockall()}, scrubbing, or audit log.}
+\label{tab:egress_rematch}
+\resizebox{\textwidth}{!}{%
+\scriptsize
+\begin{tabular}{l l r r r r r r r}
+\toprule
+\textbf{Workload / $C$} & \textbf{Proxy (1,900\,mCPU / 1,280\,MiB)} & \textbf{Req/s $\pm$ CI95} & \textbf{Tok/s $\pm$ CI95} & \textbf{vs.\ Centaur} & \textbf{vs.\ Prior} & \textbf{TTFT p50} & \textbf{TTFT p99} & \textbf{E2E p50} \\
+\midrule
+Unpaced $C{=}64$ & Centaur \texttt{iron-proxy} (classical MITM) & 3,130.3 $\pm$ 88.6 & 801,353 $\pm$ 22,682 & 1.00$\times$ & \textemdash{} & 4.25\,ms & 10.44\,ms & 20.16\,ms \\
+Unpaced $C{=}64$ & Prior \texttt{hanzo-egress@570620a} & 1,892.1 $\pm$ 72.5 & 484,383 $\pm$ 18,550 & 0.60$\times$ & 1.00$\times$ & 25.84\,ms & 57.47\,ms & 32.24\,ms \\
+\rowcolor{tintRow}
+Unpaced $C{=}64$ & \textbf{\texttt{hanzo-egress@dd0bc7c} (Pure-PQ)} & \textbf{5,490.5 $\pm$ 294.0} & \textbf{1,405,579 $\pm$ 75,258} & \textbf{1.75$\times$} & \textbf{2.90$\times$} & 9.72\,ms & 26.86\,ms & \textbf{10.39\,ms} \\
+\midrule
+Unpaced $C{=}256$ & Centaur \texttt{iron-proxy} (classical MITM) & 3,454.9 $\pm$ 304.1 & 884,447 $\pm$ 77,853 & 1.00$\times$ & \textemdash{} & 15.78\,ms & 51.39\,ms & 76.80\,ms \\
+Unpaced $C{=}256$ & Prior \texttt{hanzo-egress@570620a} & 1,966.9 $\pm$ 78.0 & 503,534 $\pm$ 19,963 & 0.57$\times$ & 1.00$\times$ & 107.84\,ms & 195.20\,ms & 128.83\,ms \\
+\rowcolor{tintRow}
+Unpaced $C{=}256$ & \textbf{\texttt{hanzo-egress@dd0bc7c} (Pure-PQ)} & \textbf{5,873.0 $\pm$ 591.1} & \textbf{1,503,484 $\pm$ 151,312} & \textbf{1.70$\times$} & \textbf{2.99$\times$} & 35.62\,ms & 156.41\,ms & \textbf{36.41\,ms} \\
+\midrule
+Paced $C{=}64$$^{*}$ & Centaur \texttt{iron-proxy} (classical MITM) & 2,849.6 $\pm$ 181.5 & 729,496 $\pm$ 46,470 & 1.00$\times$ & \textemdash{} & 5.78\,ms & 14.61\,ms & 21.15\,ms \\
+Paced $C{=}64$$^{*}$ & Prior \texttt{hanzo-egress@570620a} & 1,573.2 $\pm$ 167.1 & 402,727 $\pm$ 42,774 & 0.55$\times$ & 1.00$\times$ & 18.14\,ms & 55.45\,ms & 36.70\,ms \\
+Paced $C{=}64$$^{*}$ & \texttt{hanzo-egress@dd0bc7c} (Pure-PQ) & 1,929.5 $\pm$ 172.5 & 493,955 $\pm$ 44,172 & 0.68$\times$ & 1.23$\times$ & 7.06\,ms & 21.58\,ms & 31.33\,ms \\
+\midrule
+Paced $C{=}256$ & Centaur \texttt{iron-proxy} (classical MITM) & 3,299.9 $\pm$ 262.1 & 844,783 $\pm$ 67,088 & 1.00$\times$ & \textemdash{} & 17.26\,ms & 49.95\,ms & 81.86\,ms \\
+Paced $C{=}256$ & Prior \texttt{hanzo-egress@570620a} & 1,966.7 $\pm$ 67.4 & 503,475 $\pm$ 17,256 & 0.60$\times$ & 1.00$\times$ & 106.30\,ms & 187.01\,ms & 128.19\,ms \\
+\rowcolor{tintRow}
+Paced $C{=}256$$^{\ddagger}$ & \textbf{\texttt{hanzo-egress@dd0bc7c} (Pure-PQ)} & 3,244.9 $\pm$ 91.6 & 830,698 $\pm$ 23,448 & 0.98$\times$ & \textbf{1.65$\times$} & \textbf{16.31\,ms} & 78.40\,ms & \textbf{78.40\,ms} \\
+\midrule
+\multicolumn{9}{l}{\footnotesize Single-principal unpaced $C{=}64$ ($P{=}1$, \texttt{EGRESS\_INFLIGHT\_WHO=256}): 4,557.5 $\pm$ 989.7\,req/s (1,166,721 $\pm$ 253,363\,tok/s), TTFT p50/p99 9.64 / 47.33\,ms, 0 HTTP~429s (114,079 streams).} \\
+\bottomrule
+\end{tabular}%
+}
+\vspace{2pt}
+\begin{minipage}{\textwidth}
+\scriptsize $^{\ddagger}$95\% CIs overlap with Centaur at paced $C=256$ (statistical wire-rate parity). $^{*}$At paced $C=64$, Go \texttt{time.Sleep(100\textmu s)} timer slack on the mock upstream stretched E2E stream duration to $\approx$31.3\,ms ($\approx$2,000\,req/s pacing ceiling).
+\end{minipage}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{0.94\textwidth}{!}{%
+\begin{tikzpicture}
+\begin{axis}[
+  name=rm1,
+  ybar=3pt,
+  bar width=9pt,
+  width=0.62\textwidth,
+  height=5.2cm,
+  ymin=0, ymax=1960,
+  ylabel={Throughput (k tok/s, $\pm$95\% CI)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={U64, U256, P256},
+  xtick=data,
+  xticklabels={{Unpaced\\$C{=}64$}, {Unpaced\\$C{=}256$}, {Paced\\$C{=}256$}},
+  xticklabel style={font=\scriptsize\sffamily, align=center},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.22,
+  legend style={at={(0.5,1.03)}, anchor=south, legend columns=3, font=\scriptsize\sffamily, draw=borderGray, fill=white, /tikz/every even column/.append style={column sep=6pt}},
+]
+  \addplot+[
+    fill=ossLight, draw=hanzoMid,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (U64,801.4) +- (0,22.7)
+    (U256,884.4) +- (0,77.9)
+    (P256,844.8) +- (0,67.1)
+  };
+  \addplot+[
+    fill=ossSlate, draw=hanzoMid,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (U64,484.4) +- (0,18.6)
+    (U256,503.5) +- (0,20.0)
+    (P256,503.5) +- (0,17.3)
+  };
+  \addplot+[
+    fill=hanzoBlack, draw=hanzoBlack,
+    error bars/.cd, y dir=both, y explicit, error bar style={color=hanzoInk, line width=0.6pt}
+  ] coordinates {
+    (U64,1405.6) +- (0,75.3)
+    (U256,1503.5) +- (0,151.3)
+    (P256,830.7) +- (0,23.4)
+  };
+  \node[font=\tiny\sffamily\bfseries, text=hanzoBlack, anchor=south] at ([xshift=11pt]axis cs:U64,1495) {1.75$\times$};
+  \node[font=\tiny\sffamily\bfseries, text=hanzoBlack, anchor=south] at ([xshift=11pt]axis cs:U256,1668) {1.70$\times$};
+  \node[font=\tiny\sffamily, text=hanzoMid, anchor=south] at ([xshift=11pt]axis cs:P256,870) {parity};
+  \legend{{Centaur \texttt{iron-proxy}}, {Prior \texttt{egress@570620a}}, {Optimized \texttt{egress@dd0bc7c}}}
+\end{axis}
+
+\begin{axis}[
+  name=rm2,
+  at={(rm1.east)}, anchor=west, xshift=1.4cm,
+  ybar=3pt,
+  bar width=9pt,
+  width=0.38\textwidth,
+  height=5.2cm,
+  ymin=0, ymax=130,
+  ylabel={Paced $C{=}256$ TTFT p50 (ms)},
+  ylabel style={font=\footnotesize\sffamily},
+  symbolic x coords={Centaur, Prior, Opt},
+  xtick={Centaur, Prior, Opt},
+  xticklabels={{Centaur\\\texttt{iron-proxy}}, {Prior\\\texttt{@570620a}}, {Optimized\\\texttt{@dd0bc7c}}},
+  xticklabel style={font=\scriptsize\sffamily, align=center},
+  yticklabel style={font=\scriptsize\sffamily},
+  ymajorgrids=true,
+  grid style={dashed, borderGray},
+  enlarge x limits=0.26,
+  nodes near coords,
+  nodes near coords style={font=\tiny\sffamily, yshift=1pt},
+  every node near coord/.append style={/pgf/number format/fixed, /pgf/number format/fixed zerofill, /pgf/number format/precision=2}
+]
+  \addplot[bar shift=0pt, fill=ossLight, draw=hanzoMid] coordinates {(Centaur,17.26)};
+  \addplot[bar shift=0pt, fill=ossSlate, draw=hanzoMid] coordinates {(Prior,106.30)};
+  \addplot[bar shift=0pt, fill=hanzoBlack, draw=hanzoBlack] coordinates {(Opt,16.31)};
+\end{axis}
+\end{tikzpicture}%
+}
+\caption{Exact 1,900\,mCPU / 1,280\,MiB rematch on the switched LAN ($n=5$ trials $\times$ 5\,s, $\pm$95\% CI). Left: Unmodified production \texttt{hanzoai/egress@dd0bc7c} with strict pure post-quantum mTLS~1.3 and \texttt{MLDSA65} JWT verification reaches 1,405.6k\,tok/s ($1.75\times$ Centaur) at unpaced $C=64$, 1,503.5k\,tok/s ($1.70\times$ Centaur, $2.99\times$ prior egress) at unpaced $C=256$, and wire-rate parity (830.7k vs.\ 844.8k\,tok/s) at paced $C=256$. Right: Paced $C=256$ median TTFT drops from 106.30\,ms to 16.31\,ms (84.7\% lower), edging below Centaur's 17.26\,ms.}
+\label{fig:egress_rematch}
+\end{figure}
+
+Three operational points summarize the rematch. First, on unpaced saturation under the identical 1,900\,mCPU / 1,280\,MiB cap, unmodified \texttt{hanzoai/egress@dd0bc7c} reaches 1,503,484 $\pm$ 151,312\,tok/s at $C=256$ (5,873.0\,req/s, 1.70$\times$ Centaur's 884.4k\,tok/s and 2.99$\times$ prior \texttt{egress@570620a}'s 503.5k\,tok/s) and 1,405,579 $\pm$ 75,258\,tok/s at $C=64$ (1.75$\times$ Centaur), with median E2E stream time dropping from 76.80\,ms (Centaur) to 36.41\,ms at $C=256$ while Centaur retains lower unpaced TTFT p99 (51.39 vs.\ 156.41\,ms). Second, on paced $C=256$, \texttt{egress@dd0bc7c} achieves statistical parity with Centaur (830,698 $\pm$ 23,448 vs.\ 844,783 $\pm$ 67,088\,tok/s, overlapping 95\% CIs) with lower median TTFT (16.31 vs.\ 17.26\,ms; 84.7\% lower than prior \texttt{egress@570620a}'s 106.30\,ms). Third, all eight live wire and custody checks passed with zero errors across 531,100 measured streams (33,990,400 scrubbed SSE chunks, 100\% upstream credential injection match, 578,036 JSONL audit lines with zero leaks, \texttt{VmLck: 1,901,168\,kB} under \texttt{mlockall()}, idle RSS 126.6\,MiB, peak RSS 651.73\,MiB, avg/peak CPU 1.251 / 1.788 cores, 0 OOMKills), while raising \texttt{EGRESS\_INFLIGHT\_WHO=256} enabled single-principal $C=64$ traffic to sustain 1,166.7k\,tok/s with zero HTTP~429 rejections across 114,079 streams.
+
 % ============================================================================
 \section{Discussion and Threats to Validity}
 \label{sec:threats}
@@ -935,7 +1101,7 @@ Several experimental boundaries constrain how these results generalize:
 
 \emph{Plaintext baselines and wire saturation.} Envoy+gRPC, Bifrost, Portkey, and LiteLLM were benchmarked over plaintext HTTP (and plaintext loopback gRPC for Envoy), whereas Hanzo arms enforced Pure-PQ mTLS~1.3 (on the egress hop for SSE-inbound Full Stack, and on both hops for ZAP-inbound Full Stack and standalone egress). Conversely, Workload~2 at $C=256$ saturated the 1\,Gbps-class switched LAN ($\approx$1.46\,Gbps full-duplex payload), preventing comparison of raw CPU ceilings above $\approx$1.5M\,tok/s.
 
-\emph{Trial duration, ordering, and cluster noise.} The six-gateway and full-stack matrices (Sections~\ref{sec:eval_paced}--\ref{sec:eval_unpaced} and \ref{sec:eval_full_stacks}) ran sequentially for 5 repetitions of 2\,s on a shared bare-metal cluster with 6--11\% ambient x86\_64 CPU utilization and occasional 2--4\,ms LAN RTT jitter, contributing to wide 95\% CIs on several cells (notably Centaur at $C \ge 64$ and Hanzo Full Stack ZAP at $C=256$ at $\pm$247.7k\,tok/s). The ablation (Section~\ref{sec:ablation}) and production-egress (Section~\ref{sec:eval_prod_egress}) experiments eliminated ordering bias and shortened CI widths via randomized execution order and $n=10$ trials of 20\,s after 5\,s warmups. Multi-container CPU splits (3+1\,vCPU for Hanzo Full Stack and Envoy; 1+1+0.5+1.5\,vCPU for the Centaur four-service subset) also govern per-tier headroom within the shared 4\,vCPU limit.
+\emph{Trial duration, ordering, and cluster noise.} The six-gateway and full-stack matrices (Sections~\ref{sec:eval_paced}--\ref{sec:eval_unpaced} and \ref{sec:eval_full_stacks}) ran sequentially for 5 repetitions of 2\,s on a shared bare-metal cluster with 6--11\% ambient x86\_64 CPU utilization and occasional 2--4\,ms LAN RTT jitter, contributing to wide 95\% CIs on several cells (notably Centaur at $C \ge 64$ and Hanzo Full Stack ZAP at $C=256$ at $\pm$247.7k\,tok/s). The ablation (Section~\ref{sec:ablation}) and production-egress (Section~\ref{sec:eval_prod_egress}) experiments eliminated ordering bias and shortened CI widths via randomized execution order and $n=10$ trials of 20\,s after 5\,s warmups. The 1,900\,mCPU / 1,280\,MiB rematch (Section~\ref{sec:eval_rematch}) executed $n=5$ trials of 5\,s after 2\,s warmups sequentially against the archived Centaur \texttt{iron-proxy} baseline collected on the same x86\_64 host, and remains subject to Linux \texttt{time.Sleep(100\textmu s)} mock pacing slack at $C=64$. Multi-container CPU splits (3+1\,vCPU for Hanzo Full Stack and Envoy; 1+1+0.5+1.5\,vCPU for the Centaur four-service subset) also govern per-tier headroom within the shared 4\,vCPU limit.
 
 % ============================================================================
 \section{Conclusion}
@@ -948,7 +1114,7 @@ First, application-level stream sentinels and transport-level framing must agree
 
 Second, runtime and architecture choices span orders of magnitude in resource efficiency and saturation behavior under identical hardware caps. Python LiteLLM exhausted 4\,GiB RAM at $C=256$ (3,631.8\,MiB idle, 40,243 failed requests); Node.js Portkey buffered SSE streams (37.53\,ms single-stream TTFT); and Centaur \texttt{iron-proxy} reached the highest unpaced $C=64$ mean throughput (1,051.2k\,tok/s) before failing 50.17\% of requests at $C=256$. Plaintext C++ Envoy+gRPC retained the lowest paced peak RSS (32.8\,MiB) and lowest unpaced $C=256$ TTFT p99 (67.07\,ms).
 
-Third, post-quantum mutual TLS~1.3 and hardened process-isolated key custody sustain high streaming throughput when connections are properly pooled, with concrete, measurable costs for each security control. Against the relay harness (916.7k\,tok/s at $C=256$), the unmodified production \texttt{hanzoai/egress@8243872d} binary with \texttt{mlockall}, ES256 JWKS verification, response secret scrubbing, and audit logging sustains 852.8k\,tok/s (93.0\%) on cached policy routes (+0.33\,ms $C=1$ TTFT, +149\,MiB peak RAM, 0 errors), drops to 578.5k\,tok/s (63.1\%) when uncached per-call \texttt{/v1/relay} executes two KMS RPCs and PQ-age decryption per request (1.815M KMS calls, 0 errors), and enforces fail-closed HTTP~429 per-principal concurrency caps above 16 streams per identity.
+Third, post-quantum mutual TLS~1.3 and hardened process-isolated key custody sustain high streaming throughput once hot-path allocations and connection pools are engineered carefully. Against the relay harness (916.7k\,tok/s at $C=256$), unmodified \texttt{hanzoai/egress@8243872d} retains 93.0\% on cached policy routes (852.8k\,tok/s) and 63.1\% on uncached per-call KMS/PQ-age custody (578.5k\,tok/s, 1.815M KMS calls, 0 errors). Eliminating per-chunk scrubbing, \texttt{MLDSA65} verification, and audit allocations in \texttt{hanzoai/egress@dd0bc7c} and \texttt{hanzoai/ingress@e755b8c} lifts unmodified production egress at an exact 1,900\,mCPU / 1,280\,MiB cap to 1,503.5k\,tok/s unpaced at $C=256$ ($1.70\times$ Centaur \texttt{iron-proxy}'s 884.4k\,tok/s and $2.99\times$ prior \texttt{egress@570620a}), 1,405.6k\,tok/s unpaced at $C=64$ ($1.75\times$ Centaur), and 830.7k\,tok/s paced at $C=256$ (statistical wire-rate parity with lower median TTFT, 16.31 vs.\ 17.26\,ms), with zero errors across 531,100 streams and all pure post-quantum mTLS~1.3, \texttt{MLDSA65}, \texttt{mlockall()}, PQ-age KMS, \texttt{span=4} scrubbing, and buffered JSONL auditing guarantees intact.
 
 \vspace{4pt}
 \begin{thebibliography}{15}
@@ -1038,7 +1204,7 @@ FIPS PUB 204, August 2024.
 \label{app:artifacts}
 % ============================================================================
 
-Table~\ref{tab:artifacts} lists the exact container digests, commits, and library versions evaluated in Sections~\ref{sec:frameend}--\ref{sec:eval}. Benchmark harnesses (Go load driver, deterministic mock LLM, Pure-PQ ZAP egress relay harness, Envoy gRPC \texttt{ext\_proc} server, and kubelet cgroup monitor) and raw trial datasets---including the six-step ablation (\texttt{paper-exp-frameend-ablation.json}, SHA-256 \texttt{\seqsplit{4be82050b0ad7a10aace20fded9dcc0ba276b404d378e3598073ef78b07d30f4}}) and production egress study (\texttt{paper-exp-egress-production.json}, SHA-256 \texttt{\seqsplit{c1ca975d4581b02ae211b74ead90abf806510e8a70b05c53145331367835a3cb}})---are archived in \url{https://github.com/hanzoai/benchmarks}.
+Table~\ref{tab:artifacts} lists the exact container digests, commits, and library versions evaluated in Sections~\ref{sec:frameend}--\ref{sec:eval}. Benchmark harnesses (Go load driver, deterministic mock LLM, Pure-PQ ZAP egress relay harness, Envoy gRPC \texttt{ext\_proc} server, and kubelet cgroup monitor) and raw trial datasets---including the six-step ablation (\texttt{paper-exp-frameend-ablation.json}, SHA-256 \texttt{\seqsplit{4be82050b0ad7a10aace20fded9dcc0ba276b404d378e3598073ef78b07d30f4}}), production egress study (\texttt{paper-exp-egress-production.json}, SHA-256 \texttt{\seqsplit{c1ca975d4581b02ae211b74ead90abf806510e8a70b05c53145331367835a3cb}}), and 1,900\,mCPU rematch (\texttt{hanzo-egress-turbo-vs-centaur.json}, SHA-256 \texttt{\seqsplit{11a8711d270eeb451d3f4c08fe2a76c7e9cb4871aee49c0f4444f0b3feea611b}})---are archived in \url{https://github.com/hanzoai/benchmarks}.
 
 \begin{table}[h]
 \centering
@@ -1049,6 +1215,9 @@ Table~\ref{tab:artifacts} lists the exact container digests, commits, and librar
 \toprule
 \textbf{Artifact} & \textbf{Version / commit} & \textbf{Pinned OCI image or library} \\
 \midrule
+\texttt{hanzoai/egress} (rematch, PR~\#12) & \texttt{dd0bc7c} (Go~1.27.1 static) & \texttt{\seqsplit{sha256:c5235589137e5bee87147a8261bd1fedd311310f43331400587fa857d1d1a492}} \\
+\texttt{hanzoai/ingress} (rematch, PR~\#38) & \texttt{e755b8c} (Go~1.27.1 static) & Striped ZAP \texttt{streamPump} + \texttt{tuneZapTCP} (\S\ref{sec:eval_rematch}) \\
+\texttt{hanzoai/egress} (prior PQ, PRs~\#10--\#11) & \texttt{570620a} (Go~1.27.1 static) & Strict \texttt{MLKEM1024} + \texttt{MLDSA65}-only baseline (\S\ref{sec:eval_rematch}) \\
 \texttt{hanzo-inc/zen} (post-fix / \texttt{c6}) & \texttt{\seqsplit{3932d6de96376ab1f65c70a2b638ee0ae29b4f51}} & \texttt{\seqsplit{oci.hanzo.ai/hanzo-inc/zen:sha-3932d6de9@sha256:f3c5cb5e12c289579893e383da37010a06e037694dde544f8ce8a2f3da1278a4}} \\
 \texttt{hanzoai/egress} (prod binary \& harness) & \texttt{\seqsplit{8243872d1d5845adb0684a6d5c8f47010380e267}} & \texttt{\seqsplit{oci.hanzo.ai/hanzoai/egress:sha-8243872d@sha256:a997686707e695395f5821c6ed7884ae56a6dee270339d4c1a4c490682c7b9a3}} \\
 \texttt{hanzoai/ai} (\texttt{PurePQZAPTransport}) & \texttt{\seqsplit{e09f09a741295c8b12d22256b4d98ff5f4205e5b}} & Go library (\texttt{zap-proto.io/go v1.9.10}) \\

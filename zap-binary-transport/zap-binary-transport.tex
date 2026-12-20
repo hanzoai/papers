@@ -79,6 +79,10 @@
 }
 
 \title{ZAP: A Binary Transport for Secure, Low-Overhead RPC}
+\ifarxiv\else
+  \hanzosubtitle{Zero-Copy Binary Framing, Coalesced Multiplexing,\\and Pure Post-Quantum mTLS 1.3}
+  \hanzocoverauthor{Zach Kelling}
+\fi
 \author{Zach Kelling \\ Hanzo AI Research}
 \date{December 2026}
 
@@ -105,7 +109,7 @@
 \begin{abstract}
 \noindent Backend services and streaming language-model gateways move vast numbers of small messages while migrating internal links to post-quantum cryptography. Standard RPC stacks layer JSON or Protocol Buffers atop HTTP/1.1 or HTTP/2 and classical TLS~1.3, allocating dozens of heap objects per call in managed runtimes. We ask whether a binary RPC transport over ordinary OS sockets can enforce pure post-quantum mutual authentication (FIPS~203 ML-KEM-1024 and FIPS~204 ML-DSA-65 under TLS~1.3) while reducing steady-state serialization, allocation, multiplexing, and streaming overhead below classical TLS~1.3 gRPC and HTTP/1.1 with JSON/SSE.
 
-We present ZAP (\texttt{zap-proto.io/go}), combining fixed-offset zero-copy envelopes, symmetric binary framing, size-classed buffer pools, an opportunistic leader-follower write coalescer, non-blocking stream queues, and multi-lane striping. Over switched physical Ethernet between ARM64 and x86\_64 hosts, pure post-quantum ZAP reaches 79,850\,requests/s on 64\,B calls at concurrency 128 (vs.\ 52,911 for gRPC and 44,719 for HTTP/1.1) with 49\,B and 1.0 server allocation per call (98.8\% less server heap than gRPC). Across 256 concurrent 256-token streams, ZAP delivers 2.43\,million tokens/s at 14.0\,ms median time-to-first-token and 0.0\,\textmu s server GC pause (vs.\ 681,200\,tokens/s and 85.9\,ms for gRPC). We also examine where ZAP trails gRPC and quantify post-quantum handshake amortization.
+We present ZAP (\texttt{zap-proto.io/go}), combining fixed-offset zero-copy envelopes, symmetric binary framing, size-classed buffer pools, an opportunistic leader-follower write coalescer, non-blocking stream queues, and multi-lane striping. Over switched physical Ethernet between ARM64 and x86\_64 hosts, pure post-quantum ZAP reaches 79,850\,requests/s on 64\,B calls at concurrency 128 (vs.\ 52,911 for gRPC and 44,719 for HTTP/1.1) with 49\,B and 1.0 server allocation per call (98.8\% less server heap than gRPC). Across 256 concurrent 256-token streams, ZAP delivers 2.43\,million tokens/s at 14.0\,ms median time-to-first-token and 0.0\,\textmu s server GC pause (vs.\ 681,200\,tokens/s and 85.9\,ms for gRPC). Across a 19-repository service estate, all internal ZAP listeners, dialers, and peer consensus links enforce strict ML-KEM-1024 and ML-DSA-65 mTLS~1.3 unconditionally with legacy downgrade environment toggles removed and \texttt{CGO\_ENABLED=0} builds verified across four OS/CPU architectures. We also examine where ZAP trails gRPC and quantify post-quantum handshake amortization.
 \end{abstract}
 \vspace{4pt}
 
@@ -125,7 +129,7 @@ We built ZAP (\texttt{zap-proto.io/go}) to occupy the middle ground: standard ke
 This paper makes three contributions:
 \begin{enumerate}[leftmargin=1.6em, itemsep=3pt]
   \item \emph{Zero-copy binary RPC framing and coalesced multiplexing.} We present the wire layout, buffer pooling, persistent worker dispatch, leader-follower write coalescer, non-blocking per-stream queues, and multi-lane striping in \texttt{zap-proto.io/go}, showing how one transport keeps single-stream latency within 50--72\,\textmu s of the raw Ethernet TCP RTT floor while holding server allocations to 1.0 object per RPC.
-  \item \emph{Post-quantum mTLS~1.3 threat model and handshake economics.} We define the security boundary for fail-closed ML-KEM-1024 + ML-DSA-65 enforcement, check six downgrade-rejection gates, measure cold handshake latency and wire cost over loopback and switched Ethernet (10.53\,ms median and 21.7\,KB wire vs.\ 5.76\,ms and 1.9\,KB classical), confirm near-zero steady-state AEAD overhead, and show how a single undrained stream half-close (\texttt{FrameEnd}) breaks pooling and collapses throughput.
+  \item \emph{Post-quantum mTLS~1.3 threat model, estate-wide enforcement, and handshake economics.} We define the security boundary for unconditional fail-closed ML-KEM-1024 + ML-DSA-65 enforcement across internal RPC and consensus peer transports (removing legacy downgrade environment toggles across 19 repositories while bounding browser and microVM edges to hybrid \texttt{X25519MLKEM768}), check six downgrade-rejection gates, measure cold handshake latency and wire cost over loopback and switched Ethernet (10.53\,ms median and 21.7\,KB wire vs.\ 5.76\,ms and 1.9\,KB classical), confirm near-zero steady-state AEAD overhead, and show how a single undrained stream half-close (\texttt{FrameEnd}) breaks pooling and collapses throughput.
   \item \emph{Cross-node and loopback empirical evaluation.} Across five-trial physical switched-Ethernet runs (Student-$t$ 95\% CIs, HDR histograms, and open-loop Poisson arrival schedules), we compare ZAP against classical TLS~1.3 gRPC and HTTP/1.1+JSON/SSE on unary RPCs (64\,B--1\,MB), 256-token streaming ($C=1\ldots 256$), open-loop load tiers (11k--40k\,RPS), and connection storms, giving equal weight to workloads where ZAP loses or hits hardware limits.
 \end{enumerate}
 
@@ -310,11 +314,11 @@ Before describing ZAP's TLS enforcement, we state the principals, adversary capa
 
 \subsection{Pure Post-Quantum mTLS~1.3 Enforcement}
 
-In \texttt{transport/tls.go}, \texttt{PurePQTLSConfig} constructs a hardened \texttt{*tls.Config} that enforces three invariants unconditionally:
+In \texttt{transport/tls.go}, \texttt{PurePQTLSConfig} and every default transport constructor (\texttt{PQTLSConfig}, \texttt{VerifyPQ\allowbreak TLSState}, \texttt{WrapPQ\allowbreak Listener}, \texttt{ListenTLS}, \texttt{Listen\allowbreak StreamTLS}, \texttt{DialTLS}, \texttt{Dial\allowbreak ContextTLS}, \texttt{NewPQPool}, and \texttt{transport/quic} listeners and dialers, hardened in \texttt{zap-proto/go\#14}) construct a strict \texttt{*tls.Config} enforcing three invariants unconditionally by default:
 \begin{enumerate}[leftmargin=1.5em, itemsep=2pt]
-  \item \emph{Protocol version:} \texttt{MinVersion} is pinned to \texttt{tls.VersionTLS13}.
-  \item \emph{Pure post-quantum key exchange:} \texttt{CurvePreferences} is pinned exclusively to \texttt{tls.MLKEM1024} (NIST Security Level~5, FIPS~203), rejecting all classical elliptic curves (\texttt{X25519}, \texttt{P-256}, \texttt{P-384}, \texttt{P-521}) as well as hybrid groups (\texttt{X25519MLKEM768}, \texttt{SecP256r1MLKEM768}). A separate \texttt{PQTLSConfig} helper permits \texttt{X25519MLKEM768} alongside \texttt{MLKEM1024} for transition deployments, while still rejecting all classical and NIST P-curve groups.
-  \item \emph{Pure post-quantum certificate chains:} Static \texttt{Certificates}, dynamic certificate callbacks (\texttt{GetCertificate} and \texttt{GetClientCertificate}), and \texttt{VerifyConnection} hooks validate every leaf, intermediate, and local certificate via \texttt{IsPQCert}, requiring \texttt{PublicKeyAlgorithm == x509.MLDSA} and signature algorithm \texttt{ML-DSA-44}, \texttt{ML-DSA-65}, or \texttt{ML-DSA-87}. Any violation returns \texttt{ErrPurePQRequired} and aborts the connection before application bytes are exchanged.
+  \item \emph{Protocol version and non-resumed mutual authentication:} \texttt{MinVersion} is pinned to \texttt{tls.VersionTLS13}, \texttt{SessionTicketsDisabled} is set to \texttt{true} so every handshake establishes a fresh verified chain (\texttt{DidResume == false}), and internal listeners require mutual client authentication (\texttt{RequireAndVerifyClientCert}), rejecting one-way TLS and plaintext connections fail-closed.
+  \item \emph{Pure post-quantum key exchange:} \texttt{CurvePreferences} is pinned exclusively to \texttt{tls.MLKEM1024} (NIST Security Level~5, FIPS~203), rejecting hybrid groups (\texttt{X25519MLKEM768}, \texttt{SecP256r1MLKEM768}) as well as all classical elliptic curves (\texttt{X25519}, \texttt{P-256}, \texttt{P-384}, \texttt{P-521}). Where browser-facing HTTPS or WebTransport edges require hybrid interoperability, callers must invoke explicitly named typed opt-in helpers (\texttt{LegacyHybrid\allowbreak BrowserEdgeTLSConfig}, \texttt{VerifyLegacyHybrid\allowbreak BrowserEdgeTLSState}, and \texttt{quic.\allowbreak ListenWebTransport\allowbreak LegacyBrowserEdge}) that still block classical-only curves fail-closed.
+  \item \emph{Strict ML-DSA-65 certificate chains:} Static \texttt{Certificates}, dynamic certificate callbacks (\texttt{GetCertificate} and \texttt{GetClientCertificate}), and \texttt{VerifyConnection} hooks validate every leaf, intermediate, and local certificate via \texttt{IsPQCert}, requiring \texttt{PublicKeyAlgorithm == x509.MLDSA} and FIPS~204 \texttt{ML-DSA-65} specifically---rejecting classical RSA/ECDSA certificates as well as mismatched ML-DSA parameter sets (\texttt{ML-DSA-44} and \texttt{ML-DSA-87}). Any violation returns \texttt{ErrPurePQRequired} and aborts the connection before application bytes are exchanged.
 \end{enumerate}
 
 \begin{table}[t]
@@ -407,6 +411,37 @@ Because cold Pure-PQ handshakes cost $T_{\text{hs}} \approx 10.53$\,ms over a sw
 At $K=1$ (one handshake per request), handshake cost accounts for 92.9\% of request latency and caps a 4-vCPU server near 1,186\,req/s. At $K=100$, the amortized handshake surcharge drops to 105\,\textmu s (11.5\% of total); at $K=1{,}000$, it drops to 10.5\,\textmu s (1.3\%), and at $K=10{,}000$, to 1.05\,\textmu s (0.13\%).
 
 This sensitivity is not merely theoretical. In an operational two-hop streaming proxy evaluation over ZAP, an early client implementation returned from its stream-copy loop immediately upon observing the application-level \texttt{[DONE]} sentinel without reading the trailing ZAP \texttt{dirStreamEnd} (\texttt{FrameEnd}) control frame. Closing the stream reader with an unread frame remaining on the socket invalidated byte-stream framing and triggered connection teardown on 100\% of requests---forcing $K=1$ and injecting roughly $+13$\,ms of Pure-PQ re-handshake latency per stream (capping two-hop throughput near 56--60k\,tok/s). Draining \texttt{FrameEnd} to \texttt{io.EOF} and adopting persistent ALPN \texttt{zap-stream/1} striped pools restored $K \gg 10^3$, reducing single-stream TTFT from 17.7\,ms to 4.3--4.4\,ms and lifting two-hop paced streaming throughput by 10.55$\times$--13.78$\times$ (to 659.7k--797.5k\,tok/s)~\cite{zapbenchmarks2026}. Note that the gateway fix bundled \texttt{FrameEnd} draining with striped multiplexing, outbound HTTP pool sizing, and relay buffer pooling; isolating each factor via single-factor ablation in the gateway stack remains separate work.
+
+\subsection{Estate-Wide Unconditional Default, Consensus Transport, and Portability}
+\label{sec:estate_pq}
+
+Deploying post-quantum transport behind per-service environment variables introduces a persistent operational risk: a single omitted pod variable or mismatched manifest can silently downgrade an internal service link to hybrid or classical cryptography without raising a startup error. To eliminate configuration-driven downgrade paths, the 19-repository service estate standardizes on an environment-free, fail-closed transport architecture across every internal ZAP listener and dialer (exact per-repository commit provenance appears in Table~\ref{tab:estate_provenance}, Appendix~\ref{app:repro}):
+
+\begin{itemize}[leftmargin=1.5em, itemsep=2pt]
+  \item \emph{Unconditional internal Pure-PQ default (zero environment toggles):} Across \texttt{zap-proto/go}, control-plane and gateway services (\texttt{cloud}, \texttt{ingress}, \texttt{egress}, \texttt{zen}, \texttt{ai}, \texttt{git}, \texttt{zt}), and stateful data planes (\texttt{s3}, \texttt{kv}, \texttt{datastore}, \texttt{sql}, \texttt{pubsub}), all internal ZAP listeners and dialers enforce strict TLS~1.3 + \texttt{MLKEM1024} + \texttt{ML-DSA-65} mTLS (\texttt{RequireAndVerifyClientCert}, \texttt{SessionTicketsDisabled=true}, non-resumed verified chains) unconditionally by default. All legacy rollout toggles (\texttt{*\_PURE\_PQ}, \texttt{*\_PQ\_TLS\_STRICT}, and \texttt{HANZO\_PQ\_CRYPTO\_SUITE}) have been removed so hybrid \texttt{X25519MLKEM768}, classical curves (\texttt{X25519}/\texttt{P-256}), non-\texttt{ML-DSA-65} leaf certificates, one-way TLS, and plaintext connections are rejected fail-closed without runtime flags.
+  \item \emph{Explicit external and guest edge boundaries:} Browser-facing HTTPS listeners (\texttt{:443}/\texttt{:8443}) and microVM guest proxies (\texttt{hanzoai/vm}, \texttt{GuestTlsPolicy::PqStrict}) explicitly bound external and guest compatibility to post-quantum hybrid \texttt{X25519MLKEM768}, rejecting TLS~1.2 and classical-only curves fail-closed while allowing compatibility relaxation solely via typed constructor opt-out rather than environment variables.
+  \item \emph{Pure-PQ consensus peer transport (\texttt{hanzoai/kine}):} Within the Kubernetes datastore shim \texttt{hanzoai/kine}, \texttt{pkg/drivers/quasar} replaces plaintext and TLS~1.2 Raft/etcd peer traffic with Pure-PQ mTLS~1.3 ZAP (\texttt{MLKEM1024 + ML-DSA-65}). The driver pairs this authenticated peer transport with real-time \texttt{fsync}-stall failover and bounded zstd write-ahead log (WAL) compaction capped at 256\,MiB. Automated fault-injection tests confirm three-node $N-1$ process-kill and injected disk-stall resilience, with 18/18 \texttt{-race} tests passing.
+  \item \emph{Four-target \texttt{CGO\_ENABLED=0} portability:} Relying exclusively on Go~1.27 standard-library \texttt{crypto/mlkem} and \texttt{crypto/mldsa} avoids native C/OpenSSL bindings. Pure-Go builds (\texttt{CGO\_ENABLED=0}) are verified across all four target platforms---\texttt{linux/amd64}, \texttt{linux/arm64}, \texttt{darwin/arm64}, and \texttt{windows/amd64}---including the \texttt{kine} consensus transport driver and core ZAP services.
+\end{itemize}
+
+\begin{table}[t]
+\centering
+\caption{Cryptographic boundary and deployment posture matrix across the 19-repository service estate. Exact merged pull requests and commit hashes are archived in Table~\ref{tab:estate_provenance} (Appendix~\ref{app:repro}).}
+\label{tab:estate_boundaries}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{>{\raggedright\arraybackslash}p{2.75cm} >{\raggedright\arraybackslash}p{2.95cm} Y >{\raggedright\arraybackslash}p{2.35cm} >{\raggedright\arraybackslash}p{2.55cm}}
+\toprule
+\textbf{Boundary / Plane} & \textbf{Default Wire Profile} & \textbf{Rejected Fail-Closed} & \textbf{Opt-Out / Boundary} & \textbf{Status} \\
+\midrule
+\rowcolor{tintRow}
+Internal ZAP RPC mesh & TLS~1.3, \texttt{MLKEM1024} + \texttt{ML-DSA-65} mTLS & Hybrid, classical, non-\texttt{ML-DSA-65}, 1-way, plaintext & None (env toggles removed) & Implemented (19 repos); benchmarked \\
+Consensus peer replication (\texttt{kine}) & TLS~1.3, \texttt{MLKEM1024} + \texttt{ML-DSA-65} mTLS & Plaintext, TLS~1.2, hybrid, classical & None (256\,MiB zstd WAL) & Implemented; 18/18 \texttt{-race}, 4/4 arch \\
+Browser-facing edge HTTPS (\texttt{:443}/\texttt{:8443}) & TLS~1.3, \texttt{X25519MLKEM768} & TLS~1.2, classical-only curves & Typed edge helper only & Implemented; deployed at edge \\
+MicroVM guest proxy (\texttt{vm-proxy}) & TLS~1.3, \texttt{X25519MLKEM768} (\texttt{PqStrict}) & TLS~1.2, NIST P-curves, classical-only & Typed \texttt{GuestTlsPolicy} & Implemented; 125/125 Rust tests \\
+\bottomrule
+\end{tabularx}
+\end{table}
 
 % ============================================================================
 \section{Experimental Evaluation}
@@ -833,7 +868,7 @@ Several practical boundaries limit how far these results generalize:
 \label{sec:conclusion}
 % ============================================================================
 
-Migrating internal RPC fabrics to pure post-quantum mutual TLS~1.3 does not require giving up low latency or lean memory footprints. Once connections are reused across tens or hundreds of calls, the 10.53\,ms LAN handshake for ML-KEM-1024 and ML-DSA-65 amortizes away, leaving symmetric AES-128-GCM framing whose steady-state cost is indistinguishable from classical TLS~1.3.
+Migrating internal RPC fabrics and peer consensus links to pure post-quantum mutual TLS~1.3 does not require giving up low latency, lean memory footprints, or cross-architecture portability. Once connections are reused across tens or hundreds of calls, the 10.53\,ms LAN handshake for ML-KEM-1024 and ML-DSA-65 amortizes away, leaving symmetric AES-128-GCM framing whose steady-state cost is indistinguishable from classical TLS~1.3, while removing per-pod downgrade environment variables across the 19-repository estate ensures strict \texttt{MLKEM1024 + ML-DSA-65} mTLS holds unconditionally on internal ZAP and consensus transports across all four \texttt{CGO\_ENABLED=0} OS/CPU targets.
 
 By pairing fixed-offset zero-copy envelopes with size-classed buffer pools, an opportunistic leader-follower write coalescer, and multi-lane striping, ZAP cuts per-call server heap allocations by 98.8\%--99.9\% relative to gRPC and HTTP/1.1 while reaching 79,850\,RPS on 64\,B unary calls (50.9\% above gRPC), 199.8\,MB/s on 64\,KB transfers (2.10$\times$ gRPC), and 2.43\,million tokens/s across 256 concurrent streams (3.56$\times$ gRPC, 83.7\% lower median TTFT, and 0.0\,\textmu s server GC pause) over a physical switched Ethernet LAN. Just as instructive are the cases where the design gives ground: unbatched small writes stall near 14.7k\,RPS, immediate single-stream flushing trails gRPC's pipelined writer at $C=1$, extreme 40k\,RPS open-loop bursts exhibit higher p99 than gRPC's dedicated writer goroutine, and neglecting a single \texttt{FrameEnd} half-close frame breaks connection pooling and reintroduces the full post-quantum handshake on every request. Taken together, these measurements show that transport framing and connection-lifecycle discipline---far more than post-quantum cryptography itself---determine steady-state RPC efficiency.
 
@@ -955,6 +990,9 @@ All transport implementations, conformance tests, and benchmark harnesses refere
 \texttt{github.com/zap-proto/go} & \texttt{v1.9.8} (\texttt{82b9c3c}) & Pooled slabs + bulk TLS~1.3 record batching \\
 \texttt{github.com/zap-proto/go} & \texttt{v1.9.9} (\texttt{9e1af9cd}) & Leader-follower \texttt{writeLoop} coalescer (cross-node LAN) \\
 \texttt{github.com/zap-proto/go} & \texttt{v1.9.10} (\texttt{2212a01b}) & 256\,KiB framing, worker pool, \texttt{DialStripedPurePQ} \\
+\texttt{github.com/zap-proto/go} & PR~\texttt{\#14} (\texttt{a3c5d301}) & Unconditional strict \texttt{MLKEM1024 + ML-DSA-65} defaults; typed browser-edge opt-in \\
+\texttt{github.com/hanzoai/kine} & PR~\texttt{\#4} (\texttt{88f0009d}) & Pure-PQ ZAP \texttt{quasar} consensus transport, \texttt{fsync}-stall failover, 256\,MiB zstd WAL \\
+\texttt{github.com/hanzoai/vm} & PR~\texttt{\#14} (\texttt{d810f1c2}) & \texttt{vm-proxy} \texttt{GuestTlsPolicy::PqStrict} default (\texttt{X25519MLKEM768}) \\
 \texttt{github.com/zap-proto/benchmarks} & \texttt{main} (\texttt{4e6bb4b}) & Public benchmark harnesses and \texttt{RESULTS.md} \\
 Go Toolchain & \texttt{go1.27.1} & Native \texttt{crypto/mldsa} + \texttt{tls.MLKEM1024} \\
 \texttt{google.golang.org/grpc} & \texttt{v1.86.0} & Classical TLS~1.3 HTTP/2 gRPC baseline \\
@@ -972,9 +1010,44 @@ Hanzo Science Study Ledger & \texttt{vertical-agentic-cloud-vs-oss-2026-12} & Ar
   \item \texttt{rpc/envelope.go}: \texttt{RequestHeaderSize = 44}, \texttt{ResponseHeaderSize = 36}, \texttt{MsgTypeRouterBase = 200}.
   \item \texttt{transport/transport.go}: \texttt{maxFrame = 64\,MiB}, \texttt{maxInFlight = 256}, \texttt{tlsMaxRecord = 16\,KiB}, coalescing and read buffers (\texttt{writeCoalesceCap}, \texttt{readLoopBufSize}) = 256\,KiB, \texttt{frameBufPools} buckets $2^8\ldots 2^{22}$\,B, \texttt{maxConnCachedBuf = 2\,MiB}.
   \item \texttt{transport/stream.go}: \texttt{maxStreamQueue = 8192}, \texttt{needWake}-gated buffered-1 \texttt{notify} channel.
-  \item \texttt{transport/tls.go}: \texttt{tcpSocketBufBytes = 4\,MiB}; \texttt{bufferedTLSReadSize} and \texttt{bufferedTLSWriteSize} = 256\,KiB; policy helpers \texttt{PurePQTLSConfig}, \texttt{VerifyPurePQTLSState}, and \texttt{IsPQCert}.
+  \item \texttt{transport/tls.go}: \texttt{tcpSocketBufBytes = 4\,MiB}; \texttt{bufferedTLSReadSize} and \texttt{bufferedTLSWriteSize} = 256\,KiB; strict default helpers \texttt{PurePQ\allowbreak TLSConfig}, \texttt{PQ\allowbreak TLSConfig}, \texttt{VerifyPQ\allowbreak TLSState}, and \texttt{IsPQCert} (enforcing \texttt{MLKEM1024 + ML-DSA-65}, \texttt{SessionTickets\allowbreak Disabled=true}, and \texttt{RequireAnd\allowbreak VerifyClientCert}); typed browser-edge helpers \texttt{LegacyHybrid\allowbreak BrowserEdge\allowbreak TLSConfig} and \texttt{VerifyLegacy\allowbreak Hybrid\allowbreak BrowserEdge\allowbreak TLSState}.
   \item \texttt{transport/striped.go}: \texttt{DefaultLanes() = min(4, max(1, GOMAXPROCS))}; multi-lane entry points \texttt{DialStripedPurePQ} and \texttt{NewStripedPurePQPool}.
 \end{itemize}
+
+\subsection{Estate-Wide Strict Pure-PQ Transport Provenance}
+
+Table~\ref{tab:estate_provenance} records the merged pull requests and squash-merge commit hashes enforcing unconditional strict Pure-PQ transport defaults (and typed external/guest boundaries) across the service estate.
+
+\begin{table}[!htbp]
+\centering
+\caption{Merged pull requests and commit provenance for unconditional strict Pure-PQ transport enforcement and cross-architecture \texttt{CGO\_ENABLED=0} builds.}
+\label{tab:estate_provenance}
+\resizebox{\textwidth}{!}{%
+\setlength{\tabcolsep}{5pt}
+\footnotesize
+\begin{tabular}{l l l l}
+\toprule
+\textbf{Repository} & \textbf{PR} & \textbf{Commit} & \textbf{Enforced Transport Scope} \\
+\midrule
+\texttt{zap-proto/go} & \texttt{\#14} & \texttt{a3c5d301} & Strict \texttt{MLKEM1024 + ML-DSA-65} defaults across TCP/QUIC/pool; typed browser-edge opt-in \\
+\texttt{hanzo-inc/cloud} & \texttt{\#435} & \texttt{2a400544} & Unconditional internal Pure-PQ ZAP listeners/dialers; legacy env toggles removed \\
+\texttt{hanzoai/ingress} & \texttt{\#39} & \texttt{5dd2c821} & Strict internal Pure-PQ ZAP backend dialer; \texttt{:443}/\texttt{:8443} hybrid edge bound \\
+\texttt{hanzoai/egress} & \texttt{\#10}/\texttt{\#12} & \texttt{dd0bc7c} & Strict Pure-PQ mTLS~1.3 ZAP custody listener and KMS/IAM dialers \\
+\texttt{hanzoai/s3} & \texttt{\#90} & \texttt{371d08ea} & Strict Pure-PQ ZAP RPC transport on embedded object store \\
+\texttt{hanzoai/kv} & \texttt{\#35} & \texttt{84a35ab7} & Strict Pure-PQ mTLS~1.3 transport on key-value service \\
+\texttt{hanzoai/datastore} & \texttt{\#26} & \texttt{30fcf684} & Strict Pure-PQ mTLS~1.3 ZAP data-plane listener \\
+\texttt{hanzoai/sql} & \texttt{\#18} & \texttt{39755a82} & Strict Pure-PQ ZAP SQL transport default \\
+\texttt{hanzoai/pubsub} & \texttt{\#40} & \texttt{68977116} & Strict Pure-PQ mTLS~1.3 broker transport default; non-strict env toggle removed \\
+\texttt{hanzoai/git} & \texttt{\#69} & \texttt{51a2e47d} & Strict Pure-PQ transport default; \texttt{HANZO\_PQ\_CRYPTO\_SUITE} toggle removed \\
+\texttt{hanzo-inc/zen} & \texttt{\#78} & \texttt{7c7958c4} & Strict \texttt{MLKEM1024 + ML-DSA-65} across egress HTTP and ZAP transports \\
+\texttt{hanzoai/ai} & \texttt{\#229} & \texttt{00882556} & Strict \texttt{MLKEM1024 + ML-DSA-65} on upstream egress and ZAP transports \\
+\texttt{hanzoai/kine} & \texttt{\#4} & \texttt{88f0009d} & Pure-PQ ZAP \texttt{quasar} consensus transport; 18/18 \texttt{-race}, 4/4 \texttt{CGO\_ENABLED=0} \\
+\texttt{hanzoai/zt} & \texttt{\#6} & \texttt{9ea05b55} & Strict Pure-PQ transport default; legacy env toggle removed \\
+\texttt{hanzoai/vm} & \texttt{\#14} & \texttt{d810f1c2} & \texttt{vm-proxy} \texttt{GuestTlsPolicy::PqStrict} default (\texttt{X25519MLKEM768}, 125/125 tests) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
 
 \subsection{Reproduction Commands}
 Pure-PQ mTLS~1.3 conformance, coalescing, striping, and loopback benchmarks in \texttt{zap-proto/go}:

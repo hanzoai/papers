@@ -159,6 +159,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `refutation-driven-perf` | `refutation-driven-perf.tex` |
 | `residency` | `residency/residency.tex` |
 | `retrofit` | `retrofit/retrofit.tex` |
+| `satori-1_whitepaper` | `satori-1/satori-1_whitepaper.tex` |
 | `search` | `search/search.tex` |
 | `settlement` | `settlement/settlement.tex` |
 | `soundness` | `soundness/soundness.tex` |
@@ -167,6 +168,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `training` | `training/training.tex` |
 | `verus-analytics` | `verus-analytics/verus-analytics.tex` |
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
+| `zen8-neural-moe_whitepaper` | `zen8-neural-moe/zen8-neural-moe_whitepaper.tex` |
 | `training-without-retention` | `zen/training-without-retention.tex` |
 | `zen-3d` | `zen/zen-3d.tex` |
 | `zen3-embedding_whitepaper` | `zen/zen3-embedding_whitepaper.tex` |
@@ -257,4 +259,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `ZEN_WHITEPAPER_2025` | `zen/ZEN_WHITEPAPER_2025.tex` |
 | `zen-world` | `zen/zen-world.tex` |
 
-**Total**: 252 papers
+**Total**: 254 papers

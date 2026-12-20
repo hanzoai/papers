@@ -40,6 +40,18 @@ export const siteConfig: SiteConfig = {
   logo: '/logos/hanzo-logo.svg',
   papers: [
     {
+      id: 'vertical-composition',
+      title: 'Vertical Composition for Agentic Cloud Systems',
+      subtitle: 'An Empirical Study of Service Boundaries, Resource Consumption, and Execution Overhead',
+      abstract: 'Agentic applications call infrastructure services—authentication, authorization, model routing, storage, and accounting—on every reasoning turn. When each service lives in its own OS process, serialization, framing, and baseline runtime memory accumulate across the life of an agent. We study vertical composition, a deployment architecture that separates logical service boundaries from process boundaries: stateless control-plane modules share one runtime by default, while credential custody and stateful tiers retain separate OS processes behind the same typed contracts. Against an eleven-container open-source reference stack on one server, an eight-container integrated deployment cuts idle memory by 84.6% (818 versus 5,313 MiB) and lifts eight-client throughput from 21.2 to 51.5 turns/s (p99 from 4.05 s to 371 ms). In a randomized three-arm ablation (10×20 s) isolating placement from transport in one Go codebase, collapsing six control-plane pods into one process cuts control-plane RAM by 63–69% and CPU by 54–60% while lowering IAM and Authz hop medians to 0.22–0.25 ms and <10 µs, yet synchronous single-host storage I/O (p99 11.8–14.6 s) masks those hop savings in end-to-end throughput. Scaling stateless replicas across N ∈ {1, 2, 3} hosts confirms our conditional capacity bound as shared storage drives η(N) from 1.00 to 0.10–0.31.',
+      pdfUrl: '/pdfs/vertical-composition.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/vertical-composition/vertical-composition.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-12-20',
+      authors: ['Zach Kelling', 'Hanzo AI Research'],
+      tags: ['Systems', 'Cloud Architecture', 'Vertical Composition', 'Agentic Cloud', 'Benchmarks'],
+    },
+    {
       id: 'hanzo-vertical-agentic-cloud',
       title: 'Hanzo Vertical Agentic Cloud',
       subtitle: 'Post-Quantum ZAP Transport, Credential Isolation, and Conditional Scaling Economics',

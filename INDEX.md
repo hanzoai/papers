@@ -173,6 +173,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `PAPER_TEMPLATE` | `templates/PAPER_TEMPLATE.tex` |
 | `training` | `training/training.tex` |
 | `unified-facts-o11y-science` | `unified-facts-o11y-science/main.tex` |
+| `vertical-composition` | `vertical-composition/vertical-composition.tex` |
 | `verus-analytics` | `verus-analytics/verus-analytics.tex` |
 | `zap-binary-transport` | `zap-binary-transport/zap-binary-transport.tex` |
 | `training-without-retention` | `zen/training-without-retention.tex` |
@@ -267,4 +268,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 262 papers
+**Total**: 263 papers

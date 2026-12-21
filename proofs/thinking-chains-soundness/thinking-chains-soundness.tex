@@ -1,0 +1,239 @@
+% Thinking Chains (Proof of AI): Adversarial Soundness Review
+% HIP-1472, HIP-1479
+\documentclass[10pt,letterpaper]{article}
+
+\newif\ifarxiv
+\arxivfalse % Set \arxivtrue for standalone arXiv upload (omits Hanzo cover)
+
+\ifarxiv
+  \usepackage[margin=0.85in,headheight=15pt]{geometry}
+\else
+  \usepackage{../../shared/hanzocover}
+  \geometry{margin=0.85in,headheight=15pt}
+\fi
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\definecolor{ink}{HTML}{000000}
+\definecolor{slate}{HTML}{334155}
+\definecolor{muted}{HTML}{64748B}
+\definecolor{slateMid}{HTML}{475569}
+\definecolor{slateLight}{HTML}{94A3B8}
+\definecolor{borderGray}{HTML}{CBD5E1}
+\definecolor{softBg}{HTML}{F8FAFC}
+\definecolor{rowTint}{HTML}{F1F5F9}
+\definecolor{alertRed}{HTML}{B91C1C}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=ink,
+  citecolor=slate,
+  urlcolor=slate,
+  pdftitle={Thinking Chains (Proof of AI): Adversarial Soundness Review},
+  pdfauthor={Zoo Labs Foundation and Hanzo AI Research}
+}
+
+\emergencystretch=2.5em
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{muted}\textsc{Thinking Chains Adversarial Soundness Review}}
+\fancyhead[R]{\footnotesize\color{muted}\textsc{Zoo Labs Foundation $\cdot$ Hanzo AI Research}}
+\fancyfoot[C]{\footnotesize\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{borderGray}\leaders\hrule height \headrulewidth\hfill}}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{proposition}[theorem]{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=3pt}
+
+\providecommand{\hanzosubtitle}[1]{}
+\providecommand{\hanzocoverauthor}[1]{}
+
+\title{Thinking Chains (Proof of AI): Adversarial Soundness Review}
+\hanzosubtitle{Red-Team Audit of Tier-0 Governance Contracts, Visibility Surfaces, Issuance Bounds, and Economic-Security Claims (HIP-1472, HIP-1479)}
+\hanzocoverauthor{Zoo Labs Foundation and Hanzo AI Research}
+\author{Zoo Labs Foundation and Hanzo AI Research}
+\date{December 2026}
+
+\begin{document}
+
+\ifarxiv\else
+  \pagenumbering{roman}
+  \hanzocoverpage
+  \pagenumbering{arabic}
+  \setcounter{page}{1}
+\fi
+
+\thispagestyle{plain}
+\begin{center}
+  {\LARGE\bfseries\color{ink} Thinking Chains (Proof of AI): Adversarial Soundness Review\par}
+  \vspace{4pt}
+  {\large\color{slate} Red-Team Audit of Tier-0 Governance Contracts, Visibility Surfaces, Issuance Bounds, and Economic-Security Claims (HIP-1472, HIP-1479)\par}
+  \vspace{10pt}
+  {\normalsize Zoo Labs Foundation and Hanzo AI Research\par}
+  \vspace{2pt}
+  {\small\color{muted} \texttt{research@zoo.ngo} \quad$\cdot$\quad \texttt{z@hanzo.ai}\par}
+  \vspace{2pt}
+  {\small\color{muted} December 2026\par}
+\end{center}
+\vspace{6pt}
+
+\begin{abstract}
+\noindent We record a two-round adversarial soundness review of the \emph{Thinking Chains} (Proof of AI) stack (HIP-1472, HIP-1479): the on-chain Tier-0 governance contracts (\texttt{ThinkingGovernor}, \texttt{ThinkingParameters}, \texttt{ProofOfThoughtRegistry}, \texttt{ThinkingChainObservatory}, \texttt{GovernancePoTBridge}, \texttt{ThinkingReputation}, \texttt{L3Registry}, \texttt{AICoin}), the Go off-chain operator signing verdicts in byte-parity with Solidity, the visibility dashboard, the two-chain verification harness, and the economic-security theorems of the companion papers. Five independent adversarial reviewers attacked disjoint surfaces. No asset theft, consensus compromise, or $10^9$ issuance cap violation was found; deterministic replay over authenticated artifacts and bounded halving issuance held under analysis and fuzzing. The audit uncovered and remediated concrete integrity bugs in the visibility layer (unauthenticated receipt recording, deterministic-id front-running, dashboard underflow DoS, stored XSS, non-asserting proof harness), a cross-chain/cross-instance signature-replay gap, a permissionless committee-capture blocker fixed via cryptographic sortition and non-refundable participation fees, and overstated economic-security claims in earlier drafts. All contract fixes are test-pinned (156/156 passing, plus 9/9 live two-chain assertions); residual trust assumptions and deployment readiness boundaries are stated explicitly.
+\end{abstract}
+
+\section{Scope and Method}
+\label{sec:scope}
+
+\paragraph{System under review.} A Thinking Chain settles verifiable AI execution and governs native coin issuance across two layers. \emph{Tier-0} comprises EVM-agnostic Solidity contracts (operator-LLM quorum governance of on-chain parameters, deterministic receipt registry, EMA reputation tracking, and capped halving coin issuance). \emph{Tier-1} is the in-protocol deterministic int8 inference precompile in the Rust execution client; inference correctness of the precompile itself is outside this review's scope, while its determinism provides the premise for deterministic-recomputation evidence (Section~\ref{sec:econ}). The off-chain Go operator reads chain state and signs verdicts in byte-parity with Solidity digests verified via golden test vectors.
+
+\paragraph{Threat model.} Adversaries may open governance thoughts with arbitrary parameters, bond and submit signed verdicts, invoke any public contract method from any address, deploy duplicate or malicious contracts, front-run transactions, and supply hostile on-chain strings rendered by off-chain dashboards. Adversaries cannot break secp256k1, Keccak-256, or the underlying BFT consensus; the deterministic int8 inference precompile is assumed deterministic where claimed.
+
+\paragraph{Method.} Five independent reviewers attacked disjoint surfaces: (R1) \texttt{AICoin} issuance; (R2) \texttt{ThinkingGovernor}; (R3) observatory and auxiliary contracts; (R4) theoretical proofs and economic mechanism claims; (R5) proof harness, deployment scripts, and dashboard. Every finding required a concrete proof-of-concept (failing test or explicit call sequence), and non-exploited properties were recorded explicitly.
+
+\section{On-Chain Invariants (Held and Test-Pinned)}
+\label{sec:invariants}
+
+Each load-bearing safety invariant below withstood adversarial testing and is pinned in the contract test suite (135 initial tests, expanded to 156 after round-two sortition hardening) plus 9/9 end-to-end assertions in the local two-chain harness.
+
+\begin{proposition}[Issuance cap]
+For all timestamps and all sequences of \texttt{mintSubsidy} calls, cumulative minted subsidy never exceeds $S_{\max}=10^{9}\,\textsc{ai}$.
+\end{proposition}
+\begin{proof}[Argument]
+Minting is bounded by $\texttt{emissionAllowance()} = \texttt{cumulativeAllowance()} - \texttt{mintedSubsidy}$. The schedule $\mathrm{allowed}(t)=S_{\max}\!\left(1-2^{-k}\right)+f\,S_{\max}2^{-(k+1)}$, with $k=\lfloor t/T_h\rfloor$ and $f\in[0,1)$, is continuous, strictly increasing, and bounded above by $S_{\max}$ (the per-epoch emissions $S_{\max}2^{-(k+1)}$ sum to $S_{\max}$); integer floor rounding of the intra-epoch term is strictly conservative (undershoots). Hence $\texttt{mintedSubsidy}\le\mathrm{allowed}(t)\le S_{\max}$. Verified by exact-integer modeling over $k\in[0,128]$ at one-second resolution and a 2,000-run sequential fuzz (\texttt{testFuzz\_SequentialCapWalk}); attempting to over-mint by one wei reverts at every sampled timestamp.
+\end{proof}
+
+\begin{proposition}[Supply $\le$ minted; underflow safety]
+\texttt{totalSupply} $\le$ \texttt{mintedSubsidy} always holds, so $\texttt{burned}=\texttt{minted}-\texttt{circulating}$ is non-negative.
+\end{proposition}
+\begin{proof}[Argument]
+\texttt{mintedSubsidy} increments solely inside \texttt{mintSubsidy} by the exact value passed to \texttt{\_mint}; \texttt{burn} is the sole supply reducer and OpenZeppelin \texttt{\_mint} is internal. As defense in depth against a non-canonical \texttt{IAICoin} wired into the observatory, \texttt{economics()} clamps $\texttt{burned}=\max(0,\texttt{minted}-\texttt{circulating})$ to eliminate any underflow revert DoS.
+\end{proof}
+
+\begin{proposition}[Receipt authenticity]
+Only authorized recorders may write a Proof-of-Thought receipt; arbitrary callers cannot forge receipts or front-run deterministic receipt identifiers to poison legitimate governance writes.
+\end{proposition}
+\begin{proof}[Argument]
+\texttt{register} is gated by a DAO-governed \texttt{isRecorder} allow-list authorizing \texttt{GovernancePoTBridge}. Prior to remediation, permissionless \texttt{register} permitted (i) forged attribution inflating dashboard volume metrics and (ii) front-running public inputs of deterministic \texttt{receiptId} to permanently block bridge writes and inject forged \texttt{quorumProof} values. Recorder gating closes both vectors (pinned by \texttt{test\_Register\_OnlyRecorder}).
+\end{proof}
+
+\begin{proposition}[Verdict signature domain separation]
+A signed verdict is valid strictly for the governor contract address and chain ID for which it was produced.
+\end{proposition}
+\begin{proof}[Argument]
+The signed digest binds \texttt{block.chainid} and \texttt{address(this)} alongside purpose domain, task, model specification, vote, bucket, evidence, and operator. Previously, checking \texttt{signer==msg.sender} prevented third-party relay but allowed an operator to self-replay an identical signature across forks, L2s, or same-address deployments. The Go operator and cross-language golden vector (chain ID $808080$, verifying contract \texttt{0x..beEF}) were updated in lockstep and pinned by \texttt{test\_GoldenVerdictDigestParity}.
+\end{proof}
+
+\begin{remark}[Settlement robustness]
+The knob mirror call to the DAO key/value singleton is gas-capped (\texttt{\{gas:200{,}000\}}) so a gas-burning singleton cannot brick or tax \texttt{settle} via the 63/64 rule. \texttt{L3Registry} gained DAO-gated \texttt{reassign} to recover squatted chain IDs and a zero-address guard on authority transfer.
+\end{remark}
+
+\section{Findings and Dispositions}
+\label{sec:findings}
+
+Table~\ref{tab:findings} catalogs all deduplicated findings from round one and their dispositions.
+
+\begin{longtable}{@{}p{1.4cm}p{9.6cm}p{4.8cm}@{}}
+\toprule
+\textsc{Sev} & \textsc{Finding} & \textsc{Disposition} \\
+\midrule
+\endhead
+HIGH & Permissionless \texttt{register} $\Rightarrow$ forged receipts + metric poisoning (R3 F2) & Fixed: recorder allow-list \\
+HIGH & Deterministic-\texttt{receiptId} front-run DoS + forged proof (R3 F3) & Fixed (same gate) \\
+HIGH & \texttt{L3Registry} chainId squatting bricks a real L3 (R3 F4) & Fixed: DAO \texttt{reassign} \\
+HIGH & Verdict signature replay across instances/chains (R2) & Fixed: chainId + verifyingContract \\
+HIGH & Stored XSS via on-chain \texttt{knobKey} $\to$ \texttt{innerHTML} (R5) & Fixed: HTML-escape \\
+HIGH & Proof harness displayed state without asserting (R5) & Fixed: 9 hard assertions, fail-closed \\
+CRIT$^\dagger$ & Routing exponent $\alpha<1$ invites Sybil-splitting ($m^{1-\alpha}$ gain) (R4) & Fixed in paper + DAO params \\
+HIGH$^\dagger$ & \texttt{thm:quorum} Hoeffding bound false for weight-proportional seats (R4) & Restated: equal-vote regime \\
+HIGH$^\dagger$ & Subsidy mintable by free signed artifact (no provable work) (R4) & Paper: requires provable-work evidence \\
+HIGH$^\dagger$ & \texttt{lem:dissent} mis-stated EMA as a proper scoring rule (R4) & Paper: slash-only; dispute game in DAO \\
+MED & \texttt{economics()} underflow DoS for non-canonical coin (R3 F1) & Fixed: clamp \\
+MED & KVP mirror gas-grief can brick \texttt{settle} (R2) & Fixed: 200k gas cap \\
+MED & \texttt{transferZooDAO(0)} bricks endorsement authority (R3 F5) & Fixed: zero-address guard \\
+MED & Cognition provenance hidden by \texttt{2>/dev/null} in harness (R5) & Fixed: explicit provenance banner \\
+MED$^\dagger$ & \texttt{thm:issue} ``entire 1B minted'' overstated (supremum; integer dust) (R4) & Paper: supremum + dust note \\
+MED$^\dagger$ & \texttt{thm:pot} independence of evidence types assumed (R4) & Paper: independence hypothesis stated \\
+LOW & \texttt{overview()} unbounded loop; gas cliff $\sim$10k tasks (R3) & Accepted; paginated + $O(1)$ counters \\
+LOW & Non-YES quorum pays committee, no opener refund (R2) & Accepted (paid for judgment); documented \\
+LOW & \{vote,bucket\} grouping fails to settle unanimous-YES at split buckets (R2) & Accepted; off-chain coordination \\
+LOW & \texttt{ThinkingGate} binds only \texttt{taskId}, not intent (R3 F6) & Documented: consumers bind \texttt{taskId} \\
+LOW & \texttt{ThinkingReputation} double-counts under non-canonical governor (R3 F7) & Non-exploitable on canonical governor \\
+LOW & External ESM import without SRI (R5) & Accepted; vendoring/pinning tracked \\
+INFO & Minter centralization bounds fair launch to settlement + admin trust (R1) & Documented trust assumption \\
+INFO & \texttt{HALVING\_PERIOD} leap drift (1 day / 4 yr) (R1) & Cosmetic; cap unaffected \\
+\bottomrule
+\caption{Round-one red-team findings. $^\dagger$ denotes an overstated paper or mechanism claim corrected in documentation rather than an exploitable contract vulnerability. Zero theft, consensus-break, or cap-violation exploits were found.}
+\label{tab:findings}
+\end{longtable}
+
+\section{Corrected Economic-Security Claims}
+\label{sec:econ}
+
+The review identified five economic-security statements in earlier drafts that required tightening to mathematically defensible bounds:
+\begin{itemize}[leftmargin=1.4em]
+\item \emph{Sybil resistance requires sunk cost, not a concave exponent:} A concave bond weight $B^\alpha$ ($\alpha<1$) is subadditive, so splitting one bond across $m$ identities yields $m^{1-\alpha}B^\alpha>B^\alpha$, rewarding fragmentation. Sybil resistance must derive from a per-identity non-refundable cost, a stake floor, and a per-identity committee-weight cap.
+\item \emph{Exponential quorum-capture resistance holds for equal-vote committees:} The Hoeffding bound $\exp(-2n(\theta-p)^2)$ applies when each seat carries equal weight sampled independently. Under weight-proportional sampling and weighted certification, a heavy sub-threshold node can capture with probability near $1$. Safety-critical quorums therefore certify by equal seats; weighted variants require explicit per-seat caps.
+\item \emph{Subsidy minting requires provable work:} Because a bare quorum signature is cheap to generate, subsidy minting must be gated on provable-work evidence (deterministic int8 recomputation, hardware attestation, or zkML); quorum-only judgments earn user demand fees without minting new subsidy.
+\item \emph{Reputation tracks coordination, not ground truth:} An EMA rewarding agreement with quorum outcomes is not by itself a proper scoring rule for subjective tasks. ``Slash liars, not dissenters'' holds as a confiscation policy (dissent is never slashed); truth elicitation on subjective money-moving decisions relies on a proper scoring rule against revealed outcomes or a bonded dispute game.
+\item \emph{The issuance cap is a supremum:} Cumulative emission $M(t)$ strictly approaches $S_{\max}=10^9$ without reaching it over any finite horizon; in integer base units, discrete per-second rewards eventually floor to zero, leaving negligible dust below $S_{\max}$.
+\end{itemize}
+
+Three core theoretical properties withstood review intact: deterministic replay over committed artifact bytes (eliminating live-LLM non-determinism from consensus), recursive-upgrade termination and training-provenance auditing, and single-evidence receipt soundness.
+
+\section{Permissionless-Network Readiness (Round Two)}
+\label{sec:permissionless}
+
+A second adversarial round evaluated public permissionless deployment where arbitrary participants may post \texttt{minBond}, open rounds, submit proposals, and settle. Three independent reviewers converged with proofs-of-concept on a single pre-fix blocker.
+
+\begin{theorem}[Permissionless committee-capture blocker, pre-fix]
+With fully recoverable bonds and first-come committees (no cryptographic sampling), an adversary captures any committee---and therefore any governed parameter or median---for a sunk cost of at most one open fee, independent of committee size: register $n$ Sybil identities (posting $n\cdot\texttt{minBond}$, fully refundable), fill the committee, sign the target outcome, settle, and reclaim every bond plus the reward escrow.
+\end{theorem}
+
+The proofs-of-concept demonstrated arbitrary parameter capture on \texttt{ThinkingGovernor} (net sunk cost equal to one open fee) and zero-cost median capture on \texttt{ThinkingParameters}. A median's $<50\%$ Byzantine tolerance presupposes a fixed honest-majority committee, which permissionless first-come entry invalidates because a refundable deposit is not a sunk Sybil cost.
+
+\paragraph{Structural and economic remediation.} Two changes close the capture vector without slashing dissenters:
+\begin{enumerate}[leftmargin=1.4em]
+\item \emph{Cryptographic sortition (\texttt{Sortition.sol}):} Each round's committee is sampled via $H(\mathrm{seed}\,\|\,i) < 2^{256} n / N$ using a future block hash fixed \emph{after} registration and round open. Committee share tracks population share, requiring a population majority to capture (verified in \texttt{Sortition.t.sol}: a 40\% adversary remains a committee minority; 70\% gains a majority).
+\item \emph{Non-refundable participation fee:} A sunk per-identity registration/proposal fee routed to treasury prices each seat so acquiring a population majority requires $\Omega(N)$ sunk capital rather than refundable deposits.
+\end{enumerate}
+
+\paragraph{Deployment readiness by contract.} \nolinkurl{ThinkingParameters} is hardened and test-verified: \nolinkurl{submitProposal} enforces pre-round registration, sortition membership, committee size cap $n$, non-refundable \nolinkurl{proposalFee} and \nolinkurl{openFee} fees, and a minimum round window blocking flash open-and-settle lockouts. \nolinkurl{ThinkingGovernor} incorporates additive sortition state (\nolinkurl{operatorCount}, \nolinkurl{operatorSince}, registration block) with 84 tests green and is safe behind an allowlisted operator set until the identical sortition sampling and non-refundable registration gate land on its vote path (156 total tests green; live two-chain sortition path verified).
+
+\section{Residual Trust Assumptions and Conclusion}
+\label{sec:conclusion}
+
+Four residual trust assumptions remain explicit:
+\begin{enumerate}[leftmargin=1.4em]
+\item \emph{Minter custody:} \texttt{AICoin} enforces the $10^9$ halving cap on-chain; distribution fairness depends on the authorized settlement minter and \texttt{admin} key, though a compromised minter cannot exceed the bounded schedule.
+\item \emph{Deterministic precompile:} Zero-tolerance deterministic recomputation evidence ($\eta_e=0$) applies solely to the exact integer/int8 path; heterogeneous floating-point inference requires signed-judgment or attestation evidence.
+\item \emph{Contract composition:} \texttt{ThinkingChainObservatory}, \texttt{ThinkingGate}, and \texttt{ThinkingReputation} accept arbitrary governor/coin addresses; guarantees hold only against canonical implementations.
+\item \emph{Cryptographic and BFT primitives:} secp256k1, Keccak-256, and underlying post-quantum BFT consensus are assumed unbroken.
+\end{enumerate}
+
+In summary, the Thinking Chains state-machine and cryptographic core---bounded halving issuance, authenticated receipt ledger, domain-separated verdicts, and deterministic replay---held under two rounds of adversarial review. Visibility-layer defects and permissionless median capture are fixed and test-pinned, economic claims have been tightened to mathematically sound bounds, and the remaining vote-governor sortition wiring is isolated behind an explicit allowlist boundary.
+
+\begin{thebibliography}{5}
+\bibitem{hip1472} Hanzo AI Research and Zoo Labs Foundation, ``HIP-1472: Verifiable AI Execution and Settlement,'' Hanzo Improvement Proposals, 2026.
+\bibitem{hip1479} Hanzo AI Research and Zoo Labs Foundation, ``HIP-1479: Thinking Chains Governance and Proof-of-Thought Settlement,'' Hanzo Improvement Proposals, 2026.
+\end{thebibliography}
+
+\end{document}

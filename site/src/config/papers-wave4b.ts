@@ -34,7 +34,7 @@ export const wave4bPapers: PaperConfig[] = [
     pdfUrl: '/pdfs/zen-medical.pdf',
     latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zen-medical.tex',
     githubUrl: 'https://github.com/hanzoai/zen-medical',
-    date: '2026-02-27',
+    date: '2026-03-02',
     authors: ['Hanzo AI Research', 'Zoo Labs Foundation'],
     tags: ['Zen', 'Clinical AI', 'Medical Reasoning', 'Uncertainty Quantification', 'Multimodal'],
   },

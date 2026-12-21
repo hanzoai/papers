@@ -1,3 +1,9 @@
+import { wave4aPapers } from './papers-wave4a'
+import { wave4bPapers } from './papers-wave4b'
+import { wave4cPapers } from './papers-wave4c'
+import { wave4dPapers } from './papers-wave4d'
+import { wave4ePapers } from './papers-wave4e'
+
 export type ResearchPillar =
   | 'cloud-systems'
   | 'transport-security'
@@ -99,6 +105,44 @@ export interface PaperConfig {
     label: string
     url: string
   }[]
+  featured?: boolean
+}
+
+export const FEATURED_PAPER_IDS: ReadonlySet<string> = new Set([
+  'zen8-neural-moe',
+  'zen7',
+  'kai2',
+  'enso',
+  'hanzo-jin',
+  'hanzo-vm-microvm-isolation',
+  'hanzo-hmem-memory-banks',
+  'hanzo-quasar-kine-ha',
+  'hanzo-poui-software-factory',
+  'hanzo-mcp-code-mode',
+  'hanzo-distributed-ai-billing',
+  'vertical-composition',
+  'hanzo-context-memory',
+  'hanzo-dormant-agents',
+  'hanzo-ai-chain',
+  'hanzo-unified-tenant-cloud',
+  'hanzo-native-training',
+  'kai-decision-model',
+])
+
+function mergePapers(...groups: PaperConfig[][]): PaperConfig[] {
+  const seen = new Set<string>()
+  const merged: PaperConfig[] = []
+  for (const group of groups) {
+    for (const paper of group) {
+      if (seen.has(paper.id)) continue
+      seen.add(paper.id)
+      merged.push({
+        ...paper,
+        featured: paper.featured ?? FEATURED_PAPER_IDS.has(paper.id),
+      })
+    }
+  }
+  return merged
 }
 
 export function formatBibtex(paper: PaperConfig): string {
@@ -144,7 +188,8 @@ export const siteConfig: SiteConfig = {
   secondaryColor: '#52525B',
   accentColor: '#18181B',
   logo: '/logos/hanzo-logo.svg',
-  papers: [
+  papers: mergePapers(
+    [
     // =========================================================================
     // Flagship Empirical HIP Papers (Wave 3)
     // =========================================================================
@@ -1693,5 +1738,11 @@ export const siteConfig: SiteConfig = {
         { label: 'Paper 02: Evolutionary Orchestration', url: '/hanzo-evolutionary-orchestration' },
       ],
     },
-  ],
+    ],
+    wave4dPapers,
+    wave4ePapers,
+    wave4aPapers,
+    wave4bPapers,
+    wave4cPapers,
+  ),
 }

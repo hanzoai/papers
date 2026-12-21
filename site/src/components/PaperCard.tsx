@@ -28,6 +28,7 @@ export function PaperCard({ paper }: PaperCardProps) {
               {new Date(paper.date).toLocaleDateString('en-US', {
                 year: 'numeric',
                 month: 'short',
+                timeZone: 'UTC',
               })}
             </time>
             {paper.pages && (

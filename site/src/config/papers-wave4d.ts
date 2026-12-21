@@ -13,7 +13,7 @@ export const wave4dPapers: PaperConfig[] = [
     pdfUrl: '/pdfs/hanzo-hmem-memory-banks.pdf',
     latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-hmem-memory-banks/hanzo-hmem-memory-banks.tex',
     githubUrl: 'https://github.com/hanzoai/hips',
-    date: '2026-12-21',
+    date: '2026-12-20',
     authors: ['Zach Kelling', 'Hanzo AI Research'],
     tags: ['HMEM', 'Memory Banks', 'Continuous Learning', 'Kai', 'OIP', 'Post-Quantum'],
     relatedLinks: [
@@ -33,7 +33,7 @@ export const wave4dPapers: PaperConfig[] = [
     pdfUrl: '/pdfs/hanzo-quasar-kine-ha.pdf',
     latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-quasar-kine-ha/hanzo-quasar-kine-ha.tex',
     githubUrl: 'https://github.com/hanzoai/kine',
-    date: '2026-12-21',
+    date: '2026-12-20',
     authors: ['Zach Kelling', 'Hanzo AI Research'],
     tags: ['Quasar', 'Kubernetes', 'Kine', 'Post-Quantum', 'Consensus', 'MVCC'],
     relatedLinks: [
@@ -53,7 +53,7 @@ export const wave4dPapers: PaperConfig[] = [
     pdfUrl: '/pdfs/hanzo-poui-software-factory.pdf',
     latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-poui-software-factory/hanzo-poui-software-factory.tex',
     githubUrl: 'https://github.com/hanzoai/cloud',
-    date: '2026-12-21',
+    date: '2026-12-20',
     authors: ['Zach Kelling', 'Hanzo AI Research'],
     tags: ['PoUI', 'Software Factory', 'Open-Core', 'Hanzo Mesh', 'Incentives', 'Economics'],
     relatedLinks: [

@@ -657,7 +657,7 @@ export const siteConfig: SiteConfig = {
       id: 'zen7',
       title: 'Zen 7 (35B-A3B) and learning during use',
       subtitle: 'Fast weights, sparse attention and runtime recurrence',
-      abstract: 'What survives a context reset? We trace the relationship between fast-weight memory, the Transformer and test-time training, then examine which parts of Zen 7 change within a sequence, across tasks and between releases. On a 1,214-question suite, the 8-bit configuration answered 56 more questions correctly than a BF16 Qwen4-Unbound reference. The paper separates this comparison from a proposed test of whether a smaller model can learn enough from feedback to overtake a larger frozen one.',
+      abstract: 'What survives a context reset? We trace the relationship between fast-weight memory, the Transformer and test-time training, then examine which parts of Zen 7 change within a sequence, across tasks and between releases. On a 1,214-question suite, the 8-bit configuration answered 56 more questions correctly than an unadapted BF16 reference model. The paper separates this comparison from a proposed test of whether a smaller model can learn enough from feedback to overtake a larger frozen one.',
       pillar: 'foundation-models',
       hips: ['HIP-0300'],
       series: 'Zen Family',
@@ -685,7 +685,7 @@ export const siteConfig: SiteConfig = {
       pdfUrl: '/pdfs/zen6.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zen6_whitepaper.tex',
       githubUrl: 'https://huggingface.co/zenlm',
-      date: '2026-11-20',
+      date: '2026-09-21',
       authors: ['Hanzo AI Research', 'Zen LM'],
       tags: ['Zen 6', 'Ternary QAT', 'Hybrid Attention', 'Cyber', 'Open Weights'],
       relatedLinks: [
@@ -705,7 +705,7 @@ export const siteConfig: SiteConfig = {
       pdfUrl: '/pdfs/zen5.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zen5_whitepaper.tex',
       githubUrl: 'https://huggingface.co/zenlm',
-      date: '2026-06-30',
+      date: '2026-05-30',
       authors: ['Hanzo AI Research', 'Zen LM'],
       tags: ['Zen 5', 'MoE', 'Coding', 'Reasoning', 'Open Weights'],
       relatedLinks: [

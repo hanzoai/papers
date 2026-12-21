@@ -268,6 +268,7 @@ export default async function PaperPage({
                   {new Date(paper.date).toLocaleDateString('en-US', {
                     year: 'numeric',
                     month: 'short',
+                    timeZone: 'UTC',
                   })}
                 </time>
                 <span>·</span>

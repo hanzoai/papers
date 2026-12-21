@@ -14,7 +14,7 @@ export const wave4ePapers: PaperConfig[] = [
     pdfUrl: '/pdfs/zenlm-gspo.pdf',
     latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zenlm-gspo/zenlm-gspo.tex',
     githubUrl: 'https://github.com/zenlm/papers',
-    date: '2026-12-21',
+    date: '2025-10-05',
     authors: ['Zach Kelling', 'Hanzo AI Research', 'Zoo Labs Foundation'],
     tags: ['ZenLM', 'GSPO', 'Mixture of Experts', 'Ring All-Reduce', 'Qwen3-2507', 'Post-Quantum', 'Open Weights'],
     relatedLinks: [

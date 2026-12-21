@@ -1,8 +1,94 @@
+export type ResearchPillar =
+  | 'cloud-systems'
+  | 'transport-security'
+  | 'foundation-models'
+  | 'cognitive-memory'
+  | 'inference-runtime'
+  | 'consensus-protocols'
+  | 'economics-markets'
+  | 'hardware-tee'
+
+export interface PillarMeta {
+  id: ResearchPillar
+  label: string
+  shortLabel: string
+  description: string
+}
+
+export const PILLARS: PillarMeta[] = [
+  {
+    id: 'cloud-systems',
+    label: 'Cloud & Systems',
+    shortLabel: 'Cloud & Systems',
+    description: 'Vertical composition, sovereign multi-tenant architecture, and plugin-placement runtimes.',
+  },
+  {
+    id: 'transport-security',
+    label: 'Transport & Security',
+    shortLabel: 'Transport & Security',
+    description: 'Pure post-quantum ZAP RPC, capability-based credential isolation, and hardware-rooted node identity.',
+  },
+  {
+    id: 'foundation-models',
+    label: 'Foundation Models & Zen',
+    shortLabel: 'Foundation Models',
+    description: 'Zen open-weight language models, ternary quantization-aware training, and private continual learning.',
+  },
+  {
+    id: 'cognitive-memory',
+    label: 'Cognitive & Memory',
+    shortLabel: 'Cognitive & Memory',
+    description: 'Jin world models, Kai typed decisions, Enso routing, bitemporal assertion graphs, and retrieval.',
+  },
+  {
+    id: 'inference-runtime',
+    label: 'Inference & Runtime',
+    shortLabel: 'Inference & Runtime',
+    description: 'Streaming gateways, Hanzo Engine hot paths, GPU kernel DSLs, object storage, and columnar analytics.',
+  },
+  {
+    id: 'consensus-protocols',
+    label: 'Consensus & Protocols',
+    shortLabel: 'Consensus & Protocols',
+    description: 'Quasar pure post-quantum HA consensus, Proof of AI execution verification, and sovereign L1 protocols.',
+  },
+  {
+    id: 'economics-markets',
+    label: 'Economics & Markets',
+    shortLabel: 'Economics & Markets',
+    description: 'Compute settlement ledgers, sovereign cloud economics, and verifiable compute market mechanisms.',
+  },
+  {
+    id: 'hardware-tee',
+    label: 'Hardware & TEE',
+    shortLabel: 'Hardware & TEE',
+    description: 'Confidential compute tiers, AMD SEV-SNP / Intel TDX attestation, and deterministic microVM measured boot.',
+  },
+]
+
+const PILLAR_MAP: Record<ResearchPillar, PillarMeta> = Object.fromEntries(
+  PILLARS.map((p) => [p.id, p]),
+) as Record<ResearchPillar, PillarMeta>
+
+export function getPillarMeta(id: ResearchPillar): PillarMeta {
+  return PILLAR_MAP[id]
+}
+
+export function hipUrl(hip: string): string {
+  const normalized = hip.trim().toLowerCase()
+  return `https://hips.hanzo.ai/?q=${encodeURIComponent(normalized)}`
+}
+
 export interface PaperConfig {
   id: string
   title: string
   subtitle: string
   abstract: string
+  pillar: ResearchPillar
+  hips: string[]
+  series?: string
+  pages?: number
+  bibtex?: string
   pdfUrl: string
   latexUrl?: string
   githubUrl: string
@@ -13,6 +99,26 @@ export interface PaperConfig {
     label: string
     url: string
   }[]
+}
+
+export function formatBibtex(paper: PaperConfig): string {
+  if (paper.bibtex) return paper.bibtex
+  const year = paper.date.slice(0, 4)
+  const key = `hanzo${year}_${paper.id.replace(/[^a-zA-Z0-9]+/g, '_')}`
+  const authors = paper.authors.join(' and ')
+  const fullTitle = paper.subtitle ? `${paper.title}: ${paper.subtitle}` : paper.title
+  const hipNote = paper.hips.length > 0 ? ` (${paper.hips.join(', ')})` : ''
+  return [
+    `@techreport{${key},`,
+    `  title = {${fullTitle}},`,
+    `  author = {${authors}},`,
+    `  institution = {Hanzo AI Research},`,
+    `  year = {${year}},`,
+    `  month = {${new Date(paper.date).toLocaleDateString('en-US', { month: 'long' })}},`,
+    `  url = {https://papers.hanzo.ai/${paper.id}/},`,
+    `  note = {Hanzo AI Research Technical Paper${hipNote}}`,
+    `}`,
+  ].join('\n')
 }
 
 export interface SiteConfig {
@@ -30,20 +136,27 @@ export interface SiteConfig {
 
 export const siteConfig: SiteConfig = {
   name: 'Hanzo AI',
-  fullName: 'Hanzo AI Inc (Techstars \'17)',
+  fullName: 'Hanzo AI',
   description: 'Owned, self-hostable AI and post-quantum cryptography — sovereign infrastructure for regulated industries, critical infrastructure, and government. Technical papers, measured case studies, and formal proofs.',
   website: 'https://hanzo.ai',
   github: 'https://github.com/hanzoai',
-  primaryColor: '#FF6B35',
-  secondaryColor: '#004E89',
-  accentColor: '#00D9FF',
+  primaryColor: '#000000',
+  secondaryColor: '#52525B',
+  accentColor: '#18181B',
   logo: '/logos/hanzo-logo.svg',
   papers: [
+    // =========================================================================
+    // Core Systems, Vertical Composition & Cloud (Tier 0)
+    // =========================================================================
     {
       id: 'vertical-composition',
       title: 'Vertical Composition for Agentic Cloud Systems',
       subtitle: 'An Empirical Study of Service Boundaries, Resource Consumption, and Execution Overhead',
       abstract: 'Agentic applications call infrastructure services—authentication, authorization, model routing, storage, and accounting—on every reasoning turn. We study vertical composition, separating logical service boundaries from process boundaries: stateless control-plane modules share one runtime by default, while credential custody and stateful tiers retain separate OS processes behind identical typed contracts. Against an eleven-container open-source reference stack on one server, an eight-container integrated deployment cuts idle memory by 84.6% (818 versus 5,313 MiB) and lifts eight-client throughput from 21.2 to 51.5 turns/s (p99 from 4.05 s to 371 ms). In a randomized three-arm Go ablation (10×20 s), collapsing six control-plane pods into one cuts control-plane RAM by 63–69% and CPU by 54–60%, while synchronous single-host storage (p99 11.8–14.6 s) masks hop savings and drives multi-node scaling efficiency η(N) from 1.00 to 0.10–0.31. Scaling live concurrent agent sessions from N=0 to N=100 exposes an O(N) versus O(1) split: Paradigm Centaur grows to 208 pods and 7,053 MiB working set (+67.4 MiB/agent) on plain runc, whereas a three-container pure post-quantum core holds 3 pods and 319 MiB (+0.89 MiB/agent, 95.5% less peak working set), and native Rust KVM microVMs (hanzoai/vm) restore hardware-isolated snapshots in 38.9 ms at 49.8–56.8 MiB host RSS.',
+      pillar: 'cloud-systems',
+      hips: ['HIP-0106', 'HIP-0120', 'HIP-1146'],
+      series: 'Vertical Composition',
+      pages: 22,
       pdfUrl: '/pdfs/vertical-composition.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/vertical-composition/vertical-composition.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -56,6 +169,10 @@ export const siteConfig: SiteConfig = {
       title: 'Hanzo Vertical Agentic Cloud',
       subtitle: 'Post-Quantum ZAP Transport, Credential Isolation, and Conditional Scaling Economics',
       abstract: 'Production agentic AI platforms often stitch together fourteen or more open-source services across separate runtimes for identity, authorization, secrets, model routing, billing, workflows, and observability. This paper presents the architecture and empirical evaluation of the Hanzo Vertical Agentic Cloud, which embeds stateless control-plane components inside a single Go binary (hanzo-cloud) while isolating upstream provider credentials in a separate, swap-locked egress daemon (hanzo-egress). Public edge adapters and legacy internal S3 paths remain on HTTP, whereas the AI routing and egress path and benchmarked storage and messaging RPCs use zap-proto.io/go over post-quantum mTLS 1.3 (ML-KEM-1024 and ML-DSA-65). Across loopback microbenchmarks, switched-LAN cross-host suites, and a three-node bare-metal cluster, we measure transport overhead, gateway relay performance, and whole-stack efficiency. In a single-server eight-layer comparison against an eleven-container open-source reference stack, the consolidated deployment uses 84.6% less idle memory (818 versus 5,313 MiB) and delivers 3.47× higher mean throughput per GiB at 64 concurrent clients (19.02 versus 5.49 turns/s/GiB). We also document where the system trails, including synchronous auditing latency, storage write variance, and small-frame PubSub throughput.',
+      pillar: 'cloud-systems',
+      hips: ['HIP-0106', 'HIP-0120'],
+      series: 'Vertical Composition',
+      pages: 29,
       pdfUrl: '/pdfs/hanzo-vertical-agentic-cloud.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-vertical-agentic-cloud/hanzo-vertical-agentic-cloud.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -68,6 +185,10 @@ export const siteConfig: SiteConfig = {
       title: 'ZAP: A Binary Transport for Secure, Low-Overhead RPC',
       subtitle: 'Zero-Copy Binary Framing, Coalesced Multiplexing, and Pure Post-Quantum mTLS 1.3',
       abstract: 'Backend services and streaming language-model gateways move vast numbers of small messages while migrating internal links to post-quantum cryptography. We present ZAP (zap-proto.io/go), combining fixed-offset zero-copy envelopes, symmetric binary framing, size-classed buffer pools, an opportunistic leader-follower write coalescer, non-blocking stream queues, and multi-lane striping over pure post-quantum mTLS 1.3 (FIPS 203 ML-KEM-1024 and FIPS 204 ML-DSA-65). Over switched physical Ethernet between ARM64 and x86_64 hosts, pure post-quantum ZAP reaches 79,850 requests/s on 64 B calls at concurrency 128 (vs. 52,911 for gRPC and 44,719 for HTTP/1.1) with 49 B and 1.0 server allocation per call (98.8% less server heap than gRPC). Across 256 concurrent 256-token streams, ZAP delivers 2.43 million tokens/s at 14.0 ms median time-to-first-token and 0.0 µs server GC pause (vs. 681,200 tokens/s and 85.9 ms for gRPC). Across a 19-repository service estate, all internal ZAP listeners, dialers, and peer consensus links enforce strict ML-KEM-1024 and ML-DSA-65 mTLS 1.3 unconditionally with legacy downgrade environment toggles removed and CGO_ENABLED=0 builds verified across four OS/CPU architectures. We also examine where ZAP trails gRPC and quantify post-quantum handshake amortization.',
+      pillar: 'transport-security',
+      hips: ['HIP-0120', 'HIP-0005', 'HIP-1341'],
+      series: 'Vertical Composition',
+      pages: 18,
       pdfUrl: '/pdfs/zap-binary-transport.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/zap-binary-transport/zap-binary-transport.tex',
       githubUrl: 'https://github.com/zap-proto/go',
@@ -80,6 +201,10 @@ export const siteConfig: SiteConfig = {
       title: 'Credential Isolation in Multi-Tenant AI Systems',
       subtitle: 'Separating Authorized Capability Execution from Credential Custody',
       abstract: 'When an AI agent reads an untrusted web page or runs a third-party build script, any API key or signing key sitting in its container environment is one prompt injection or shell command away from leaving the cluster. We present a custody-isolating architecture structured around five concepts—principals, authority, delegation, custody, and revocation—and evaluate it under an explicit threat model spanning compromised agent pods, hostile CI runners, post-quantum network eavesdroppers, malicious tenants, and redirecting upstreams. Outbound calls authenticate with FIPS 204 MLDSA65 JWTs (enforced strictly by default across the service estate with typed opt-out only and zero per-pod downgrade environment toggles) and pass through an mlockall-pinned egress daemon over strict MLKEM1024 + ML-DSA-65 mTLS 1.3 that unseals X-Wing ciphertexts bound by org-qualified associated data, injects credentials only at the outbound TLS edge, blocks 3xx redirects, and scrubs responses; release signing keys stay inside a non-exportable remote signer, and guest microVMs enforce GuestTlsPolicy::PqStrict while keeping egress secrets off-box. On a cross-node switched LAN (4 vCPU / 4 GiB cap), an isolated post-quantum egress relay sustains 935.5k tok/s (paced) and 1.513M tok/s (unpaced) at 256 streams with 1.42 MiB idle RSS and zero plaintext keys in the inference gateway, compared to 1–11 plaintext keys across five reference systems. We document post-quantum JWT buffer sizing (16–32 KiB) and SHA-256 verified-token LRU caching (99.6% lower verification latency, 0 allocations), audit 46 production applications already signing with MLDSA65, and analyze residual risks.',
+      pillar: 'transport-security',
+      hips: ['HIP-0005', 'HIP-0026', 'HIP-0027', 'HIP-1486'],
+      series: 'Vertical Composition',
+      pages: 19,
       pdfUrl: '/pdfs/credential-isolation.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/credential-isolation/credential-isolation.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -92,6 +217,10 @@ export const siteConfig: SiteConfig = {
       title: 'The Cost of Serving Language Model Streams',
       subtitle: 'An Empirical Study of Framing, Connection Pooling, and Multi-Hop Gateway Overhead',
       abstract: 'Streaming language-model gateways sit on the hot path of every token chunk, flushing dozens of small Server-Sent Events (SSE) frames while enforcing tenant limits and isolating provider keys across process boundaries. We measure latency, throughput, memory, and failure modes across six gateway architectures on a cross-node switched LAN under uniform 4 vCPU and 4 GiB caps. Tracing a 13 ms stall in our two-hop Pure-PQ mTLS 1.3 gateway revealed that returning on SSE [DONE] left a binary FrameEnd marker unread, tearing down mTLS on every request. A randomized six-step ablation (10×20 s) isolates three causal gains—FrameEnd drain (C=1 handshakes 1.00→0.00, C=64 throughput 3.22×), ALPN zap-stream/1 multiplexing (C=256 p99 3,803→391 ms), and outbound HTTP idle pooling (2→1,024, C=256 up 2.34× to 653.1k tok/s)—while buffer pooling and TLS caching yield overlapping CIs. Following hot-path optimizations to scrubbing, MLDSA65 JWT verification, buffered JSONL auditing, and striped ZAP framing (hanzoai/egress@dd0bc7c), unmodified production egress under a strict 1,900 mCPU / 1,280 MiB cap sustains 1,503.5k tok/s unpaced at C=256 (1.70× Centaur iron-proxy\'s 884.4k tok/s) and 830.7k tok/s paced (statistical parity with lower median TTFT, 16.31 vs. 17.26 ms) with zero errors across 531,100 streams while preserving strict pure post-quantum mTLS 1.3, MLDSA65 verification, mlockall(), response scrubbing, and 578,036 audit records.',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0120'],
+      series: 'Vertical Composition',
+      pages: 18,
       pdfUrl: '/pdfs/llm-stream-serving.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/llm-stream-serving/llm-stream-serving.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -104,6 +233,10 @@ export const siteConfig: SiteConfig = {
       title: 'Resource Efficiency in Integrated Cloud Data Services',
       subtitle: 'Durability, Framing, and Storage Media Trade-Offs in Object Storage and Durable Event Streaming',
       abstract: 'Cloud platforms and multi-turn agents rely on two stateful data planes: object storage for artifacts and checkpoints, and durable publish-subscribe logs for telemetry and task events. We measure throughput, tail latency, heap allocations, and cgroup resource usage across two post-quantum Go services—an embedded object store (hanzoai/s3) serving binary ZAP RPC over Pure-PQ mTLS 1.3 (ML-KEM-1024 with ML-DSA-65), and an event broker (hanzoai/pubsub) pairing JetStream FileStorage with Quasar consensus and Pure-PQ mTLS 1.3—against MinIO (HTTPS/SigV4) and vanilla NATS JetStream (TLS 1.3) on a switched Ethernet LAN under 4 CPU and 4 GiB limits. On object storage across 18 configurations, including a randomized 10×20 s rerun of seven high-variance PUT cells (CI half-widths 1.4%–13.4%, zero errors), baseline hanzoai/s3 v1.0.50 lifts 4 KiB GET C=64 by 1.75× and single-client 4 KiB/64 KiB PUTs by 2.78×/2.47× while cutting idle RAM 67.8% and client allocations 78.8%–87.0%, whereas concurrent small/medium PUTs reverse to MinIO (0.51×/0.35×) and 4 MiB PUTs tie at 1 Gbps. A post-RCBD follow-up (hanzoai/s3#89: WAL group-commit, colocated bridges, 4-lane adaptive Pure-PQ striping, and bounded sharded caches) lifts local 17-cell throughput 2.84×–15.90× (0 errors, syncWrites=true) and preliminary n=3 cross-host reads and metadata to 2.52× (4 KiB GET C=64), 1.91× (STAT C=64), and 8.33× (LIST C=16), while the full 10×20 s cross-host PUT RCBD rerun remains deferred after SUT shared-disk fsync stalls and an etcd quorum interruption. On event streaming, vanilla NATS outperforms on 256 B C=16/64 (0.51×/0.61×) while hanzoai/pubsub cuts idle RAM 31.0% and peak CPU 38.9%.',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0120', 'HIP-1482'],
+      series: 'Vertical Composition',
+      pages: 14,
       pdfUrl: '/pdfs/cloud-data-services.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/cloud-data-services/cloud-data-services.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -111,11 +244,230 @@ export const siteConfig: SiteConfig = {
       authors: ['Zach Kelling', 'Hanzo AI Research'],
       tags: ['Object Storage', 'Event Streaming', 'Post-Quantum', 'ZAP', 'Benchmarks', 'Systems'],
     },
+
+    // =========================================================================
+    // Wave 1: Quasar Consensus, Plugin Placement & Sovereign Cloud
+    // =========================================================================
+    {
+      id: 'quasar-unified-ha',
+      title: 'Unified Native Quasar HA Consensus vs. Raft and ZooKeeper Adaptors',
+      subtitle: 'Post-Quantum Finality, Pipelined ZAP, and Empirical Convergence',
+      abstract: 'Production cloud data planes accumulate fragmented consensus engines across Kubernetes, columnar analytics, caches, and object storage, compounding WAL fsync streams and duplicating concurrency defects. Unified Native Quasar HA collapses all nine canonical infrastructure planes (sql, kv, s3, datastore, pubsub, git, zt, cd, bridge) onto one post-quantum consensus core combining BLS-12-381 aggregate signatures, FIPS 204 ML-DSA-65 quorum certificates, and Pure-PQ mTLS 1.3 ZAP transport. We report an empirical post-mortem of six state-machine divergence bugs resolved across v1.2.2→v1.2.4, formal safety and unforgeability proofs, and 3-node benchmarks showing 3,801.9 ops/s over pipelined Pure-PQ ZAP at batch=64 (2.12× classical Raft, 1.43× ZooKeeper with 66.1% fewer B/op) and 12,995 ops/s linearizable follower reads.',
+      pillar: 'consensus-protocols',
+      hips: ['HIP-1482', 'HIP-0120'],
+      series: 'Quasar Consensus',
+      pages: 11,
+      pdfUrl: '/pdfs/quasar-unified-ha.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/quasar-unified-ha/quasar-unified-ha.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-12-18',
+      authors: ['Hanzo AI Research'],
+      tags: ['Quasar', 'Consensus', 'Post-Quantum', 'ZAP', 'High Availability', 'Benchmarks'],
+    },
+    {
+      id: 'hanzo-sovereign-quasar-cloud',
+      title: 'Sovereign Quasar Cloud',
+      subtitle: 'One Post-Quantum Consensus Substrate, Native MicroVMs, and Tri-Network Co-Validation',
+      abstract: 'Sovereign Quasar Cloud collapses coordination, transport, co-validation, and workload isolation onto four composable invariants codified across HIP-1482, HIP-1146, HIP-1350, and HIP-0405. First, all nine stateful planes ride one shared Quasar consensus log over Pure-PQ ZAP (ML-KEM-1024 + ML-DSA-65) via thin stateless protocol adapters (etcd gRPC, Keeper LP-0400, and S3 Quasar master) with three-boundary monotonic write fencing. Second, a single unified daemon co-validates Hanzo, Lux, and Zoo simultaneously while contributing open-model PoAI compute receipts. Third, hardware-virtualized microVMs (/v1/sandbox) replace shared-kernel containers with AES-256-GCM sealed S3 suspend/restore. Fourth, an empirical ledger pairs every measured benchmark with its exact scope and names held production cutovers explicitly.',
+      pillar: 'consensus-protocols',
+      hips: ['HIP-1482', 'HIP-1146', 'HIP-1350', 'HIP-0405', 'HIP-0120'],
+      series: 'Quasar Consensus',
+      pages: 15,
+      pdfUrl: '/pdfs/hanzo-sovereign-quasar-cloud.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-sovereign-quasar-cloud.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-12-17',
+      authors: ['Zach Kelling', 'Hanzo AI Research'],
+      tags: ['Quasar', 'MicroVMs', 'Sovereign Cloud', 'Post-Quantum', 'Consensus'],
+    },
+    {
+      id: 'hanzo-consensus-plugin-platform',
+      title: 'Consensus Orders Decisions, Not Bytes',
+      subtitle: 'A Plugin-Placement Runtime for a Planet-Scale Multi-Tenant Cloud (HIP-0125)',
+      abstract: 'We specify how the Hanzo unified cloud binary (hanzoai/cloud, HIP-0106) becomes a consensus-backed plugin-placement runtime where any ZAP-native plugin registered via cloud.Register inherits placement, per-tenant sharding, streaming replication, connection pinning, and high availability. A seven-voter post-quantum Quasar BFT quorum orders only tiny metadata—membership, placement maps, and fenced writer leases—while SQLite WAL and ZapDB byte streams ride the unchanged asynchronous log-ship data plane (HIP-0107). Decomplecting the two planes keeps consensus off the request path so quorum loss freezes placement without halting serving, backed by a two-fence split-brain safety argument and a nine-stage reversible migration.',
+      pillar: 'cloud-systems',
+      hips: ['HIP-0125', 'HIP-0106', 'HIP-0107'],
+      series: 'Quasar Consensus',
+      pages: 8,
+      pdfUrl: '/pdfs/hanzo-consensus-plugin-platform.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-consensus-plugin-platform/main.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-09-24',
+      authors: ['Hanzo AI Research'],
+      tags: ['Consensus', 'Plugin Runtime', 'Placement', 'Quasar', 'Multi-Tenancy'],
+    },
+
+    // =========================================================================
+    // Wave 1: Imported Flagship HIP Specifications (Identity, Settlement, TEE, Measured Boot)
+    // =========================================================================
+    {
+      id: 'hip-compute-settlement',
+      title: 'Compute Settlement',
+      subtitle: 'Credits In, Attested Work Out, on a Hanzo Sovereign L1 (HIP-0096)',
+      abstract: 'Specifies the compute settlement ledger on a Hanzo sovereign L1 over Lux around three strict separations: who may claim (bond), what ran (measurement and signed evidence), and what it is worth (counterparty-escrowed price). Proves that weighting emission by paid work under a rate cap makes buyer–operator collusion strictly unprofitable whenever the emission rate stays below the protocol fee rate, and replaces dual slash rules with a single collectible obligation-breach rule. Audits the current implementation—identifying an unguarded verifyCompute path with its concrete fix—and shows why the ledger must price two trust bases (hardware-rooted vs. host-asserted) across real fleets.',
+      pillar: 'economics-markets',
+      hips: ['HIP-0096', 'HIP-0024', 'HIP-0095', 'HIP-1313', 'HIP-1325'],
+      series: 'Proof of AI & Settlement',
+      pages: 18,
+      pdfUrl: '/pdfs/hip-compute-settlement.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hip-compute-settlement/hip-compute-settlement.tex',
+      githubUrl: 'https://github.com/hanzoai/hips',
+      date: '2026-10-30',
+      authors: ['Hanzo AI Research'],
+      tags: ['Settlement', 'Compute Markets', 'Economics', 'L1 Ledger', 'Attestation'],
+    },
+    {
+      id: 'hip-node-identity-wallet',
+      title: 'Node Identity: The Wallet as the Node',
+      subtitle: 'Hardware-Rooted Node Identity, Custody Ladder, and Sovereign L1 Settlement (HIP-0097)',
+      abstract: 'Specifies the identity of a Hanzo physical node as a sovereign L1 account address held by hanzod, uniting self-attestation, on-chain registration, hardware report binding, cluster admission, and reward payout. Framed around the possession–platform gap—a signature proves key possession while hardware attestation conditionally proves platform and image—the specification establishes a derived custody assurance ladder, splits hot identity keys from cold stake-owner keys, restricts on-chain forfeiture to self-proving equivocation faults requiring no oracle, and defines the cryptographic signature joining a bonded node identity to ephemeral hardware attestation reports.',
+      pillar: 'transport-security',
+      hips: ['HIP-0097', 'HIP-0024', 'HIP-0026', 'HIP-0027', 'HIP-0134', 'HIP-1325'],
+      series: 'Attested Compute & Identity',
+      pages: 29,
+      pdfUrl: '/pdfs/hip-node-identity-wallet.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hip-node-identity-wallet/hip-node-identity-wallet.tex',
+      githubUrl: 'https://github.com/hanzoai/hips',
+      date: '2026-09-05',
+      authors: ['Hanzo AI Research'],
+      tags: ['Node Identity', 'Custody', 'did:hanzo', 'Attestation', 'Sovereign L1'],
+    },
+    {
+      id: 'hip-confidential-tier',
+      title: 'The Confidential Tier',
+      subtitle: 'Evidence, Verification, and Settlement for Inference on Hardware Hanzo Does Not Own (HIP-1475)',
+      abstract: 'Defines the contract governing confidential inference served on third-party operator hardware: what evidence an operator produces, what a verifier checks before admitting it, what settlement pays against, and where hardware attestation ceases to be a proof. Resolves three open specification boundaries: fixing the 64-byte hardware report caller field and routing per-request receipts through an embedded receipt key; deriving assurance levels strictly from verified hardware reports rather than host self-claims (explicitly separating CPU-only protection around passthrough GPUs); and mandating a canonical conformance table classifying inherited versus cryptographic guarantees.',
+      pillar: 'hardware-tee',
+      hips: ['HIP-1475', 'HIP-0027', 'HIP-0095', 'HIP-0096', 'HIP-0901', 'HIP-1325'],
+      series: 'Attested Compute & Identity',
+      pages: 18,
+      pdfUrl: '/pdfs/hip-confidential-tier.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hip-confidential-tier/hip-confidential-tier.tex',
+      githubUrl: 'https://github.com/hanzoai/hips',
+      date: '2026-09-05',
+      authors: ['Hanzo AI Research'],
+      tags: ['Confidential Compute', 'TEE', 'SEV-SNP', 'TDX', 'Attestation'],
+      relatedLinks: [
+        { label: 'Companion analysis: Attested Inference on Operator Hardware', url: '/attestation/' },
+        { label: 'Paired ledger: Compute Settlement (HIP-0096)', url: '/hip-compute-settlement/' },
+      ],
+    },
+    {
+      id: 'hip-measured-boot',
+      title: 'Measured Boot: What a Machine Is, Stated as a Number',
+      subtitle: 'Extend-Only SHA-384 Measurement Registers and Hardware Attestation Binding for MicroVMs',
+      abstract: 'Specifies how a Hanzo microVM launch and workload are reduced to two deterministic SHA-384 numbers via an ordered event log folded with Intel TDX\'s exact runtime measurement register (RTMR) extend rule. Three encoding properties are load-bearing: event names enter their own digest to prevent cross-event replay, register folding commits to order, and only image content—never host filesystem paths—is hashed so measurements reproduce identically across machines. Explicitly bounds host-computed measurements as claims rather than evidence until bound into a hardware-signed attestation report, and documents implemented versus unexercised hardware paths.',
+      pillar: 'hardware-tee',
+      hips: ['HIP-0005', 'HIP-0027'],
+      series: 'Attested Compute & Identity',
+      pages: 10,
+      pdfUrl: '/pdfs/hip-measured-boot.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hip-measured-boot/hip-measured-boot.tex',
+      githubUrl: 'https://github.com/hanzoai/hips',
+      date: '2026-09-06',
+      authors: ['Hanzo AI Research'],
+      tags: ['Measured Boot', 'SHA-384', 'MicroVMs', 'RTMR', 'Attestation'],
+    },
+    {
+      id: 'attestation',
+      title: 'Attested Inference on Operator Hardware',
+      subtitle: 'What Confidential Computing Establishes for a Third-Party AI Operator, What the Settlement Commitment Adds, and What Remains Unsolved',
+      abstract: 'Analyzes confidential computing (AMD SEV-SNP, Intel TDX, and NVIDIA confidential GPU mode) for automated payment of third-party AI inference operators. Demonstrates that hardware attestation proves initial launch state on genuine silicon and model commitments prove weight membership, yet neither alone proves that the advertised model executed the billed multiplication—execution integrity is inherited from a chain of hardware, firmware, and software assumptions that fail silently if any link breaks. Classifies every guarantee as cryptographic, hardware-trust, economic, or open, shows how exact-arithmetic checks and sampled audits compose with TEEs, and reports observed gaps in verifier-to-settlement wiring.',
+      pillar: 'hardware-tee',
+      hips: ['HIP-1475', 'HIP-0095', 'HIP-0096', 'HIP-0901', 'HIP-1325'],
+      series: 'Attested Compute & Identity',
+      pages: 19,
+      pdfUrl: '/pdfs/attestation.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/attestation/attestation.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-09-05',
+      authors: ['Hanzo AI Research'],
+      tags: ['Attestation', 'TEE', 'Confidential Compute', 'SEV-SNP', 'TDX'],
+      relatedLinks: [
+        { label: 'Normative spec: The Confidential Tier (HIP-1475)', url: '/hip-confidential-tier/' },
+      ],
+    },
+
+    // =========================================================================
+    // Wave 1: Cognitive Memory, Columnar Retrieval & Analytics Gems
+    // =========================================================================
+    {
+      id: 'hanzo-temporal-assertion-graph',
+      title: 'A Temporal Assertion Graph',
+      subtitle: 'Valid-Time and Transaction-Time Reads, Schema as Assertions, and Erasure in an Append-Only Store',
+      abstract: 'Hanzo Cloud\'s /v1/graph stores an organization\'s entities, relations, and schema declarations in a single append-only table of bitemporal assertions carrying valid-time intervals (at, until) and server-derived transaction-time (knowable) instants. Retractions are assertions and the only deletion is verifiable data-subject erasure refused under litigation hold. We state the bitemporal resolution algebra and prove transaction-time immutability, describe bitemporal diffs, confidence-weighted shortest paths, deterministic Louvain communities, and citation-enforced map-reduce answers. On CronQuestions, the store matches the dictionary ceiling (100% Hits@1 across covered questions) regardless of filing order while surfacing two subtle defects in earlier single-instant reads.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-1198', 'HIP-1261'],
+      series: 'Agent Memory',
+      pages: 23,
+      pdfUrl: '/pdfs/hanzo-temporal-assertion-graph.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-temporal-assertion-graph/hanzo-temporal-assertion-graph.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-09-22',
+      authors: ['Hanzo AI Research'],
+      tags: ['Bitemporal', 'Knowledge Graph', 'Memory', 'CronQuestions', 'Erasure'],
+    },
+    {
+      id: 'hanzo-sparse-basis-routing',
+      title: 'Sparse-Basis Inverted Indexes and Part-Level Routing for Retrieval over Column Stores',
+      subtitle: 'A Design, Its Prior Art, and a Protocol for Measuring How Retrieval Cost Grows with Corpus Size',
+      abstract: 'Presents a retrieval architecture for merge-based column stores whose rows carry heterogeneous sparse representations—words, entities, code symbols, learned concepts, relations, and structural motifs—alongside dense embeddings. Combines a granule-aligned weighted inverted index under block-max top-k pruning with mergeable MergeTree part-level routing summaries (centroids, covering radii, per-basis weight maxima, and counting statistics) that prune parts before any per-part approximate nearest-neighbor graph runs. Clearly separates established prior art from the proposed part-lifecycle synthesis and specifies an empirical scaling protocol fitting C(N) = aN^α against upstream ClickHouse.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-0526'],
+      series: 'Agent Memory',
+      pages: 19,
+      pdfUrl: '/pdfs/hanzo-sparse-basis-routing.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-sparse-basis-routing/hanzo-sparse-basis-routing.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-09-22',
+      authors: ['Hanzo AI Research'],
+      tags: ['Retrieval', 'Sparse Indexes', 'Column Stores', 'Routing', 'MergeTree'],
+    },
+    {
+      id: 'hanzo-datastore',
+      title: 'Datastore: Profile-Guided, Post-Link, and Transport Optimization of a Columnar Analytics Engine',
+      subtitle: 'ThinLTO, AArch64 BOLT Lowering, and ZAP Promise Pipelining for Multi-Tenant Analytical Storage',
+      abstract: 'Presents Datastore, Hanzo\'s Apache-2.0 fork of ClickHouse re-engineered for leaner memory, smaller binaries, and lower transport overhead. Applying PGO, ThinLTO, and LLVM BOLT cuts steady-state resident memory to 49–53 MB versus ~116 MB upstream while matching or exceeding aggregation and filter throughput. Traces a persistent AArch64 BOLT failure to default-enabled XRay sled relocations (R_AARCH64_PREL64), unblocking post-link layout optimization while shrinking binary size from 945 MB to 648 MB. Replacing gRPC/ArrowFlight with opaque columnar payloads over ZAP with promise pipelining flattens chained request latency (63× at depth 64) with flat RSS from 10 to 10,000 concurrent connections.',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0120', 'HIP-1405'],
+      series: 'Data Plane',
+      pages: 15,
+      pdfUrl: '/pdfs/hanzo-datastore.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-datastore/hanzo-datastore.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-06-20',
+      authors: ['Hanzo AI Research'],
+      tags: ['Datastore', 'ClickHouse', 'PGO', 'BOLT', 'ZAP', 'Columnar Analytics'],
+    },
+    {
+      id: 'hanzo-proof-of-ai',
+      title: 'Proof of AI',
+      subtitle: 'Native Execution Proofs and the Hamiltonian Market Maker for Verified Compute',
+      abstract: 'Unifies verifiable AI execution and decentralized compute pricing at a single seam: the proven-compute unit (PCU). Part I presents Proof of AI (PoAI), emitting Freivalds\' O(n²) verification proofs over prime field F_p (p = 2^61 − 1) directly from exact int8 integer matrix-multiply accumulators inside the Hanzo engine—achieving bit-exact cross-backend zero false-reject and information-theoretic post-quantum soundness across inference, embedding, and training graphs. Part II develops the Hamiltonian Market Maker (HMM), modeling trades as canonical flows on a conserved Hamiltonian level set and proving path-independence, bounded round-trip cost, bounded market-maker subsidy (recovering LMSR and constant-product AMMs as special cases), and monotone price–supply laws.',
+      pillar: 'consensus-protocols',
+      hips: ['HIP-0901', 'HIP-0008', 'HIP-0096'],
+      series: 'Proof of AI & Settlement',
+      pages: 22,
+      pdfUrl: '/pdfs/hanzo-proof-of-ai.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-proof-of-ai/hanzo-proof-of-ai.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-06-24',
+      authors: ['Hanzo AI Research'],
+      tags: ['Proof of AI', 'Freivalds', 'HMM', 'Post-Quantum', 'Verifiable Compute'],
+    },
+
+    // =========================================================================
+    // Cognitive Architectures: Jin, Kai, Enso, Router & Memory (Tier 0)
+    // =========================================================================
     {
       id: 'hanzo-jin',
       title: 'Jin 2: Predictive Latent World-Model State and Bounded One-Step Dynamics',
       subtitle: 'Architecture, Regularization Ablations, and Measured Integration Across Enso, Kai, Zen, and Sekai',
       abstract: 'Jin 2 advances Hanzo\'s predictive latent world-model lineage from Jin 1 (2023–2025 I-JEPA / Saccade-JEPA prototypes) into a deployed, fail-closed, SHA-256-verified native Rust candidate ranker pairing frozen encoders with learned modality projections and a linear action-conditioned residual predictor. Synthesizing VICReg, I-JEPA, SIGReg, V-JEPA 2.1, Platonic JEPA, Short Hops Long Plans, and Preplay, Jin 2 trains 38,496 parameters in 17.0 s on CPU over 1,754 real provenance-grouped Hanzo tool transitions (156 sessions, zero-overlap train/dev/test), achieving dyn/pers = 0.2457, dyn/zero = 0.4302, dyn/shuf = 0.3590, min effective rank 3.92, and 9/9 Python–Rust parity checks within 8.34e-7 (while showing SIGReg-style sliced-Gaussian collapses to rank 1.18). On 20 held-out unseen 4-way transitions (17 unseen sessions, 25% chance), standalone native Rust jin rank scores 14/20 (70.0%) Top-1 and 18/20 (90.0%) Top-2, lifts live Zen 7 (temp=0) from 17/20 (85.0%) to 19/20 (95.0%, +10.0 pp, 0 regressions across all 6 wrong Jin Top-1 hints), integrates with live Kai 2 (20/20 valid typed responses, 90.0%, 1 conservative __jin_abstain__), and validates 20/20 Enso 2 advice envelopes with fail-closed scope_mismatch.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-1334'],
+      series: 'Cognitive Stack',
+      pages: 12,
       pdfUrl: '/pdfs/hanzo-jin.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/jin/jin.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -132,6 +484,10 @@ export const siteConfig: SiteConfig = {
       title: 'Kai 2: Second-Generation Typed Decision Intelligence',
       subtitle: 'Abstention Semantics, Embedded Native Runtime, IAM-Only Auth, and Jin 2 Latent Evidence Integration',
       abstract: 'Kai 2 advances Hanzo\'s typed decision plane over POST /v1/decisions (choice, score, noul) under deterministic Nio policy authority, introducing first-class abstention semantics (including the conservative __jin_abstain__ sentinel), an embedded in-process C ABI host runtime inside hanzod and hanzo-engine, strict Hanzo IAM-only authentication eliminating static admin tokens, and a clean private-weights / public-SDK split (hanzoai/kai). On live end-to-end Jin 2 integration over 20 held-out unseen agent transitions (17 unseen sessions, 4-way real distractors), Kai 2 returns 20/20 valid typed payloads, sustains 18/20 (90.0%) accuracy across baseline and Jin 2 evidence paths, and exercises 1 conservative __jin_abstain__ with zero wire-contract failures. Full paired 12-suite comparative sweeps against Kai 1 remain pending and are marked explicitly.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-1332'],
+      series: 'Kai Decision Intelligence',
+      pages: 6,
       pdfUrl: '/pdfs/kai2.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/kai2/kai2.tex',
       githubUrl: 'https://github.com/hanzoai/kai',
@@ -141,7 +497,7 @@ export const siteConfig: SiteConfig = {
       relatedLinks: [
         { label: 'Hanzo Kai Overview', url: 'https://hanzo.ai/kai' },
         { label: 'Kai Public SDK & Recipes', url: 'https://github.com/hanzoai/kai' },
-        { label: 'Kai 1 Results Paper', url: '/kai' },
+        { label: 'Kai 1 Results Paper', url: '/kai/' },
       ],
     },
     {
@@ -149,6 +505,10 @@ export const siteConfig: SiteConfig = {
       title: 'Kai: Typed Decisions under Deterministic Policy',
       subtitle: 'Results of a Decision Model and the Policy That Authorizes Its Actions',
       abstract: 'Kai 1 is a decision model over explicit evidence returning calibrated probabilities over declared choices, binary predicates, and ordinal scores with zero prose generation, paired with deterministic Nio policy authority. Served on CPUs at api.hanzo.ai with cross-family agreement to 2e-5, Kai averages 0.857 across a frozen 12-suite harness against 0.780 for Jev and 0.675 for Laya, scales from 4 to 150 options, reads 31K-token long-context states at 0.73–0.80, and grounds 99.94% of 14,832 sealed scenes while escalating every uncounted-harm scene to a human. Reports plainly where Kai trails.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-1332'],
+      series: 'Kai Decision Intelligence',
+      pages: 10,
       pdfUrl: '/pdfs/kai.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/kai/kai.tex',
       githubUrl: 'https://github.com/hanzoai/kai',
@@ -156,7 +516,7 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research'],
       tags: ['Kai 1', 'Decision Intelligence', 'Calibration', 'Policy Verification', 'Benchmarks'],
       relatedLinks: [
-        { label: 'Kai 2 White Paper', url: '/kai2' },
+        { label: 'Kai 2 White Paper', url: '/kai2/' },
         { label: 'Kai Public SDK', url: 'https://github.com/hanzoai/kai' },
       ],
     },
@@ -165,6 +525,10 @@ export const siteConfig: SiteConfig = {
       title: 'Enso 2: Learned Per-Request Routing to Frontier Intelligence, and Enso Ultra\'s Training-Free Fan-Out Synthesis',
       subtitle: 'One /v1 Policy Over Frontier and Local Arms With Per-Request Cost Metering (Enso 1 → Enso 2 → Enso 3 Research Target)',
       abstract: 'No single frontier model leads every benchmark. Enso 2 (July–December 2026) is Hanzo\'s proprietary API-served adaptive routing and inference control plane (no Enso weights released), evolving from the proprietary Enso 1 masked-diffusion lineage (early 2026) and framing Enso 3 strictly as a research target for unbounded recursive self-improvement and continual editable intelligence. enso (enso-auto) scores each arm via a learned bilinear utility x^T W p under hard SLO ceilings with online per-user LinUCB adaptation, while enso-ultra dispatches top-N arms in parallel and fuses answers with a deliberate training-free synthesizer so onboarding a new model is a data row, not an RL retrain. On enso-bench GPQA Diamond under one gateway and meter, Enso 2 scores 92.9% at $11.1 per 1,000 tasks—matching the strongest single arm at roughly one-fifth the metered cost of premium reasoning arms—and achieves 68.4% average cost savings (94.8% composite quality) across 50,000 multi-domain router requests, while reporting plainly where routing trails and preserving earlier disagreements verbatim.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-0004'],
+      series: 'Cognitive Stack',
+      pages: 13,
       pdfUrl: '/pdfs/enso.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/enso/main.tex',
       githubUrl: 'https://github.com/hanzoai/enso',
@@ -175,14 +539,22 @@ export const siteConfig: SiteConfig = {
         { label: 'Enso 2 Benchmarks', url: 'https://hanzo.ai/benchmarks#enso' },
         { label: 'Enso 2 Repo & Model Card', url: 'https://github.com/hanzoai/enso' },
         { label: 'Hanzo Blog', url: 'https://hanzo.blog' },
-        { label: 'Companion: Hanzo Router', url: '/hanzo-router' },
+        { label: 'Companion: Hanzo Router', url: '/hanzo-router/' },
       ],
     },
+
+    // =========================================================================
+    // Foundation Models & Zen Family (Tier 0)
+    // =========================================================================
     {
       id: 'zen7',
       title: 'Zen 7 (35B-A3B) and learning during use',
       subtitle: 'Fast weights, sparse attention and runtime recurrence',
       abstract: 'What survives a context reset? We trace the relationship between fast-weight memory, the Transformer and test-time training, then examine which parts of Zen 7 change within a sequence, across tasks and between releases. On a 1,214-question suite, the 8-bit configuration answered 56 more questions correctly than a BF16 Qwen4-Unbound reference. The paper separates this comparison from a proposed test of whether a smaller model can learn enough from feedback to overtake a larger frozen one.',
+      pillar: 'foundation-models',
+      hips: ['HIP-0300'],
+      series: 'Zen Family',
+      pages: 10,
       pdfUrl: '/pdfs/zen7.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zen7_whitepaper.tex',
       githubUrl: 'https://huggingface.co/zenlm',
@@ -199,6 +571,10 @@ export const siteConfig: SiteConfig = {
       title: 'Zen 6: Hybrid Attention-State-Space Architecture, Nano Edge Inference, and Cyber Specialization',
       subtitle: 'Hadamard-Rotated 1.58-Bit Ternary Checkpoints (2B/4B/9B/27B) and Deterministic Oracle-RL Cyber Defense',
       abstract: 'Synthesizes the sixth-generation Zen 6 open-weight family across its Apache-2.0 hybrid 3:1 Gated-DeltaNet + GQA ternary checkpoints (Zen 6 Nano 2B/4B/9B and Zen 6 27B across 21 Hugging Face repositories) and the Zen 6 Cyber enclave specialization track (1T-param MoE flagship, 27B Cyber-Edge, and Cyber-Coder trained against deterministic proof, patch, and scope oracles paired with Kai and OpenCyber). Hybrid Muon + AdamW STE-QAT converges CE across 4B/9B/27B while mutating only 0.394%–1.022% of ternary trits, and live NVIDIA GB10 CUDA execution of zen6-nano-4b-PQ2_0-MTP-Q8_0.gguf in Hanzo Engine completes a warm 20-turn developer-agent session in 38.19 s (2.79 ms grounded edit ITL, 49.2% draft acceptance, 1.96× faster than unguarded MTP).',
+      pillar: 'foundation-models',
+      hips: [],
+      series: 'Zen Family',
+      pages: 5,
       pdfUrl: '/pdfs/zen6.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zen6_whitepaper.tex',
       githubUrl: 'https://huggingface.co/zenlm',
@@ -206,7 +582,7 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research', 'Zen LM'],
       tags: ['Zen 6', 'Ternary QAT', 'Hybrid Attention', 'Cyber', 'Open Weights'],
       relatedLinks: [
-        { label: 'Zen 6 Ternary QAT Paper', url: '/zen6-ternary-qat' },
+        { label: 'Zen 6 Ternary QAT Paper', url: '/zen6-ternary-qat/' },
         { label: 'Zen LM Hugging Face Collection', url: 'https://huggingface.co/zenlm' },
       ],
     },
@@ -214,7 +590,11 @@ export const siteConfig: SiteConfig = {
       id: 'zen5',
       title: 'Zen 5: Reasoning-Native Frontier MoE and Coding Specialists (zen5.8, zen5.8-coder)',
       subtitle: 'Generational Architecture Record Bridging Zen 4 to Zen 6',
-      abstract: 'Documents the fifth-generation Zen 5 reasoning-native MoE and agentic coding line (zen5, zen5.8, zen5.8-coder) bridging Zen 4 to Zen 6 and Zen 7. Standardizes structured <think> deliberation, multi-turn HIP-0300 MCP tool fluency, and long-context repository reasoning over sparse MoE backbones. Maintained strictly as an honest architectural and generational lineage record with zero fabricated retrospective benchmark scores.',
+      abstract: 'Documents the fifth-generation Zen 5 reasoning-native MoE and agentic coding line (zen5, zen5.8, zen5.8-coder) bridging Zen 4 to Zen 6 and Zen 7. Standardizes structured <think> deliberation, multi-turn HIP-0300 MCP tool fluency, and long-context repository reasoning over sparse MoE backbones. Maintained strictly as an architectural and generational lineage record with zero fabricated retrospective benchmark scores.',
+      pillar: 'foundation-models',
+      hips: ['HIP-0300'],
+      series: 'Zen Family',
+      pages: 4,
       pdfUrl: '/pdfs/zen5.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zen5_whitepaper.tex',
       githubUrl: 'https://huggingface.co/zenlm',
@@ -230,6 +610,10 @@ export const siteConfig: SiteConfig = {
       title: 'Adaptive Speculative Decoding, Sub-Millisecond Tokenization, and Hot-Path Inference Systems in Hanzo Engine',
       subtitle: 'O(1) Suffix Automata, SA_SPEC Draft Bypass, GuardedDraft Cooldown, Pure-Rust BPE, SIMD Vision, and HKV1 KV Fabric',
       abstract: 'We present native Rust hot-path inference systems shipped in Hanzo Engine (commit 36cd0bb3c) and Hanzo ML (commit c9bee7434): an incremental O(1) SuffixAutomaton tracking most-recent context occurrences via lockstep 2-gram intersection (26.8x-34.8x faster misses across 1K-16K contexts); SA_SPEC neural draft bypass paired with an EWMA GuardedDraft cooldown controller that preserves unconditional target-model verification and fixes CUDA top_k=1 argmax routing plus nonzero layout.start_offset() verification slicing; a clean-room pure-Rust hanzo-tokenizer crate with packed 2-bit Unicode class tables and self-bypassing PromptTokenCache (35.0x-101.9x faster than HF tokenizers 0.21.4 on 32.8 KiB inputs with 100% token-ID parity); SIMD vision preprocessing in hanzo-vision (3.21x-3.23x speedup); cached minijinja environments (1.36x); and epoch-fenced HKV1 KV block transport in hanzo-kv-fabric. On a warm 20-turn developer-agent conversation using zen6-nano-4b-PQ2_0-MTP-Q8_0.gguf on NVIDIA GB10 CUDA, full adaptive speculation lifts draft acceptance from 21.3% to 49.2%, lowers grounded edit inter-token latency from 27.57 ms to 2.79 ms (2.59 ms standalone lookup), and reduces total wall-clock time to 38.19 s (1.96x faster than unguarded MTP and 1.72x faster than uncached decode).',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0043'],
+      series: 'Hanzo Engine',
+      pages: 9,
       pdfUrl: '/pdfs/hanzo-adaptive-hotpath.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-adaptive-hotpath/hanzo-adaptive-hotpath.tex',
       githubUrl: 'https://github.com/hanzoai/engine',
@@ -247,6 +631,10 @@ export const siteConfig: SiteConfig = {
       title: 'Zen 6 Nano and Zen 6: Hadamard-Rotated 1.58-Bit Ternary Post-Training and Multi-Runtime Open Weights',
       subtitle: 'Hybrid 3:1 Gated-DeltaNet and GQA Architecture Across 2B, 4B, 9B, and 27B Open-Weight Releases',
       abstract: 'We introduce the Zen 6 Nano (2B, 4B, 9B) and Zen 6 (27B) Apache-2.0 open-weight ternary language and multimodal models published across 21 public repositories in the hanzoai and zenlm namespaces. Applying Straight-Through Estimator quantization-aware post-training with a hybrid Muon and AdamW optimizer directly in block Sylvester-Walsh-Hadamard ternary space converges the cross-entropy objective on 4B (3.5585 to 0.2411), 9B (3.5268 to 0.1026), and 27B (2.3220 to 0.9597) checkpoints while mutating only 0.394%-1.022% of discrete ternary trits. Models ship across PTQ1_0 (1.750 bpw), PQ2_0 (2.125 bpw), Q2_0 (2.250 bpw), and MLX-2bit codecs alongside vision projectors and MTP/DFlash2 speculative draft heads.',
+      pillar: 'foundation-models',
+      hips: [],
+      series: 'Zen Family',
+      pages: 5,
       pdfUrl: '/pdfs/zen6-ternary-qat.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen6-ternary-qat/zen6-ternary-qat.tex',
       githubUrl: 'https://huggingface.co/zenlm',
@@ -263,6 +651,10 @@ export const siteConfig: SiteConfig = {
       title: 'Kai: Calibrated Discrete Decision Intelligence for Autonomous Agent Loops',
       subtitle: 'Factorized Discrete Choice, Calibrated Distributions, and Deterministic Policy Governance',
       abstract: 'Autonomous agent loops spend substantial compute evaluating discrete, bounded choices: tool dispatch, intent routing, and policy safety checks. Kai decouples bounded judgment from open-ended text synthesis, emitting temperature-calibrated probability distributions across typed candidate sets (choice, noul, and ordinal score) via a factorized cross-attention reader. On the frozen 12-suite decision harness (2c74e2d), kai-1 achieves 0.857 mean accuracy vs 0.780 for Jev 1.13 (leading on 11 of 12 suites) and 0.093 mean ECE vs 0.139, while composing with Nio for deterministic provenance and policy verification.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-1332'],
+      series: 'Kai Decision Intelligence',
+      pages: 5,
       pdfUrl: '/pdfs/kai-decision-model.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/kai-decision-model/kai-decision-model.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -279,6 +671,10 @@ export const siteConfig: SiteConfig = {
       title: 'Linkage, Not Similarity',
       subtitle: 'What long-term agent memory has to retrieve, and how it is measured',
       abstract: 'Vector similarity retrieves what sounds related; long-term memory has to retrieve what is connected. On LoCoMo a cosine index recovers every annotated turn for only 22.7% of multi-hop questions at k=20 while recovering at least one for 80.1% — the signature of a linkage failure that a better embedding does not fix. An index of atomic facts, each citing the turn it came from, plus two structural bonuses, raises complete evidence to 36.2% with nothing learned and under a millisecond per query. On MemoryAgentBench FactConsolidation the typed search scores 98.3 single-hop and 84.5 multi-hop pooled with no reader at all, against CAR\'s 94.8 / 51.5 with gpt-4o and Naive Brain\'s published 91 / 57 on a matched gpt-4o-mini backbone. Every figure carries a declared dev/test split, a frozen commit, bootstrap intervals, and its own chance floor; the ablations include two plausible additions that make the result worse.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-0522', 'HIP-1488'],
+      series: 'Agent Memory',
+      pages: 14,
       pdfUrl: '/pdfs/hanzo-context-memory.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-context-memory.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -295,6 +691,10 @@ export const siteConfig: SiteConfig = {
       title: 'Hanzo AI Chain (AIVM)',
       subtitle: 'Useful-Work Mining, the Native AI Coin, and Post-Quantum Omnichain Settlement',
       abstract: 'The canonical Proof-of-AI architecture: a real workload is admitted before mining, any conforming CPU or GPU executes its deterministic integer profile, and A-Chain alone validates the canonical transcript, consumes the global work nullifier, and authorizes AI. Z-Chain compresses finalized receipts through P3Q while Lux Quasar supplies post-quantum finality; destination chains consume receipts and never become mining authorities.',
+      pillar: 'consensus-protocols',
+      hips: ['HIP-0001', 'HIP-0901', 'HIP-1479'],
+      series: 'Proof of AI & Settlement',
+      pages: 19,
       pdfUrl: '/pdfs/hanzo-ai-chain.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-ai-chain/hanzo-ai-chain.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -306,12 +706,14 @@ export const siteConfig: SiteConfig = {
         { label: 'Hanzo Network', url: 'https://hanzo.network' },
       ],
     },
-    // --- Sovereign AI, Security & Infrastructure ---
     {
       id: 'hanzo-cloud-economics',
       title: 'Cloud Economics of a Sovereign OSS Stack',
       subtitle: 'A Regulated Capital-Markets Migration Case Study',
       abstract: 'Cut cloud spend ~90% — from ~$35K/mo to ~$3.5K/mo (~$380,000/yr) — migrating a regulated capital-markets platform off a sprawling public-cloud footprint (200+ microservices, 185 projects on GCP) onto a consolidated, self-hostable open-source stack on owned hardware. Decomposes where the savings come from (no metered model markup, no hyperscaler margin, efficient transport, consolidation) and shows the same mechanism applies to any organization carrying a metered-API plus hyperscaler-sprawl cost structure.',
+      pillar: 'economics-markets',
+      hips: ['HIP-0001'],
+      pages: 5,
       pdfUrl: '/pdfs/hanzo-cloud-economics.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/defense/hanzo-cloud-economics.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -319,13 +721,15 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research'],
       tags: ['Sovereign AI', 'Cloud Economics', 'Sovereign Stack', 'OSS'],
     },
-
-    // --- Engine / AI Infrastructure (measured, on-device) ---
     {
       id: 'hanzo-native-stack-thesis',
       title: 'One Native Stack for Private, Continuously-Learning AI',
       subtitle: 'Inference at the Bandwidth Wall, On-Device QLoRA, One Engine',
       abstract: 'A synthesis paper: train and serve collapse into a single Rust engine with one tensor type, one quantization core, and one device backend — eliminating the format-break tax of training in PyTorch, exporting to GGUF/ONNX, and serving on a third engine. Formalizes a unified bandwidth-budget theorem and QLoRA bit-exactness, with every claim sourced to a measured ROCm campaign on consumer hardware. Scrupulously scoped: claims no speed win over NVIDIA and no zero-leakage guarantee.',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0043'],
+      series: 'Native Stack',
+      pages: 9,
       pdfUrl: '/pdfs/hanzo-native-stack-thesis.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-native-stack-thesis.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -338,6 +742,10 @@ export const siteConfig: SiteConfig = {
       title: 'Native ROCm Inference on a Consumer RDNA3.5 APU',
       subtitle: 'Reaching llama.cpp Decode Parity via a Unified 1-bit-to-Full Quant Core',
       abstract: 'A measurement-driven engineering campaign that took native-ROCm LLM inference on a consumer AMD Ryzen AI Max+ 395 "Strix Halo" (Radeon 8060S, gfx1151) from the slowest of five backends to decode parity (0.98×) and 0.86× prefill versus llama.cpp on the same GPU. A lane-strided decode kernel reaches 245.8 GB/s — 97% of the memory-bandwidth wall. Documents negative results in detail and derives the physical ~25 tok/s ceiling that bounds both engines.',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0043'],
+      series: 'Hanzo Engine',
+      pages: 10,
       pdfUrl: '/pdfs/hanzo-rocm-inference.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-rocm-inference.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -350,6 +758,10 @@ export const siteConfig: SiteConfig = {
       title: 'Edge LLM Inference Across Commodity Accelerators',
       subtitle: 'Measured AMD, NVIDIA, and Apple Performance',
       abstract: 'Measured single-GPU inference for one 8B dense transformer at Q8_0 across three commodity edge accelerators — AMD "Strix Halo", NVIDIA GB10 "Grace Blackwell", and Apple M4 Max — comparing the Hanzo engine to llama.cpp on identical model and metric. Two findings: decode parity on all three backends, and the fastest box flips by workload (NVIDIA wins prefill, Apple wins decode ~2.5×). Includes a full reproducibility appendix with exact hardware, commands, and git SHA.',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0043'],
+      series: 'Hanzo Engine',
+      pages: 6,
       pdfUrl: '/pdfs/hanzo-cross-backend-inference.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-cross-backend-inference.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -365,6 +777,10 @@ export const siteConfig: SiteConfig = {
       title: 'Native Training in the Hanzo Engine',
       subtitle: 'One Engine, One Quant Format, One Backend',
       abstract: 'The architecture for training language models natively inside the Hanzo Rust inference stack, eliminating the conversion boundary between a Python training stack and a separate serving engine. Shows the QLoRA primitive already exists in the engine\'s reverse-mode autograd, and formalizes QLoRA parameter/memory accounting plus additive LoRA-soup composition. Unusually candid: an entire section names the stack\'s own non-functional stubs to replace.',
+      pillar: 'foundation-models',
+      hips: ['HIP-0019'],
+      series: 'Native Stack',
+      pages: 10,
       pdfUrl: '/pdfs/hanzo-native-training.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-native-training.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -376,7 +792,11 @@ export const siteConfig: SiteConfig = {
       id: 'hanzo-continuous-learning-privacy',
       title: 'Continuously-Learning Private AI',
       subtitle: 'Self-Improvement and Privacy in the Hanzo Native Stack',
-      abstract: 'A private continuously-learning model as three loops: an inference loop that serves and captures its own interactions, a curation loop that filters/redacts/de-duplicates into safe training data, and a training loop that folds it back into cheap swappable adapters. Formalizes a privacy invariant (no PII token enters the training set under a sound gate) and bounded-forgetting (frozen base → zero base drift), and is honest about model-collapse and delta-leakage failure modes and which components are still research.',
+      abstract: 'A private continuously-learning model as three loops: an inference loop that serves and captures its own interactions, a curation loop that filters/redacts/de-duplicates into safe training data, and a training loop that folds it back into cheap swappable adapters. Formalizes a privacy invariant (no PII token enters the training set under a sound gate) and bounded-forgetting (frozen base → zero base drift), and documents model-collapse and delta-leakage failure modes alongside which components remain research.',
+      pillar: 'foundation-models',
+      hips: ['HIP-0006'],
+      series: 'Native Stack',
+      pages: 10,
       pdfUrl: '/pdfs/hanzo-continuous-learning-privacy.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-continuous-learning-privacy.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -388,7 +808,10 @@ export const siteConfig: SiteConfig = {
       id: 'hanzo-platform-infra-desktop',
       title: 'Economical Serving and the hanzo.ai Platform',
       subtitle: 'A Bandwidth-Optimal Unified Train-and-Serve Runtime',
-      abstract: 'The serving economics, platform architecture, and on-device thesis that follow from a native Rust train-and-inference engine whose decode kernel runs at the memory-bandwidth wall. Derives a cost law (tokens/$/s ∝ B / (q·N_active)) showing quantization — not bigger accelerators — is the primary cost lever, and proves paged-attention tenant concurrency and a structural egress bound (raw data never crosses the wire). Honestly marks train/personalize/federate as stub/roadmap.',
+      abstract: 'The serving economics, platform architecture, and on-device thesis that follow from a native Rust train-and-inference engine whose decode kernel runs at the memory-bandwidth wall. Derives a cost law (tokens/$/s ∝ B / (q·N_active)) showing quantization — not bigger accelerators — is the primary cost lever, and proves paged-attention tenant concurrency and a structural egress bound (raw data never crosses the wire). Explicitly marks train/personalize/federate as stub/roadmap.',
+      pillar: 'cloud-systems',
+      hips: ['HIP-0014'],
+      pages: 9,
       pdfUrl: '/pdfs/hanzo-platform-infra-desktop.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-platform-infra-desktop.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -396,12 +819,14 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research'],
       tags: ['Engine', 'Economics', 'Platform', 'On-Device'],
     },
-
     {
       id: 'hanzo-unified-tenant-cloud',
       title: 'The Unified Sovereign-Tenant Cloud',
       subtitle: 'Linear Shared-Nothing Scaling via Per-Tenant SQLite and In-Process Composition',
       abstract: 'The measured memory-and-scaling case for running an entire multi-tenant cloud as one Go binary — 56 in-process subsystems over shared-nothing storage, where every tenant is its own post-quantum-encrypted SQLite file and writes shard embarrassingly with no global lock. Measured through the production open path: an actively-served tenant costs ≈0.25 MB of RAM and an idle tenant essentially zero, so memory scales with concurrency, not registrations — one billion registered tenants at 1% peak concurrency fits ≈20 commodity 128 GB nodes. Measures the shared-Postgres microservice-mesh alternative at 11–32× the memory footprint, and is explicit about writer-pinning failover, hot-tenant skew, and cross-tenant query limits.',
+      pillar: 'cloud-systems',
+      hips: ['HIP-0001', 'HIP-0005', 'HIP-0106', 'HIP-0107', 'HIP-0302'],
+      pages: 12,
       pdfUrl: '/pdfs/hanzo-unified-tenant-cloud.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-unified-tenant-cloud.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -409,13 +834,15 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research'],
       tags: ['Cloud', 'Multi-Tenancy', 'SQLite', 'Benchmarks'],
     },
-
-    // --- One Source, Every Backend (kernel-DSL campaign) ---
     {
       id: 'refutation-driven-perf',
       title: 'Refutation-Driven Performance Engineering',
       subtitle: 'An Empirical Study of a Multi-Week GPU Kernel Campaign',
-      abstract: 'An N=1 observational study of a multi-week campaign to close the llama.cpp inference gap on three accelerators (AMD gfx1151 RDNA3.5, NVIDIA GB10 Blackwell, Apple M4 Max) inside a one-source GPU kernel DSL. The primary artifact is not a kernel but a refutation log: twenty-five numbered hypotheses, most plausible, each killed by a cheap decisive experiment. Reports a Vulkan-prefill win ladder (212→1734 tok/s, 8.2× of the gap closed in one ~36-hour cadence), a CUDA decode gap closed to parity by a single model-eligibility entry with zero kernel work, and an instrument fix that collapsed prefill benchmark noise from ±42% to ±0.8% (52×). Formalizes three recurring algorithms — a multi-fidelity Gate Ladder, a decisive-experiment selection rule, and refutation-log-as-prior — and a measurement doctrine of same-run, sustained-only ratios. Honest about standing: two wins, one parity, three open gaps.',
+      abstract: 'An N=1 observational study of a multi-week campaign to close the llama.cpp inference gap on three accelerators (AMD gfx1151 RDNA3.5, NVIDIA GB10 Blackwell, Apple M4 Max) inside a one-source GPU kernel DSL. The primary artifact is not a kernel but a refutation log: twenty-five numbered hypotheses, most plausible, each killed by a cheap decisive experiment. Reports a Vulkan-prefill win ladder (212→1734 tok/s, 8.2× of the gap closed in one ~36-hour cadence), a CUDA decode gap closed to parity by a single model-eligibility entry with zero kernel work, and an instrument fix that collapsed prefill benchmark noise from ±42% to ±0.8% (52×). Formalizes three recurring algorithms — a multi-fidelity Gate Ladder, a decisive-experiment selection rule, and refutation-log-as-prior — and a measurement doctrine of same-run, sustained-only ratios. Reports standing plainly: two wins, one parity, three open gaps.',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0019', 'HIP-0043'],
+      series: 'One Source, Every Backend',
+      pages: 10,
       pdfUrl: '/pdfs/refutation-driven-perf.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/refutation-driven-perf.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -423,7 +850,7 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research'],
       tags: ['Engine', 'GPU Kernels', 'Benchmarks', 'Methodology'],
       relatedLinks: [
-        { label: 'Companion: Evolutionary Schedule Search', url: 'https://papers.hanzo.ai/evolutionary-schedule-search' },
+        { label: 'Companion: Evolutionary Schedule Search', url: '/evolutionary-schedule-search/' },
         { label: 'The numbers, live: hanzo.ai/benchmarks/inference', url: 'https://hanzo.ai/benchmarks/inference' },
       ],
     },
@@ -432,6 +859,10 @@ export const siteConfig: SiteConfig = {
       title: 'Evolutionary Schedule Search in a One-Source Kernel DSL',
       subtitle: 'And the Continual-Improvement Loop It Anchors',
       abstract: 'A one-source kernel DSL exposes each operation\'s schedule — tile dimensions, buffering depth, vector width, per-shape selection — as compile-time knobs, so schedule search becomes a discrete search over monomorphized, bit-exact kernels. Building on an existing per-(device, op, shape) winner cache, this paper extracts the constants such a search must respect from the campaign\'s ~15 hand-evaluated configurations (free static rejection, a ±0.4% per-op fitness signal, strongly non-additive lever interaction, and hard device non-transfer), specifies a multi-fidelity evolutionary schedule search (~300 configurations/night against ~15 by hand), and embeds it in a continual-improvement loop where a calibrated judge flock — weighted by measured ground truth rather than preference — selects training signal under a Goodhart tripwire, framed as the small-N precursor of a mean-field game. The search is specified, not yet run; that boundary is marked throughout.',
+      pillar: 'inference-runtime',
+      hips: ['HIP-0019', 'HIP-0043'],
+      series: 'One Source, Every Backend',
+      pages: 10,
       pdfUrl: '/pdfs/evolutionary-schedule-search.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/evolutionary-schedule-search.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -439,7 +870,7 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research'],
       tags: ['Engine', 'Autotuning', 'Evolutionary Search', 'Kernels'],
       relatedLinks: [
-        { label: 'Companion: Refutation-Driven Performance Engineering', url: 'https://papers.hanzo.ai/refutation-driven-perf' },
+        { label: 'Companion: Refutation-Driven Performance Engineering', url: '/refutation-driven-perf/' },
       ],
     },
     {
@@ -447,6 +878,10 @@ export const siteConfig: SiteConfig = {
       title: 'Hanzo Router',
       subtitle: 'Memory-Aware, Local-First LLM Routing with a Learned SLO-Constrained Policy',
       abstract: 'A production request stream is dominated by its easiest queries — short chats, classification, formatting, boilerplate — yet frontier pricing charges the hardest-query rate on every token. Describes the router hanzo-node uses to place each request across a swappable pool of local and cloud models, decomplecting mechanism from brain: the mechanism is pure logic over value inputs (a model registry, a memory snapshot, the set of already-loaded models, a per-request SLO) that prefers reusing a resident model at zero marginal cost, then loading a local model that fits available memory, then the cheapest usable cloud model; the brain is a swappable policy behind a one-method seam — a rule-based cold-start policy, a learned bilinear utility with per-user online LinUCB adaptation, or a small trainable routing encoder. Gives the SLO-constrained objective the learned policy optimizes (quality − λ·cost − μ·latency under hard feasibility ceilings), the memory-aware fit check that makes local-first placement deterministic and unit-testable, and a usage-plane signal that biases routing away from providers near their rate limits. Claims no measured benchmark saving: instead an itemized cost model that goes beyond API token prices — serving simple traffic locally for the price of electricity rather than a rented GPU — whose arithmetic yields roughly a 90% reduction in total AI spend for a mixed workload.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-0004'],
+      series: 'Cognitive Stack',
+      pages: 7,
       pdfUrl: '/pdfs/hanzo-router.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-router/main.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -454,13 +889,14 @@ export const siteConfig: SiteConfig = {
       authors: ['Hanzo AI Research'],
       tags: ['Router', 'Routing', 'Economics', 'On-Device', 'SLO'],
     },
-
-    // --- What an agent costs when it is doing nothing ---
     {
       id: 'hanzo-dormant-agents',
       title: 'What a Dormant Agent Costs',
       subtitle: 'State, Execution and Isolation Measured Separately at a Fleet of One Million',
       abstract: 'An agent platform is usually costed as though an agent were a process, which sets the per-agent floor at a container runtime\'s minimum reservation — 128–512 MB on commodity platforms. At that floor a fleet of a million agents is a datacenter, and every design decision downstream of the estimate is made in its shadow. We take the estimate apart. An idle agent is three separable things: the state it will resume from, the execution context that holds its loop, and the isolation boundary its code runs behind. These have no reason to cost the same, and measured on one laptop they differ by five orders of magnitude. State at rest is a row: 477 bytes on disk, so a million dormant agents occupy 454.6 MiB, written at 309,789 agents/s and resumed in 0.034 ms in-process. Execution at rest is a goroutine: 601 bytes of heap, identical on every run, so a million live loops are 573.0 MB and each starts in 125 ns. Isolation is the expensive one, and it is expensive for a reason: an in-process V8 context costs 0.13 ms but runs only JavaScript, while a microVM costs 309 ms — 2377× more — and is the only one of the two that can run a test suite, a package manager or a shell. The conclusion is not that containers are wasteful. It is that a fleet pays for isolation per running agent, not per registered one, while the industry estimate charges the isolation price to every agent whether or not it is doing anything. We give the capacity model this implies, and we are explicit about what 601 bytes is: a floor for an agent holding nothing, not a forecast for an agent holding a conversation.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-1146'],
+      pages: 10,
       pdfUrl: '/pdfs/hanzo-dormant-agents.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-dormant-agents/hanzo-dormant-agents.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -474,13 +910,15 @@ export const siteConfig: SiteConfig = {
         { label: 'Harness: hanzoai/cloud · bench', url: 'https://github.com/hanzoai/cloud/tree/main/bench' },
       ],
     },
-
-    // --- Conversational memory, measured on LoCoMo ---
     {
       id: 'hanzo-multi-hop-retrieval',
       title: 'Hops Do Not Fix Multi-Hop Retrieval',
       subtitle: 'A Negative Result on Long-Horizon Conversational Memory, and What the Failure Actually Is',
       abstract: 'On LoCoMo, a dense retriever answering single-hop questions finds every required turn 78.2% of the time at k=20. On multi-hop questions the same retriever over the same index finds every required turn 22.7% of the time — but finds at least one of them 80.1% of the time, essentially the single-hop rate. It reliably finds a relevant turn and reliably misses the rest. The textbook fix is to search more than once and let the first result inform the second; we implemented four retrieval policies over one index — a single search, pseudo-relevance feedback, a union over neighbours of the top hits, and a two-deep chain — so that the only variable is the policy. None of them fixes it: the best gained 0.7 percentage points on multi-hop at double the latency, two were worse than a single search, and the one that gained on multi-hop lost 3.1 points on single-hop. The diagnostic says why. Multi-hop questions need 3.1 gold turns on average (up to 19), and 95.4% of that evidence spans more than one conversation session; the median gold turn sits at rank 24 and the median worst gold turn at rank 67, beyond k=20 for 77.2% of questions and beyond k=100 for 43.1%. Additional hops re-search the same similarity space, and a turn that is far away in that space stays far however many times it is queried. The missing signal is linkage, not similarity — a structure to be built, not a search to be repeated. We publish this because the negative result is the useful part: it rules out the cheap fix and names the expensive one.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-0522'],
+      series: 'Agent Memory',
+      pages: 8,
       pdfUrl: '/pdfs/hanzo-multi-hop-retrieval.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-multi-hop-retrieval/hanzo-multi-hop-retrieval.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -497,6 +935,10 @@ export const siteConfig: SiteConfig = {
       title: 'Retrieval Scoped by Subject',
       subtitle: 'A factorial measurement of conversational memory on LoCoMo, and the negative controls that locate the effect',
       abstract: 'We measure a graph-structured conversational memory against a flat nearest-neighbour index on LoCoMo — 10 conversations, 272 sessions, 5,882 turns, 1,986 questions — using the benchmark\'s own scorer, ported to Go and verified against the original Python on all 1,986 questions and every system reported. Three results follow, and the negative controls are the substance of the paper. First, the aggregate over all five question categories is degenerate: a system that replies “No information available” to every question scores 0.228, above every system here that has to find its own evidence, and only an oracle handed the dataset\'s own annotated evidence scores higher, at 0.252. A quarter of LoCoMo\'s questions are adversarial and the official metric awards a point for declining them, so any mean over the full set measures the abstention rate before it measures the memory; the answerable and adversarial halves have to be reported apart. Second, the effect that survives is subject scope. Restricting retrieval to the person a question names scores 0.502 against 0.200 on the 446 adversarial questions (95% CI over conversations [+0.247, +0.347]) at no measurable cost on the 1,540 answerable ones (0.142 against 0.144, CI [-0.010, +0.006]). The mechanism is reader-independent: with the result limit lifted, the graph memory reaches 76% of the annotated evidence for answerable questions and 27% for adversarial ones, where the flat index reaches 99% and 96%. It is selectively blind, and the blindness falls where the trap turns are. Third, the graph itself is inert — empty it entirely and every number is byte-identical.',
+      pillar: 'cognitive-memory',
+      hips: ['HIP-0522'],
+      series: 'Agent Memory',
+      pages: 16,
       pdfUrl: '/pdfs/locomo-subject-scope.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/locomo-subject-scope/main.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
@@ -508,19 +950,21 @@ export const siteConfig: SiteConfig = {
         { label: 'Harness: hanzoai/semantic · bench/locomo', url: 'https://github.com/hanzoai/semantic/tree/v0.2.4/bench/locomo' },
       ],
     },
-
     {
       id: 'network-whitepaper',
       title: 'Hanzo Network Whitepaper',
       subtitle: 'L1 Blockchain for Decentralized AI Compute',
       abstract: 'Comprehensive whitepaper describing Hanzo Network\'s Layer-1 blockchain infrastructure, integrating HMM for compute pricing and supporting PoAI consensus for quality verification.',
+      pillar: 'consensus-protocols',
+      hips: ['HIP-0001', 'HIP-0096', 'HIP-1472', 'HIP-1479'],
+      series: 'Proof of AI & Settlement',
+      pages: 13,
       pdfUrl: '/pdfs/hanzo-network-whitepaper.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-network-whitepaper.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
       date: '2024-10-20',
-      authors: ['Hanzo AI Team'],
+      authors: ['Hanzo AI Research'],
       tags: ['Blockchain', 'Infrastructure', 'Network', 'Architecture'],
     },
-
   ],
 }

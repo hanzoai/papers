@@ -1,15 +1,17 @@
 import { notFound } from 'next/navigation'
-import { Download, ArrowLeft, ExternalLink } from 'lucide-react'
-import { siteConfig } from '@/config/papers'
+import { Download, ArrowLeft, ExternalLink, Code2 } from 'lucide-react'
+import { formatBibtex, getPillarMeta, siteConfig } from '@/config/papers'
 import { Header } from '@/components/Header'
 import { Footer } from '@/components/Footer'
+import { CopyBibtexButton } from '@/components/CopyBibtexButton'
+import { HipBadge } from '@/components/HipBadge'
 
 // Product links are editorial context, not additional scientific claims.
 const applications: Record<string, [string, string, string]> = {
   "hanzo-jin": [
     "Explore predictive latent state",
     "Review how Jin 2 bounded one-step dynamics compose with Zen 7, Kai 2, and Enso 2.",
-    "/satori"
+    "/jin"
   ],
   "kai2": [
     "Deploy typed decisions with abstention",
@@ -140,7 +142,67 @@ const applications: Record<string, [string, string, string]> = {
     "Explore the network",
     "Learn about decentralized compute and current network participation options.",
     "/network"
-  ]
+  ],
+  "hip-node-identity-wallet": [
+    "Run a sovereign Hanzo node",
+    "Review hardware-rooted node identity, custody tiers, and L1 registration.",
+    "/network"
+  ],
+  "hip-compute-settlement": [
+    "Settle verified compute on-chain",
+    "Explore the Hanzo Network compute ledger, bond structure, and reward settlement.",
+    "/network"
+  ],
+  "hip-confidential-tier": [
+    "Deploy confidential inference",
+    "Review TEE attestation, evidence verification, and sovereign compute posture.",
+    "/enterprise"
+  ],
+  "hip-measured-boot": [
+    "Inspect microVM measured boot",
+    "Explore deterministic SHA-384 boot logs and hardware report bindings in hanzo-vm.",
+    "/enterprise"
+  ],
+  "hanzo-temporal-assertion-graph": [
+    "Build bitemporal agent memory",
+    "Explore Hanzo Cloud /v1/graph for valid-time and transaction-time assertions.",
+    "/dev"
+  ],
+  "hanzo-sparse-basis-routing": [
+    "Design scalable retrieval over column stores",
+    "Review Hanzo Datastore sparse-basis indexing and part-level routing.",
+    "/research"
+  ],
+  "attestation": [
+    "Evaluate attested operator compute",
+    "Review what SEV-SNP, TDX, and confidential GPU attestations prove and do not prove.",
+    "/enterprise"
+  ],
+  "hanzo-datastore": [
+    "Deploy lean columnar analytics",
+    "Explore Hanzo Datastore with PGO/BOLT optimization and ZAP promise pipelining.",
+    "/cloud"
+  ],
+  "quasar-unified-ha": [
+    "Unify post-quantum cluster consensus",
+    "Explore Quasar HA and pure post-quantum ZAP coordination across all cloud planes.",
+    "/cloud"
+  ],
+  "hanzo-sovereign-quasar-cloud": [
+    "Run Sovereign Quasar Cloud",
+    "Explore single-substrate Quasar consensus, KVM microVMs, and tri-network nodes.",
+    "/cloud"
+  ],
+  "hanzo-consensus-plugin-platform": [
+    "Author consensus-backed cloud plugins",
+    "Review how hanzoai/cloud separates Quasar placement decisions from log-shipped data.",
+    "/cloud"
+  ],
+  "hanzo-proof-of-ai": [
+    "Verify compute with Proof of AI",
+    "Explore Freivalds integer execution proofs and the Hamiltonian Market Maker.",
+    "/network"
+  ],
 }
 
 const basePath = process.env.NEXT_PUBLIC_BASE_PATH || ''
@@ -161,11 +223,24 @@ export default async function PaperPage({
     notFound()
   }
 
+  const pillar = getPillarMeta(paper.pillar)
+  const bibtex = formatBibtex(paper)
+  const seriesPeers = paper.series
+    ? siteConfig.papers.filter((p) => p.series === paper.series && p.id !== paper.id)
+    : []
+
   const [action, explanation, destination] = applications[paper.id] ?? [
-    'Explore Hanzo', 'Discover the products and research behind Hanzo.', '/'
+    'Explore Hanzo',
+    'Discover the products and research behind Hanzo.',
+    '/research',
   ]
   const productUrl = new URL(destination, 'https://hanzo.ai')
-  productUrl.search = new URLSearchParams({ utm_source: 'papers.hanzo.ai', utm_medium: 'research', utm_campaign: paper.id, utm_content: 'application' }).toString()
+  productUrl.search = new URLSearchParams({
+    utm_source: 'papers.hanzo.ai',
+    utm_medium: 'research',
+    utm_campaign: paper.id,
+    utm_content: 'application',
+  }).toString()
 
   // External pdfUrl (http) stays as-is; site-hosted ('/pdfs/...') gets basePath.
   const pdfHref = paper.pdfUrl.startsWith('http')
@@ -188,12 +263,29 @@ export default async function PaperPage({
 
           <article>
             <header className="mb-8">
-              <time className="text-xs font-mono text-muted-foreground">
-                {new Date(paper.date).toLocaleDateString('en-US', {
-                  year: 'numeric',
-                  month: 'short',
-                })}
-              </time>
+              <div className="flex flex-wrap items-center gap-2 text-xs font-mono text-muted-foreground">
+                <time>
+                  {new Date(paper.date).toLocaleDateString('en-US', {
+                    year: 'numeric',
+                    month: 'short',
+                  })}
+                </time>
+                <span>·</span>
+                <span>{pillar.label}</span>
+                {paper.pages && (
+                  <>
+                    <span>·</span>
+                    <span>{paper.pages} pages</span>
+                  </>
+                )}
+                {paper.series && (
+                  <>
+                    <span>·</span>
+                    <span>Series: {paper.series}</span>
+                  </>
+                )}
+              </div>
+
               <h1 className="text-3xl md:text-4xl font-bold tracking-tight mt-2 mb-2">
                 {paper.title}
               </h1>
@@ -203,10 +295,13 @@ export default async function PaperPage({
               </p>
 
               <div className="flex flex-wrap gap-1.5 mt-4">
+                {paper.hips.map((hip) => (
+                  <HipBadge key={hip} hip={hip} />
+                ))}
                 {paper.tags.map((tag) => (
                   <span
                     key={tag}
-                    className="px-2 py-0.5 text-[11px] font-mono bg-accent text-accent-foreground rounded"
+                    className="px-2 py-0.5 text-[11px] font-mono bg-accent text-muted-foreground rounded"
                   >
                     {tag}
                   </span>
@@ -215,7 +310,7 @@ export default async function PaperPage({
             </header>
 
             <section className="mb-8">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-muted-foreground mb-2">
+              <h2 className="text-xs font-mono uppercase tracking-wider text-muted-foreground mb-2">
                 Abstract
               </h2>
               <p className="text-base text-foreground/90 leading-relaxed">
@@ -223,7 +318,7 @@ export default async function PaperPage({
               </p>
             </section>
 
-            <div className="flex flex-wrap gap-2 mb-8">
+            <div className="flex flex-wrap items-center gap-2 mb-8">
               <a
                 href={pdfHref}
                 target="_blank"
@@ -233,34 +328,52 @@ export default async function PaperPage({
                 <Download className="h-4 w-4" />
                 Download PDF
               </a>
-              <a
-                href={paper.githubUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border border-border rounded-md text-muted-foreground hover:text-foreground hover:border-foreground/30 transition-colors"
-              >
-                Source
-              </a>
               {paper.latexUrl && (
                 <a
                   href={paper.latexUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-4 py-2 text-sm font-medium border border-border rounded-md text-muted-foreground hover:text-foreground hover:border-foreground/30 transition-colors"
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border border-border rounded-md text-muted-foreground hover:text-foreground hover:border-foreground/40 transition-colors"
                 >
-                  LaTeX
+                  <Code2 className="h-4 w-4" />
+                  LaTeX (.tex)
                 </a>
               )}
+              <a
+                href={paper.githubUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium border border-border rounded-md text-muted-foreground hover:text-foreground hover:border-foreground/40 transition-colors"
+              >
+                Repository
+              </a>
+              <CopyBibtexButton bibtex={bibtex} />
             </div>
+
+            {/* BibTeX Citation Block */}
+            <section className="mb-8 rounded-lg border border-border/70 bg-card p-4">
+              <div className="flex items-center justify-between gap-2 mb-2">
+                <h2 className="text-xs font-mono uppercase tracking-wider text-muted-foreground">
+                  Cite this paper (BibTeX)
+                </h2>
+                <CopyBibtexButton bibtex={bibtex} compact />
+              </div>
+              <pre className="text-xs font-mono text-muted-foreground overflow-x-auto leading-relaxed whitespace-pre">
+                {bibtex}
+              </pre>
+            </section>
 
             {paper.relatedLinks && paper.relatedLinks.length > 0 && (
               <div className="mb-8 flex flex-col gap-1.5">
+                <h2 className="text-xs font-mono uppercase tracking-wider text-muted-foreground mb-1">
+                  Related Artifacts
+                </h2>
                 {paper.relatedLinks.map((link, i) => (
                   <a
                     key={i}
                     href={link.url}
-                    target="_blank"
-                    rel="noopener noreferrer"
+                    target={link.url.startsWith('http') ? '_blank' : undefined}
+                    rel={link.url.startsWith('http') ? 'noopener noreferrer' : undefined}
                     className="inline-flex items-center gap-1.5 text-sm text-muted-foreground hover:text-foreground transition-colors"
                   >
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -268,6 +381,29 @@ export default async function PaperPage({
                   </a>
                 ))}
               </div>
+            )}
+
+            {seriesPeers.length > 0 && (
+              <section className="mb-8 rounded-lg border border-border/70 bg-card p-4">
+                <h2 className="text-xs font-mono uppercase tracking-wider text-muted-foreground mb-2">
+                  More in {paper.series}
+                </h2>
+                <ul className="space-y-1.5">
+                  {seriesPeers.map((peer) => (
+                    <li key={peer.id}>
+                      <a
+                        href={`${basePath}/${peer.id}/`}
+                        className="text-sm text-foreground hover:underline underline-offset-4"
+                      >
+                        {peer.title}
+                      </a>
+                      <span className="ml-2 text-xs font-mono text-muted-foreground">
+                        ({peer.date.slice(0, 7)})
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              </section>
             )}
 
             <aside className="mb-8 rounded-lg border border-border p-5" aria-label="Apply this research">

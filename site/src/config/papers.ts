@@ -514,7 +514,7 @@ export const siteConfig: SiteConfig = {
       title: 'Hanzo Network Whitepaper',
       subtitle: 'L1 Blockchain for Decentralized AI Compute',
       abstract: 'Comprehensive whitepaper describing Hanzo Network\'s Layer-1 blockchain infrastructure, integrating HMM for compute pricing and supporting PoAI consensus for quality verification.',
-      pdfUrl: 'https://github.com/hanzoai/papers/raw/main/pdfs/hanzo-network-whitepaper.pdf',
+      pdfUrl: '/pdfs/hanzo-network-whitepaper.pdf',
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-network-whitepaper.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
       date: '2024-10-20',

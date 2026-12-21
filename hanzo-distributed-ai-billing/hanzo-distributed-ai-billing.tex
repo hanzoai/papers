@@ -1,0 +1,578 @@
+% Atomic Multi-Replica Credit Reservation and Metering for Streaming Language Model Gateways
+% HIP-0121, HIP-0018, HIP-0025
+\documentclass[10pt,letterpaper]{article}
+
+\newif\ifarxiv
+\arxivfalse % Set \arxivtrue for standalone arXiv upload (omits Hanzo cover)
+
+\ifarxiv
+  \usepackage[margin=0.85in,headheight=15pt]{geometry}
+\else
+  \usepackage{../shared/hanzocover}
+  \geometry{margin=0.85in,headheight=15pt}
+\fi
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{listings}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\definecolor{ink}{HTML}{000000}
+\definecolor{slate}{HTML}{334155}
+\definecolor{muted}{HTML}{64748B}
+\definecolor{slateMid}{HTML}{475569}
+\definecolor{slateLight}{HTML}{94A3B8}
+\definecolor{borderGray}{HTML}{CBD5E1}
+\definecolor{softBg}{HTML}{F8FAFC}
+\definecolor{rowTint}{HTML}{F1F5F9}
+\definecolor{alertRed}{HTML}{B91C1C}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=ink,
+  citecolor=slate,
+  urlcolor=slate,
+  pdftitle={Atomic Multi-Replica Credit Reservation and Metering for Streaming Language Model Gateways},
+  pdfauthor={Zach Kelling and Hanzo AI Research}
+}
+
+\emergencystretch=2.5em
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{muted}\textsc{Atomic Multi-Replica Credit Reservation for LLM Gateways}}
+\fancyhead[R]{\footnotesize\color{muted}\textsc{Hanzo AI Research}}
+\fancyfoot[C]{\footnotesize\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{borderGray}\leaders\hrule height \headrulewidth\hfill}}
+
+\newtheorem{definition}{Definition}
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{invariant}{Invariant}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  backgroundcolor=\color{softBg},
+  frame=single,
+  rulecolor=\color{borderGray},
+  framesep=4pt,
+  breaklines=true,
+  columns=fullflexible
+}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\setlist{itemsep=2pt,topsep=3pt}
+
+\providecommand{\hanzosubtitle}[1]{}
+\providecommand{\hanzocoverauthor}[1]{}
+
+\title{Atomic Multi-Replica Credit Reservation and Metering for Streaming Language Model Gateways}
+\hanzosubtitle{Linearizable Pre-Authorization, Sub-Cent Nano-USD Settlement, and Fail-Closed Replica Safety (HIP-0121, HIP-0018, HIP-0025)}
+\hanzocoverauthor{Zach Kelling and Hanzo AI Research}
+\author{Zach Kelling and Hanzo AI Research}
+\date{December 2026}
+
+\begin{document}
+
+\ifarxiv\else
+  \pagenumbering{roman}
+  \hanzocoverpage
+  \pagenumbering{arabic}
+  \setcounter{page}{1}
+\fi
+
+\thispagestyle{plain}
+\begin{center}
+  {\LARGE\bfseries\color{ink} Atomic Multi-Replica Credit Reservation and Metering\\for Streaming Language Model Gateways\par}
+  \vspace{4pt}
+  {\large\color{slate} Linearizable Pre-Authorization, Sub-Cent Nano-USD Settlement, and Fail-Closed Replica Safety (HIP-0121, HIP-0018, HIP-0025)\par}
+  \vspace{10pt}
+  {\normalsize Zach Kelling and Hanzo AI Research\par}
+  \vspace{2pt}
+  {\small\color{muted} Hanzo AI Research \quad$\cdot$\quad \texttt{z@hanzo.ai}\par}
+  \vspace{2pt}
+  {\small\color{muted} December 2026\par}
+\end{center}
+\vspace{6pt}
+
+\begin{abstract}
+\noindent Streaming language-model gateways face an adversarial concurrency problem: a single tenant may open hundreds of simultaneous streaming completions across multiple horizontally scaled API replicas while holding only a few dollars of prepaid balance. Because exact token counts are unknown until stream termination, gateways must pre-authorize upper-bound holds before forwarding upstream calls and settle sub-cent fractional costs afterward. Local in-pod caches allow linear cross-replica double-spend ($K \times$ overdraft across $K$ pods), whereas naive distributed locks serialize streaming latency. We present the formal ledger model, dual atomic backends, and fail-closed replica-safety architecture shipped in \texttt{hanzoai/ai} (PR~\#231, commit \texttt{f19a131a}, grounded in HIP-0121, HIP-0018, and HIP-0025). Our design represents each billing subject as an integer tuple $(b, r, n, \tau)$ tracking whole cents, active holds, and exact nano-USD fractional spend ($1\text{ cent} = 10^7\text{ nano-USD}$) with conservative ceiling availability $A = b - r - \lceil n / 10^7 \rceil$. Both a single-statement conditional SQL backend (PostgreSQL, MySQL, MSSQL) and a server-side KV/Valkey Lua backend enforce linearizable reservation, idempotent hold deduplication, and sub-cent carry settlement, while \texttt{AssertReplicaSafety} fails closed at startup whenever multi-replica deployments lack a shared atomic store. Under Go race-detector stress testing across three simulated replicas (300 concurrent goroutines on KV Lua and 180 on shared SQL against a 1,000-cent balance at 10 cents per call), exactly 100 requests succeed with zero overdraft, exact 0-cent final balance, and zero leaked holds.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+API gateways serving large language models differ fundamentally from fixed-price REST proxies in two respects. First, request cost is unknown at admission time: a single \texttt{/v1/chat/completions} request may stream 10 tokens or 16,384 reasoning tokens across 60 seconds, and upstream provider charges are incurred monotonically as tokens are generated. Second, individual micro-requests (embeddings, small classifier calls, or short completions) frequently cost a fraction of one US cent (e.g., $10^5$ to $5 \times 10^6$ nano-USD), so naive integer-cent truncation either leaks revenue across millions of small calls or overcharges tenants.
+
+When a gateway scales horizontally across $K > 1$ stateless replicas (\texttt{CLOUD\_REPLICAS > 1}) behind a load balancer, keeping the spendable balance cache in local process memory breaks financial soundness. If each replica independently caches a tenant's balance $B$ with a 30-second TTL, a concurrent burst distributed across all $K$ replicas can reserve up to $B$ on every pod simultaneously, producing up to $(K - 1) B$ in unrecoverable overdraft before asynchronous billing reconciliation runs. Conversely, holding a database transaction open for the entire multi-second duration of an LLM SSE stream exhausts database connection pools and introduces severe head-of-line blocking.
+
+This paper investigates the following research question:
+
+\medskip
+\noindent\emph{Research Question (RQ).} How can a horizontally scaled (\texttt{CLOUD\_REPLICAS > 1}) streaming language-model gateway enforce strictly zero cross-replica overdraft, exact sub-cent nano-USD accounting, and fail-closed startup and error behavior without holding locks across streaming token generation?
+\medskip
+
+Building on Hanzo's billing and metering standards (HIP-0121~\cite{hip0121}, HIP-0018~\cite{hip0018}, HIP-0025~\cite{hip0025}) and the production implementation in \texttt{hanzoai/ai} (PR~\#231, commit \texttt{f19a131a}), we make three primary contributions:
+\begin{enumerate}
+  \item \emph{Escrow reservation and sub-cent nano-USD ledger formalism:} We define a four-integer per-subject ledger state $(b, r, n, \tau)$ with conservative ceiling-rounded spendable availability $A(b,r,n) = b - r - \lceil n / 10^7 \rceil$, proving the No-Overdraft Invariant, Sub-Cent Carry Conservation, and Hold-Preserving Balance Refresh.
+  \item \emph{Dual linearizable backends with idempotent hold deduplication:} We present \nolinkurl{SQLBalanceLedgerBackend} (single-statement atomic conditional \texttt{UPDATE ... WHERE available >= est} across PostgreSQL/\texttt{pgx}, MySQL, and MSSQL with transactional \nolinkurl{balance_ledger_hold_row} deduplication) and \nolinkurl{KVBalanceLedgerBackend} (single-threaded atomic server-side Lua scripts over Hanzo KV/Valkey with 600\,s hold TTLs and hold-safe idle eviction), including explicit handling of MySQL's left-to-right \texttt{SET} evaluation semantics.
+  \item \emph{Fail-closed replica safety and multi-replica race verification:} We enforce \texttt{AssertReplicaSafety()} at process bootstrap so \texttt{CLOUD\_REPLICAS > 1} refuses to boot on embedded SQLite or in-pod memory, fail closed on transient backend faults (bounded by a 5\,s operation timeout), and verify linearizability under Go's \texttt{-race} detector across three independent replicas racing 300 concurrent goroutines (KV Lua) and 180 concurrent goroutines (shared SQL) with strictly 100/100 granted requests, 0 overdraft, and 0 leaked holds.
+\end{enumerate}
+
+\section{Threat Model and Financial Safety Requirements}
+\label{sec:threat}
+
+\subsection{Principals and Adversary Capabilities}
+
+In a multi-tenant AI gateway, the billing subject (an authenticated IAM user, organization, or autonomous bot agent wallet under HIP-0025) acts as an untrusted client capable of:
+\begin{enumerate}
+  \item \emph{Cross-replica race storms:} Opening hundreds of concurrent HTTP/SSE connections distributed across all $K$ API replicas at the exact millisecond a balance is topped up or nearly exhausted.
+  \item \emph{Retry-induced double-reservation or double-crediting:} Replaying requests with identical idempotency keys across network partitions or load-balancer retries.
+  \item \emph{Sub-cent salami attacks:} Issuing thousands of sub-cent requests (each priced below 1\,cent) attempting to exploit rounding-down bugs to obtain unbounded free inference.
+  \item \emph{Backend degradation exploitation:} Flooding requests during database or KV outages hoping the gateway fails open and admits unpaid traffic.
+\end{enumerate}
+
+\subsection{Safety Requirements and Non-Goals}
+
+The gateway must guarantee four invariants:
+\begin{itemize}
+  \item \emph{Zero overdraft across replicas:} Total committed spend plus active holds for a subject must never exceed the subject's funded balance $b$.
+  \item \emph{Exact sub-cent conservation:} Fractional nano-USD spend must accumulate without truncation loss and immediately debit one whole cent of spendable headroom as soon as $n > 0$.
+  \item \emph{Fail-closed startup and runtime:} Running \texttt{CLOUD\_REPLICAS > 1} without a shared atomic store must terminate bootstrap immediately; transient SQL/KV failures must deny admission (\texttt{Reserve} returns \texttt{false}) and report zero availability.
+  \item \emph{Non-blocking streaming:} No SQL transaction or KV lock may span the duration of an upstream LLM stream.
+\end{itemize}
+External payment settlement (card capture, bank clearing, and on-chain wallet top-ups in Hanzo Commerce / IAM under HIP-0018 and HIP-0025) sits outside the hot-path ledger and synchronizes into the ledger via \texttt{SetBalance} on a 30-second freshness window (\texttt{BalanceLedgerTTL}).
+
+\section{Formal Ledger Model and Invariants}
+\label{sec:model}
+
+Let $\Lambda = 10^7$ denote the exact number of nano-USD per US cent (\texttt{nanoPerCent = 10\_000\_000}, so $1\text{ USD} = 10^9\text{ nano-USD}$). Every billing subject $u$ is represented by a four-integer tuple
+\begin{equation}
+  \sigma_u \;=\; (b_u,\; r_u,\; n_u,\; \tau_u) \;\in\; \mathbb{Z} \times \mathbb{Z}_{\ge 0} \times [0, \Lambda - 1] \times \mathbb{Z}_{\ge 0},
+  \label{eq:state}
+\end{equation}
+where $b_u$ is the cached whole-cent balance (\texttt{balance\_cents}), $r_u$ is the sum of active upper-bound holds in whole cents (\texttt{reserved\_cents}), $n_u$ is settled fractional sub-cent spend not yet carried into a whole cent (\texttt{spent\_nano}), and $\tau_u$ is the nanosecond timestamp of the last authoritative balance refresh (\texttt{fetched\_at\_ns}).
+
+\begin{definition}[Conservative Spendable Availability]
+\label{def:avail}
+For any ledger state $\sigma = (b, r, n, \tau)$, the spendable balance in whole cents is
+\begin{equation}
+  A(b, r, n) \;=\; b \;-\; r \;-\; \left\lceil \frac{n}{\Lambda} \right\rceil \;=\; b \;-\; r \;-\; \left\lfloor \frac{n + \Lambda - 1}{\Lambda} \right\rfloor.
+  \label{eq:avail}
+\end{equation}
+\end{definition}
+
+Using integer ceiling division $(n + 9{,}999{,}999) / 10{,}000{,}000$ guarantees that any nonzero sub-cent spend ($1 \le n < 10^7$) immediately consumes 1\,cent of spendable headroom, closing the sub-cent salami attack vector without floating-point arithmetic.
+
+\subsection{Atomic State Transitions}
+
+The ledger exposes five core transitions, each executing as a single atomic step on the backing store:
+\begin{enumerate}
+  \item \emph{\texttt{SetBalance}$(u, b', t)$:} Refreshes authoritative balance $b_u \leftarrow b'$, resets $n_u \leftarrow 0$, and sets $\tau_u \leftarrow t$, while strictly preserving $r_u$ (creating $r_u \leftarrow 0$ only if $u$ does not yet exist). Preserving $r_u$ across asynchronous Commerce refreshes prevents an in-flight stream's hold from being erased mid-request.
+  \item \emph{\texttt{Reserve}$(u, e)$ ($e \in \mathbb{Z}_{>0}$):} Atomically checks that $u$ is known and $A(b_u, r_u, n_u) \ge e$; if so, updates $r_u \leftarrow r_u + e$ and returns \texttt{true}; otherwise makes no modification and returns \texttt{false}.
+  \item \emph{\texttt{ReserveIdempotent}$(u, k, e)$:} If hold key $(u, k)$ already exists, returns \texttt{true} without mutating $r_u$; otherwise atomically records $(u, k)$ and executes \texttt{Reserve}$(u, e)$, rolling back the hold key if funds are insufficient.
+  \item \emph{\texttt{SettleNano}$(u, e, c)$ ($e \in \mathbb{Z}_{\ge 0}, c \in \mathbb{Z}_{\ge 0}$):} Upon stream completion with actual metered cost $c$ nano-USD, atomically releases the hold and deducts carried whole cents:
+  \begin{align}
+    r_u' &\;=\; \max(0,\; r_u - e), \label{eq:settle-r} \\
+    w &\;=\; \left\lfloor \frac{n_u + c}{\Lambda} \right\rfloor, \qquad
+    b_u' \;=\; b_u - w, \qquad
+    n_u' \;=\; (n_u + c) \bmod \Lambda. \label{eq:settle-bn}
+  \end{align}
+  \item \emph{\texttt{EvictIdle}$(\tau_{\mathrm{cut}})$:} Reclaims cold subject rows strictly subject to the guard $r_u = 0 \land \tau_u < \tau_{\mathrm{cut}}$, guaranteeing an entry with any active hold is never evicted.
+\end{enumerate}
+
+\begin{theorem}[No-Overdraft and Sub-Cent Conservation]
+\label{thm:safety}
+Suppose a subject $u$ begins at funded state $(B, 0, 0, \tau_0)$ with $B \ge 0$ and undergoes any linearizable interleaving of \texttt{Reserve}$(u, e_j)$ and matching \texttt{SettleNano}$(u, e_j, c_j)$ operations where each actual cost satisfies the upper-bound estimate $0 \le c_j \le e_j \cdot \Lambda$. Then at every point in the execution:
+\begin{enumerate}
+  \item Total settled nano-USD spend equals exactly $(B - b_u)\cdot \Lambda + n_u$ (zero rounding drift).
+  \item $b_u \ge 0$, $r_u \ge 0$, and $A(b_u, r_u, n_u) \ge 0$ (strictly zero overdraft across all replicas).
+\end{enumerate}
+\end{theorem}
+\begin{proof}
+We proceed by induction on the linearizable operation sequence. At initialization, total settled spend is $0 = (B - B)\Lambda + 0$ and $A(B, 0, 0) = B \ge 0$.
+\emph{Case 1 (\texttt{Reserve}$(u, e)$ succeeds):} Admission requires $A(b_u, r_u, n_u) \ge e$, so after $r_u' = r_u + e$, $A(b_u, r_u', n_u) = A(b_u, r_u, n_u) - e \ge 0$; $b_u$ and $n_u$ are unchanged, preserving exact spend conservation.
+\emph{Case 2 (\texttt{SettleNano}$(u, e_j, c_j)$ for an active hold $e_j$):} Since $e_j$ was previously added to $r_u$, $r_u \ge e_j$, so $r_u' = r_u - e_j \ge 0$. By Euclidean division $n_u + c_j = w\Lambda + n_u'$ with $0 \le n_u' < \Lambda$, the new accounted spend is
+\[
+  (B - (b_u - w))\Lambda + n_u' \;=\; (B - b_u)\Lambda + w\Lambda + n_u' \;=\; (B - b_u)\Lambda + n_u + c_j,
+\]
+proving exact nano-USD conservation. Furthermore, because $c_j \le e_j\Lambda$, we have
+\[
+  w + \left\lceil\frac{n_u'}{\Lambda}\right\rceil \;=\; \left\lceil\frac{w\Lambda + n_u'}{\Lambda}\right\rceil \;=\; \left\lceil\frac{n_u + c_j}{\Lambda}\right\rceil \;\le\; \left\lceil\frac{n_u}{\Lambda}\right\rceil + e_j,
+\]
+whence $A(b_u', r_u', n_u') = b_u - w - (r_u - e_j) - \lceil n_u'/\Lambda \rceil \ge b_u - r_u - \lceil n_u/\Lambda \rceil = A(b_u, r_u, n_u) \ge 0$. Since $r_u' \ge 0$ and $n_u' \ge 0$, it follows immediately that $b_u' \ge 0$.
+\end{proof}
+
+\section{Dual Linearizable Backend Architecture}
+\label{sec:backends}
+
+Figure~\ref{fig:arch-billing} illustrates how stateless API replicas decouple atomic credit reservation from long-lived streaming token generation.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw=ink, rounded corners=2pt, fill=white, align=center, minimum height=0.72cm, inner sep=4pt},
+  rep/.style={draw=ink, line width=0.9pt, rounded corners=2pt, fill=softBg, align=center, minimum width=2.2cm, minimum height=0.68cm, inner sep=4pt},
+  store/.style={draw=ink, line width=1.1pt, rounded corners=2pt, fill=rowTint, align=center, minimum width=3.1cm, minimum height=0.9cm, inner sep=5pt},
+  arr/.style={-{Stealth[length=2mm]}, thick, color=ink},
+  darr/.style={-{Stealth[length=1.8mm]}, dashed, color=slateMid}
+]
+  \node[box, minimum width=1.8cm] (lb) {\textsc{Edge LB}\\{\scriptsize Concurrent}\\{\scriptsize SSE bursts}};
+
+  \node[rep, right=0.85cm of lb, yshift=1.0cm] (r1) {Replica $R_1$\\{\scriptsize \texttt{BalanceLedger}}};
+  \node[rep, right=0.85cm of lb] (r2) {Replica $R_2$\\{\scriptsize \texttt{BalanceLedger}}};
+  \node[rep, right=0.85cm of lb, yshift=-1.0cm] (r3) {Replica $R_3$\\{\scriptsize \texttt{BalanceLedger}}};
+
+  \node[store, right=2.15cm of r2, yshift=0.72cm] (db) {\textsc{Atomic Ledger Store}\\{\scriptsize SQL Conditional \texttt{UPDATE}}\\{\scriptsize or KV/Valkey Lua Scripts}};
+  \node[box, right=2.15cm of r2, yshift=-0.88cm, minimum width=3.1cm] (llm) {\textsc{Upstream LLM Stream}\\{\scriptsize Unblocked SSE tokens}\\{\scriptsize Metered \texttt{SettleNano} post-EOF}};
+
+  \draw[arr] (lb) -- (r1.west);
+  \draw[arr] (lb) -- (r2.west);
+  \draw[arr] (lb) -- (r3.west);
+
+  \draw[arr] (r1.east) -- node[above, sloped, font=\scriptsize] {\texttt{Reserve(u,e)}} (db.north west);
+  \draw[arr] (r2.east) -- (db.west);
+  \draw[arr] (r3.east) -- (db.south west);
+
+  \draw[darr] (r3.east) -- node[below, font=\scriptsize, color=slateMid] {stream (no lock)} (llm.west);
+  \draw[darr] (llm.north) -- node[right, font=\scriptsize, color=slateMid] {\texttt{SettleNano}} (db.south);
+\end{tikzpicture}
+\caption{Multi-replica streaming gateway billing architecture. All $K$ replicas serialize only sub-millisecond \texttt{Reserve} and \texttt{SettleNano} calls on the shared atomic store while LLM SSE streaming executes completely lock-free.}
+\label{fig:arch-billing}
+\end{figure}
+
+In \texttt{hanzoai/ai} (\nolinkurl{object/balance_ledger.go} and \nolinkurl{object/balance_ledger_distributed.go}), \nolinkurl{GlobalBalanceLedger} delegates to a pluggable \nolinkurl{BalanceLedgerBackend} interface selected automatically at bootstrap by \nolinkurl{InitBalanceLedger()} in strict priority order: (1) shared network SQL (\texttt{postgres}, \texttt{pgx}, \texttt{pgx/v5}, \texttt{mysql}, \texttt{mssql}), (2) shared Hanzo KV/Valkey when \texttt{KV\_URL} is set, and (3) single-pod in-memory mutex map otherwise. Every remote call is bounded by \texttt{balanceBackendTimeout} ($5\text{\,s}$).
+
+\subsection{Shared SQL Atomic Backend (\texttt{SQLBalanceLedgerBackend})}
+
+Rather than running read-modify-write loops under optimistic retries, \texttt{SQLBalanceLedgerBackend} executes \texttt{Reserve} as a single atomic conditional \texttt{UPDATE} over \texttt{balance\_ledger\_row}:
+\begin{lstlisting}[language=SQL]
+UPDATE balance_ledger_row
+   SET reserved_cents = reserved_cents + :est
+ WHERE subject = :subject
+   AND (balance_cents - reserved_cents
+        - ((spent_nano + 9999999) / 10000000)) >= :est;
+\end{lstlisting}
+Because relational engines acquire an exclusive row lock during conditional \texttt{UPDATE} evaluation, concurrent pods racing on the same \texttt{subject} serialize automatically inside the database; \texttt{RowsAffected() == 1} is both necessary and sufficient for admission.
+
+For \texttt{ReserveIdempotent}, a short single-subject transaction first inserts into \texttt{balance\_ledger\_hold\_row} using \texttt{ON CONFLICT (hold\_key) DO NOTHING} (or \texttt{INSERT IGNORE} on MySQL). If \texttt{RowsAffected() == 0}, the hold was already recorded and the transaction commits immediately without double-reserving; if inserted, the conditional \texttt{UPDATE} executes, and if funds are insufficient (\texttt{RowsAffected() != 1}), transaction rollback atomically deletes the hold row.
+
+\paragraph{Dialect subtlety (MySQL left-to-right \texttt{SET} evaluation).} In standard SQL (PostgreSQL, SQLite, MSSQL), right-hand expressions in a multi-column \texttt{UPDATE ... SET} read pre-update row values simultaneously. MySQL evaluates \texttt{SET} assignments sequentially left-to-right. Accordingly, \texttt{SettleNano} explicitly orders \texttt{balance\_cents} before \texttt{spent\_nano} (and uses \texttt{DIV}/\texttt{MOD} on MySQL) so the whole-cent carry always reads the pre-update \texttt{spent\_nano} value:
+\begin{lstlisting}[language=SQL]
+UPDATE balance_ledger_row
+   SET reserved_cents = CASE WHEN reserved_cents > :est
+                             THEN reserved_cents - :est ELSE 0 END,
+       balance_cents  = balance_cents
+                        - ((spent_nano + :nano) DIV 10000000),
+       spent_nano     = MOD(spent_nano + :nano, 10000000)
+ WHERE subject = :subject;
+\end{lstlisting}
+
+\subsection{Shared KV/Valkey Atomic Lua Backend (\texttt{KVBalanceLedgerBackend})}
+
+When deployments use Hanzo KV/Valkey (\texttt{KV\_URL}), \texttt{KVBalanceLedgerBackend} stores per-subject hashes under \nolinkurl{ai:balance:ledger:<subject>} and idempotency keys under \nolinkurl{ai:balance:hold:<subject>:<key>} with a 600-second TTL (\texttt{kvBalanceHoldTTLSec} = 600). Four single-threaded server-side Lua scripts (\nolinkurl{kvSetBalanceScript}, \nolinkurl{kvReserveScript}, \nolinkurl{kvSettleScript}, and \nolinkurl{kvEvictIfIdleScript}) execute atomically inside the KV event loop without network round-trips between read and write. Listing~\ref{lst:lua-reserve} shows the exact reservation script deployed in \texttt{hanzoai/ai}:
+\begin{lstlisting}[caption={Server-side Valkey/KV Lua script for atomic idempotent reservation (\texttt{kvReserveScript}).},label={lst:lua-reserve}]
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+if KEYS[2] ~= '' and redis.call('EXISTS', KEYS[2]) == 1 then return 1 end
+local bal  = tonumber(redis.call('HGET', KEYS[1], 'balance_cents') or '0')
+local res  = tonumber(redis.call('HGET', KEYS[1], 'reserved_cents') or '0')
+local nano = tonumber(redis.call('HGET', KEYS[1], 'spent_nano') or '0')
+local est  = tonumber(ARGV[1])
+local avail = bal - res - math.floor((nano + 9999999) / 10000000)
+if avail < est then return 0 end
+redis.call('HINCRBY', KEYS[1], 'reserved_cents', est)
+if KEYS[2] ~= '' then
+  redis.call('SET', KEYS[2], tostring(est), 'EX', tonumber(ARGV[2]))
+end
+return 1
+\end{lstlisting}
+Complementary scripts enforce the remaining transitions:
+\begin{itemize}
+  \item \texttt{kvSetBalanceScript} updates \texttt{balance\_cents}, resets \texttt{spent\_nano = 0}, updates \texttt{fetched\_at\_ns}, and initializes \texttt{reserved\_cents = 0} only when absent (\texttt{HEXISTS == 0}).
+  \item \texttt{kvSettleScript} clamps \texttt{reserved\_cents} at zero, accumulates \texttt{spent\_nano}, subtracts \texttt{math.floor(nano / 10000000)} from \texttt{balance\_cents}, and stores the remainder.
+  \item \texttt{kvEvictIfIdleScript} deletes a key only if \texttt{reserved\_cents == 0} and \texttt{fetched\_at\_ns < cutoff}.
+\end{itemize}
+
+\subsection{Fail-Closed Multi-Replica Bootstrap Gate (\texttt{AssertReplicaSafety})}
+
+To prevent silent misconfiguration from reintroducing cross-pod double-spend, \texttt{bootstrap.go} invokes \texttt{object.InitBalanceLedger()} followed immediately by \texttt{object.AssertReplicaSafety()}. \texttt{IsSharedSQLDriver} returns \texttt{true} exclusively for network SQL engines (\texttt{postgres}, \texttt{pgx}, \texttt{pgx/v5}, \texttt{mysql}, \texttt{mssql}) and returns \texttt{false} for \texttt{sqlite}, \texttt{sqlite3}, or empty drivers. Whenever the chart-injected environment variable \texttt{CLOUD\_REPLICAS} exceeds 1 and \texttt{GlobalBalanceLedger.IsDistributed()} is \texttt{false}, bootstrap halts fatally before serving any traffic. Similarly, runtime backend errors or 5-second timeouts cause \texttt{Reserve}, \texttt{ReserveIdempotent}, and \texttt{Available} to fail closed (\texttt{false} / \texttt{0}).
+
+\section{Empirical Verification and Concurrency Analysis}
+\label{sec:eval}
+
+\subsection{Deterministic Multi-Replica Concurrency Tests}
+
+We verify zero-overdraft linearizability using Go's race detector (\texttt{go test -v -race ./object} targeting \texttt{TestDistributed}, \texttt{TestInitBalanceLedger}, \texttt{TestLedger}, and \texttt{TestSinglePodReplicaHint}) in \texttt{hanzoai/ai} (PR~\#231). Table~\ref{tab:race-results} and Figure~\ref{fig:overdraft} compare the verified outcomes across both distributed backends against the analytical worst-case overdraft of unsynchronized in-pod caches.
+
+\begin{table}[t]
+\centering
+\caption{Multi-replica concurrent stress-test verification under \texttt{go test -race} (\texttt{hanzoai/ai\#231}, commit \texttt{f19a131a}). Initial balance $B = 1{,}000$\,cents, per-request cost $e = 10$\,cents (exact budget = 100 requests).}
+\label{tab:race-results}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\linewidth}{@{}Lrrrrrr@{}}
+\toprule
+Backend Configuration & $K$ & Reqs & Granted & Expected & Overdraft (c) & Final $(b, r)$ \\
+\midrule
+Unsynchronized In-Pod Cache (worst case) & 3 & 300 & $\le 300$ & 100 & $\le 2{,}000$ & $(-2000, 0)$ \\
+\nolinkurl{KVBalanceLedgerBackend} (Lua, \texttt{miniredis}) & 3 & 300 & 100 & 100 & 0 & $(0, 0)$ \\
+\nolinkurl{SQLBalanceLedgerBackend} (WAL SQL) & 3 & 180 & 100 & 100 & 0 & $(0, 0)$ \\
+Post-drain probe (\texttt{Reserve(u, 1)} $\times 3$) & 3 & 3 & 0 & 0 & 0 & $(0, 0)$ \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar,
+  bar shift=0pt,
+  width=0.88\linewidth,
+  height=4.8cm,
+  bar width=22pt,
+  ylabel={Admitted Requests (1,000\,c @ 10\,c/req)},
+  xtick={1,2,3},
+  xticklabels={{Unsync Cache\\($K=3$ max)}, {KV Lua\\($K=3$, 300 reqs)}, {Shared SQL\\($K=3$, 180 reqs)}},
+  xticklabel style={font=\scriptsize, align=center},
+  ymin=0, ymax=345,
+  ymajorgrids=true,
+  grid style={color=borderGray, dashed},
+  nodes near coords,
+  nodes near coords style={font=\scriptsize, color=ink},
+  enlarge x limits=0.28,
+  axis line style={color=slateMid}
+]
+\addplot[fill=slateLight, draw=alertRed, line width=0.8pt] coordinates {(1, 300)};
+\addplot[fill=ink, draw=ink] coordinates {(2, 100) (3, 100)};
+\draw[alertRed, dashed, thick] (axis cs:0.55,100) -- (axis cs:3.45,100);
+\node[anchor=south, font=\scriptsize, color=alertRed] at (axis cs:2.5,148) {Exact funded ceiling = 100};
+\draw[alertRed, -{Stealth[length=1.6mm]}] (axis cs:2.5,145) -- (axis cs:2.5,103);
+\end{axis}
+\end{tikzpicture}
+\caption{Concurrent admission under $K=3$ racing replicas on a 1,000-cent account at 10\,cents/request. Answers the overdraft component of our RQ: without shared atomicity, three replicas can admit up to 300 requests (2,000-cent overdraft), whereas both \nolinkurl{KVBalanceLedgerBackend} (300 goroutines) and \nolinkurl{SQLBalanceLedgerBackend} (180 goroutines) admit exactly 100 requests with 0 overdraft and $(b, r) = (0, 0)$.}
+\label{fig:overdraft}
+\end{figure}
+
+In both multi-replica tests, all goroutines block on a single barrier channel (\texttt{<-start}) and release simultaneously across three independent \texttt{BalanceLedger} instances. Every admitted goroutine immediately settles (\texttt{Settle(u, 10, 10)}). After barrier completion, every replica observes $(b, r) = (0, 0)$ via \texttt{Snapshot}, and a subsequent 1-cent \texttt{Reserve} fails on all three replicas.
+
+\subsection{Sub-Cent Nano-USD Carry Trajectory}
+
+Figure~\ref{fig:nano} illustrates Theorem~\ref{thm:safety}'s sub-cent carry invariant across a sequence of micro-priced requests (each costing $3.5 \times 10^6$ nano-USD = 0.35\,cents, estimated at $e=1$\,cent hold) on an account starting with $b = 5$\,cents. Immediately after Request~1 settles ($n = 3.5 \times 10^6$), whole-cent balance $b$ remains 5\,cents while spendable availability $A = 5 - 0 - \lceil 0.35 \rceil = 4$\,cents drops conservatively by 1\,cent. On Request~3 ($n + c = 10.5 \times 10^6$), one whole cent carries into $b \leftarrow 4$ leaving $n = 0.5 \times 10^6$ and $A = 3$\,cents---preserving exact cumulative spend of $10.5 \times 10^6$ nano-USD (1.05\,cents) with zero rounding leakage.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.90\linewidth,
+  height=4.8cm,
+  xlabel={Settled Micro-Request Index (0.35\,cents / $3.5\times 10^6$ nano-USD each)},
+  ylabel={Balance / Availability (cents)},
+  xmin=0, xmax=8,
+  ymin=0, ymax=6,
+  xtick={0,1,2,3,4,5,6,7,8},
+  ymajorgrids=true,
+  grid style={color=borderGray, dashed},
+  legend style={at={(0.98,0.96)}, anchor=north east, font=\scriptsize, draw=borderGray, fill=white},
+  axis line style={color=slateMid}
+]
+% Whole-cent balance b_u: starts 5, drops at req 3 (1.05->4), req 6 (2.10->3)
+\addplot[const plot, color=slateLight, line width=1.4pt, dashed] coordinates {
+  (0, 5) (1, 5) (2, 5) (3, 4) (4, 4) (5, 4) (6, 3) (7, 3) (8, 3)
+};
+% Exact continuous true remaining balance 5 - 0.35*k
+\addplot[color=slateMid, line width=1.1pt, dotted] coordinates {
+  (0, 5.0) (1, 4.65) (2, 4.30) (3, 3.95) (4, 3.60) (5, 3.25) (6, 2.90) (7, 2.55) (8, 2.20)
+};
+% Spendable A(b,0,n) = floor(true remaining) = 5 - ceil(0.35*k)
+\addplot[const plot, color=ink, line width=1.5pt] coordinates {
+  (0, 5) (1, 4) (2, 4) (3, 3) (4, 3) (5, 3) (6, 2) (7, 2) (8, 2)
+};
+\legend{Cached whole-cent $b_u$, Exact continuous balance, {Spendable $A(b_u, 0, n_u)$}}
+\end{axis}
+\end{tikzpicture}
+\caption{Sub-cent nano-USD carry trajectory for repeated 0.35-cent micro-requests on a 5-cent balance. Spendable availability $A(b, 0, n)$ strictly lower-bounds exact continuous remaining funds at every step while total nano-USD spend is conserved without rounding drift.}
+\label{fig:nano}
+\end{figure}
+
+\subsection{Backend Parity, Failure Modes, and Cross-Architecture Build Verification}
+
+Semantic parity tests (\texttt{TestDistributedBalanceLedger\_Semantics}) confirm identical behavior between \texttt{KVBalanceLedgerBackend} and \texttt{SQLBalanceLedgerBackend} across cold/unknown subjects, hold preservation across \texttt{SetBalance} refreshes, sub-cent \texttt{SettleNano} carry accumulation, \texttt{ReserveIdempotent} duplicate suppression, and \texttt{EvictIdle} hold protection. Additional router and controller suites (\texttt{go test -race} over \texttt{./routers} and \texttt{./controllers} balance, reserve, budget, and billing tests) pass alongside 4/4 cross-architecture builds (\texttt{linux/amd64}, \texttt{linux/arm64}, \texttt{darwin/arm64}, \texttt{windows/amd64}). Table~\ref{tab:backend-matrix} summarizes backend capabilities and deployment status.
+
+\begin{table}[t]
+\centering
+\caption{Backend comparison, failure-mode matrix, and deployment status (\texttt{hanzoai/ai\#231}).}
+\label{tab:backend-matrix}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\linewidth}{@{}Lcccll@{}}
+\toprule
+Backend & Multi-Pod & \texttt{REPLICAS>1} & Idempotency & Error Policy & Status \\
+\midrule
+In-pod mutex & No & Panics & In-memory map & Local & Deployed (1-pod) \\
+Embedded SQLite & No & Panics & Local table & Fail-closed & Test / 1-pod \\
+Shared SQL (PG/MySQL/MSSQL) & Yes & Allowed & Hold table & Fail-closed (5\,s) & Shipped + tested \\
+Hanzo KV / Valkey (Lua) & Yes & Allowed & Key TTL (600\,s) & Fail-closed (5\,s) & Shipped + tested \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Integration with Metered Compute and Agent Wallets}
+\label{sec:ecosystem}
+
+The distributed balance ledger operates as the real-time hot-path admission gate inside Hanzo's three-layer billing architecture:
+\begin{enumerate}
+  \item \emph{Payment custody and authoritative ledger (HIP-0018):} Hanzo Commerce (\texttt{/v1/commerce}) processes payment capture and converts fiat or token deposits into IAM credits, maintaining the authoritative double-entry transaction journal.
+  \item \emph{Unified compute-fleet metering (HIP-0121):} Across managed clusters, BYO Kubernetes clusters, and BYOC accounts (\texttt{/v1/clusters}), metered inference and sandbox compute usage streams back to the same per-subject credit balance so one prepaid balance governs both token streaming and isolated sandbox leases.
+  \item \emph{Autonomous bot wallets (HIP-0025):} Agents provisioned with W3C DIDs and smart-contract wallets settle prepaid RPC budgets into IAM credit subjects, allowing autonomous agents to execute parallel multi-turn inference calls across horizontally scaled gateways under identical zero-overdraft guarantees.
+\end{enumerate}
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Escrow transactions and hot-row concurrency.} O'Neil's Escrow Transactional Method~\cite{oneil1986escrow} established the foundational database technique for avoiding long-held write locks on hot numeric aggregate fields (such as account balances or inventory counters): reserve an upper-bound delta atomically via a conditional predicate, release the lock during long-running business work, and settle the exact difference later. Our \texttt{Reserve}/\texttt{SettleNano} state machine applies escrow semantics directly to streaming LLM gateways, adding exact integer nano-USD sub-cent carry and cross-backend SQL/Lua parity.
+
+\paragraph{Distributed transactions and financial ledgers.} Google Spanner~\cite{corbett2012spanner} and Calvin~\cite{thomson2012calvin} provide globally serializable multi-shard transactions via TrueTime and deterministic lock scheduling. High-throughput financial ledgers such as TigerBeetle~\cite{tigerbeetle} optimize single-cluster double-entry posting with strict integer accounting. In our architecture, authoritative double-entry settlement and payment rails live in Hanzo Commerce and IAM (HIP-0018) and on-chain bot wallets (HIP-0025), while the gateway balance ledger serves as a bounded-staleness, linearizable hot-path escrow cache that requires zero cross-shard distributed commit protocols on the inference hot path.
+
+\paragraph{Distributed rate limiting and token buckets.} Production edge proxies frequently implement sliding-window rate limits via server-side Redis/Valkey Lua scripts~\cite{redis-lua}. Unlike stateless rate limiters that replenish tokens over time, streaming AI billing requires asymmetric two-phase reserve/settle transitions where final cost differs from initial estimate and active holds must survive periodic authoritative balance refreshes without eviction.
+
+\section{Limitations and Future Work}
+\label{sec:limits}
+
+Four limitations merit explicit documentation:
+\begin{enumerate}
+  \item \emph{Network round-trip latency on the hot path:} Replacing an in-pod mutex with a remote SQL conditional \texttt{UPDATE} or KV Lua script introduces one LAN network RTT per reservation and settlement. While this latency (typically sub-millisecond on a local Valkey instance) is negligible relative to multi-second LLM streaming, we have not yet published live multi-node p99 throughput benchmarks under 10,000+ RPS sustained gateway load.
+  \item \emph{Estimate overshoot and tail under-estimation:} Theorem~\ref{thm:safety} guarantees zero overdraft whenever actual cost $c_j \le e_j \Lambda$. If a client omits \texttt{max\_tokens} and the gateway's upper-bound estimate $e_j$ underestimates an unusually long reasoning completion, the final settlement can push $b_u$ negative by at most the estimation gap; tightening mid-stream incremental checkpoints for long reasoning outputs remains future work.
+  \item \emph{Orphaned hold expiration on replica crash:} If an API replica crashes mid-stream before invoking \texttt{SettleNano}, its reserved hold remains locked in \texttt{reserved\_cents} until cleared by reconciliation or hold-lease expiration. Adding per-hold lease timestamps with bounded automatic sweep is tracked as a follow-up hardening step.
+  \item \emph{SQL test harness engine:} The CI multi-replica SQL race test exercises three independent database handles over shared WAL-mode SQLite; live PostgreSQL/\texttt{pgx} and MySQL staging load tests complement this unit proof prior to high-replica production promotion.
+\end{enumerate}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Scaling streaming language-model gateways horizontally requires eliminating cross-replica double-spend without blocking token delivery behind long-lived database locks. By pairing a four-integer escrow ledger with conservative ceiling-rounded nano-USD availability, dual linearizable backends (single-statement conditional SQL \texttt{UPDATE} and atomic KV/Valkey Lua scripts), idempotent hold deduplication, and fail-closed startup enforcement (\texttt{AssertReplicaSafety}), \texttt{hanzoai/ai} unblocks multi-replica \texttt{CLOUD\_REPLICAS > 1} deployments with provable zero overdraft and exact sub-cent conservation.
+
+\appendix
+\section{Schema Specification and Server-Side Settlement Scripts}
+\label{app:schema}
+
+Table~\ref{tab:sql-schema} records the exact columns registered via \texttt{SyncSchema} in \nolinkurl{object/balance_ledger_distributed.go} (\texttt{hanzoai/ai\#231}, commit \texttt{f19a131a}), and Listing~\ref{lst:lua-settle} presents the companion Valkey/KV Lua scripts for sub-cent settlement and hold-safe eviction.
+
+\begin{table}[h]
+\centering
+\caption{Relational schema for distributed atomic credit reservations (\nolinkurl{balance_ledger_row}) and idempotent hold deduplication (\nolinkurl{balance_ledger_hold_row}).}
+\label{tab:sql-schema}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\linewidth}{@{}lllL@{}}
+\toprule
+Table & Column & Type & Invariant / Role \\
+\midrule
+\nolinkurl{balance_ledger_row} & \texttt{subject} & \texttt{TEXT PK} & Billing subject identifier (IAM user, org, or agent wallet). \\
+\nolinkurl{balance_ledger_row} & \texttt{balance\_cents} & \texttt{INT64} & Last authoritative whole-cent balance minus settled whole cents. \\
+\nolinkurl{balance_ledger_row} & \texttt{reserved\_cents} & \texttt{INT64} & Sum of active upper-bound holds across all replicas ($\ge 0$). \\
+\nolinkurl{balance_ledger_row} & \texttt{spent\_nano} & \texttt{INT64} & Settled sub-cent remainder in $[0, 9{,}999{,}999]$ nano-USD. \\
+\nolinkurl{balance_ledger_row} & \texttt{fetched\_at\_ns} & \texttt{INT64} & Unix nanosecond timestamp of last \texttt{SetBalance} refresh. \\
+\midrule
+\nolinkurl{balance_ledger_hold_row} & \texttt{hold\_key} & \texttt{TEXT PK} & Composite \texttt{subject || 0x00 || idempotencyKey} deduplication key. \\
+\nolinkurl{balance_ledger_hold_row} & \texttt{subject} & \texttt{TEXT} & Associated billing subject for auditability and sweep. \\
+\nolinkurl{balance_ledger_hold_row} & \texttt{est\_cents} & \texttt{INT64} & Reserved upper-bound amount in whole cents. \\
+\nolinkurl{balance_ledger_hold_row} & \texttt{created\_at\_ns} & \texttt{INT64} & Creation timestamp used by \texttt{EvictIdle} cleanup. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{lstlisting}[caption={Server-side Valkey/KV Lua scripts for sub-cent carry settlement (\texttt{kvSettleScript}) and hold-safe idle eviction (\texttt{kvEvictIfIdleScript}).},label={lst:lua-settle}]
+-- kvSettleScript(KEYS={ledgerKey}, ARGV={estCents, actualNano})
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local bal  = tonumber(redis.call('HGET', KEYS[1], 'balance_cents') or '0')
+local res  = tonumber(redis.call('HGET', KEYS[1], 'reserved_cents') or '0')
+local nano = tonumber(redis.call('HGET', KEYS[1], 'spent_nano') or '0')
+res = math.max(0, res - tonumber(ARGV[1]))
+nano = nano + tonumber(ARGV[2])
+local whole = math.floor(nano / 10000000)
+bal = bal - whole
+nano = nano - (whole * 10000000)
+redis.call('HSET', KEYS[1], 'balance_cents', tostring(bal),
+           'reserved_cents', tostring(res), 'spent_nano', tostring(nano))
+return 1
+
+-- kvEvictIfIdleScript(KEYS={ledgerKey}, ARGV={cutoffNs})
+if redis.call('EXISTS', KEYS[1]) == 0 then return 0 end
+local res = tonumber(redis.call('HGET', KEYS[1], 'reserved_cents') or '0')
+local ts  = tonumber(redis.call('HGET', KEYS[1], 'fetched_at_ns') or '0')
+if res == 0 and ts < tonumber(ARGV[1]) then
+  redis.call('DEL', KEYS[1])
+  return 1
+end
+return 0
+\end{lstlisting}
+
+\noindent Reproduction commands (verified on \texttt{hanzoai/ai} commit \texttt{f19a131a}):
+\begin{lstlisting}[language=bash]
+go test -v -race ./object \
+  -run 'TestDistributed|TestInitBalanceLedger|TestLedger|TestSinglePodReplicaHint'
+go test -race . ./routers -run TestBalance
+go test -race ./controllers -run 'TestReserve|TestBudget|TestBilling'
+\end{lstlisting}
+
+\begin{thebibliography}{10}
+
+\bibitem{oneil1986escrow}
+P.~E. O'Neil.
+\newblock The escrow transactional method.
+\newblock \emph{ACM Transactions on Database Systems (TODS)}, 11(4):405--430, 1986.
+
+\bibitem{corbett2012spanner}
+J.~C. Corbett, J.~Dean, M.~Epstein, A.~Fikes, C.~Frost, J.~J. Furman, S.~Ghemawat, A.~Gubarev, C.~Heiser, P.~Hochschild, et~al.
+\newblock Spanner: Google's globally distributed database.
+\newblock \emph{ACM Transactions on Computer Systems (TOCS)}, 31(3):1--22, 2013.
+
+\bibitem{thomson2012calvin}
+A.~Thomson, T.~Diamond, S.-C. Weng, K.~Ren, P.~Shao, and D.~J. Abadi.
+\newblock Calvin: Fast distributed transactions for partitioned database systems.
+\newblock In \emph{Proceedings of the ACM SIGMOD International Conference on Management of Data}, pages 1--12, 2012.
+
+\bibitem{tigerbeetle}
+TigerBeetle Team.
+\newblock TigerBeetle: Distributed Financial Accounting Database Architecture.
+\newblock \url{https://docs.tigerbeetle.com/}, 2025.
+
+\bibitem{redis-lua}
+Valkey and Redis Contributors.
+\newblock Atomicity of Server-Side Lua Script Execution in In-Memory Key-Value Stores.
+\newblock Technical Documentation, 2025.
+
+\bibitem{hip0018}
+Hanzo AI Team.
+\newblock HIP-0018: Payment Processing Standard.
+\newblock Hanzo Improvement Proposals, \texttt{github.com/hanzoai/hips}, 2026.
+
+\bibitem{hip0025}
+Hanzo AI Team.
+\newblock HIP-0025: Bot Agent Wallet \& RPC Billing Protocol.
+\newblock Hanzo Improvement Proposals, \texttt{github.com/hanzoai/hips}, 2026.
+
+\bibitem{hip0121}
+Hanzo AI Team.
+\newblock HIP-0121: BYO Compute Fleet \& Metered Billing.
+\newblock Hanzo Improvement Proposals, \texttt{github.com/hanzoai/hips}, 2026.
+
+\end{thebibliography}
+
+\end{document}

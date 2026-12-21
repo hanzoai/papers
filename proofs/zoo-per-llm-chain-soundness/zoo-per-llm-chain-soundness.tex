@@ -1,0 +1,234 @@
+% Zoo Per-LLM Chain Soundness
+% HIP-0024, HIP-1479
+\documentclass[10pt,letterpaper]{article}
+
+\newif\ifarxiv
+\arxivfalse % Set \arxivtrue for standalone arXiv upload (omits Hanzo cover)
+
+\ifarxiv
+  \usepackage[margin=0.85in,headheight=15pt]{geometry}
+\else
+  \usepackage{../../shared/hanzocover}
+  \geometry{margin=0.85in,headheight=15pt}
+\fi
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\definecolor{ink}{HTML}{000000}
+\definecolor{slate}{HTML}{334155}
+\definecolor{muted}{HTML}{64748B}
+\definecolor{slateMid}{HTML}{475569}
+\definecolor{slateLight}{HTML}{94A3B8}
+\definecolor{borderGray}{HTML}{CBD5E1}
+\definecolor{softBg}{HTML}{F8FAFC}
+\definecolor{rowTint}{HTML}{F1F5F9}
+\definecolor{alertRed}{HTML}{B91C1C}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=ink,
+  citecolor=slate,
+  urlcolor=slate,
+  pdftitle={Zoo Per-LLM Chain Soundness: Deterministic Gradient Ordering, Attribution Graphs, and Reproducibility},
+  pdfauthor={Zoo Labs Foundation and Hanzo AI Research}
+}
+
+\emergencystretch=2.5em
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{muted}\textsc{Zoo Per-LLM Chain Soundness}}
+\fancyhead[R]{\footnotesize\color{muted}\textsc{Zoo Labs Foundation $\cdot$ Hanzo AI Research}}
+\fancyfoot[C]{\footnotesize\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{borderGray}\leaders\hrule height \headrulewidth\hfill}}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{lemma}[theorem]{Lemma}
+\newtheorem{corollary}[theorem]{Corollary}
+\newtheorem{proposition}[theorem]{Proposition}
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{remark}
+\newtheorem{remark}{Remark}
+
+\setlist{itemsep=2pt,topsep=3pt}
+
+\providecommand{\hanzosubtitle}[1]{}
+\providecommand{\hanzocoverauthor}[1]{}
+
+\title{Zoo Per-LLM Chain Soundness}
+\hanzosubtitle{Deterministic Gradient Ordering, Attribution-Graph Integrity, and Byte-Identical Training Reproducibility (HIP-0024, HIP-1479)}
+\hanzocoverauthor{Zoo Labs Foundation and Hanzo AI Research}
+\author{Zoo Labs Foundation and Hanzo AI Research}
+\date{December 2026}
+
+\begin{document}
+
+\ifarxiv\else
+  \pagenumbering{roman}
+  \hanzocoverpage
+  \pagenumbering{arabic}
+  \setcounter{page}{1}
+\fi
+
+\thispagestyle{plain}
+\begin{center}
+  {\LARGE\bfseries\color{ink} Zoo Per-LLM Chain Soundness\par}
+  \vspace{4pt}
+  {\large\color{slate} Deterministic Gradient Ordering, Attribution-Graph Integrity, and Byte-Identical Training Reproducibility (HIP-0024, HIP-1479)\par}
+  \vspace{10pt}
+  {\normalsize Zoo Labs Foundation and Hanzo AI Research\par}
+  \vspace{2pt}
+  {\small\color{muted} \texttt{research@zoo.ngo} \quad$\cdot$\quad \texttt{z@hanzo.ai}\par}
+  \vspace{2pt}
+  {\small\color{muted} December 2026\par}
+\end{center}
+\vspace{6pt}
+
+\begin{abstract}
+\noindent The Zoo per-LLM training chain commits every gradient update applied to a dedicated foundation model onto a post-quantum Quasar-finalized ledger (HIP-0024, HIP-1479). This note proves three soundness properties: (i) deterministic gradient ordering and state transition via lexicographic contributor sorting and Block-STM serializability; (ii) uniqueness and tamper-evidence of the on-chain attribution graph mapping training steps to contributors for deterministic compensation; and (iii) byte-identical training reproducibility, establishing that any independent party given the genesis state, kernel manifest, recorded batches, and chain head reconstructs the exact final model weights. Post-quantum finality follows directly from QuasarCert inheritance~\cite{quasar-cert}. We specify the canonical left-fold reduction procedure, per-block field layout, verification replay procedure, and explicit floating-point kernel-pinning preconditions.
+\end{abstract}
+
+\section{Background and Block Model}
+\label{sec:bg}
+
+A Zoo per-LLM training chain dedicates one sovereign chain instance to a single model lineage. Each finalized block records:
+\begin{itemize}[nosep]
+  \item training step index $t$;
+  \item input batch hash $\mathsf{b}_t$ (Merkle root over the step's training batch);
+  \item gradient delta hash $\mathsf{g}_t$;
+  \item sorted contributor identities $\mathsf{c}_t$ (Decentralized Identifiers, DIDs);
+  \item post-update model state root $\mathsf{m}_t$.
+\end{itemize}
+
+Execution builds on Block-STM-as-consensus serializable execution~\cite{dagevm-lean}: gradient updates within a single step aggregate synchronously (as in synchronous SGD), while blocks enforce strict causal ordering across training steps.
+
+\section{Deterministic Gradient Ordering}
+\label{sec:order}
+
+\begin{definition}[Gradient batch]
+\label{def:batch}
+A \emph{gradient batch} for step $t$ is the multiset $G_t = \{ g_t^{(c)} \mid c \in \mathcal{C}_t \}$, where $\mathcal{C}_t$ is the set of contributors submitting gradients for step $t$.
+\end{definition}
+
+\begin{definition}[Aggregation rule]
+\label{def:agg}
+The synchronous step aggregate is the arithmetic mean $\bar{g}_t = \frac{1}{|\mathcal{C}_t|} \sum_{c \in \mathcal{C}_t} g_t^{(c)}$.
+\end{definition}
+
+\begin{lemma}[Order determinism within a batch]
+\label{lem:order-indep}
+Although IEEE~754 floating-point addition is non-associative, fixing a canonical total order over contributors (lexicographic byte order on contributor DIDs) paired with a fixed left-fold reduction yields a unique floating-point aggregate $\bar{g}_t$. The chain enforces this order at the block-encoding layer.
+\end{lemma}
+
+\begin{proof}
+Let $c_{(1)} < c_{(2)} < \dots < c_{(k)}$ be the unique lexicographic DID sort of $\mathcal{C}_t$, where each $g^{(c)}$ is a fixed-dimension $d$ IEEE~754 binary32 (or binary16) vector in row-major order. Defining the aggregate by left-fold
+\[
+  \bar{g}_t = \frac{1}{k} \cdot \Bigl(\bigl(\dots((g^{(c_{(1)})} + g^{(c_{(2)})}) + g^{(c_{(3)})}) + \dots\bigr) + g^{(c_{(k)})}\Bigr)
+\]
+under pinned IEEE~754 round-to-nearest-even semantics and pinned FMA mode (disabled by default in deterministic mode) specifies a single parenthesization and rounding sequence, making $\bar{g}_t$ uniquely determined by $G_t$.
+\end{proof}
+
+\begin{theorem}[Deterministic state transition]
+\label{thm:det-order}
+Let $b$ be a per-LLM chain block finalized under QuasarCert. Given pinned genesis parameters $(\mathrm{KernelManifest}, \eta(\cdot))$, the post-block model state root $\mathsf{m}_b$ is a deterministic pure function of the pre-state $\mathsf{m}_{b-1}$ and the committed gradient batch $G_b$.
+\end{theorem}
+
+\begin{proof}
+By Lemma~\ref{lem:order-indep}, the aggregate gradient $\bar{g}_b$ is uniquely determined from $G_b$ under $\mathrm{KernelManifest}$. Block-STM serializability~\cite{dagevm-lean} enforces a single global order of blocks across validators. Given the genesis-pinned deterministic learning-rate schedule $\eta(b)$, the parameter update $\theta_b = \theta_{b-1} - \eta(b) \cdot \bar{g}_b$ and its state commitment $\mathsf{m}_b = H(\theta_b)$ are deterministic functions of $(\theta_{b-1}, G_b, \mathrm{KernelManifest}, \eta(b))$.
+\end{proof}
+
+\section{Attribution-Graph Integrity}
+\label{sec:attr}
+
+\begin{definition}[Attribution graph]
+\label{def:attr}
+The \emph{attribution graph} of a per-LLM chain is the directed acyclic graph $\mathcal{G}_M = (V, E)$ where:
+\begin{itemize}[nosep]
+  \item $V$ is the set of contributors recorded in any finalized block of the chain;
+  \item $(c, c') \in E$ iff $c$ contributed at step $t$ and $c'$ contributed at step $t' > t$ along the same model lineage.
+\end{itemize}
+Edges carry weights reflecting the marginal loss reduction attributable to $c$'s committed step-$t$ update.
+\end{definition}
+
+\begin{theorem}[Attribution-graph integrity]
+\label{thm:attr-integ}
+If the per-LLM chain is finalized under QuasarCert, then the attribution graph $\mathcal{G}_M$ derived from the chain is unique and tamper-evident: modifying any committed $(\mathsf{b}_t, \mathsf{g}_t, \mathsf{c}_t)$ tuple alters $\mathsf{m}_t$ and invalidates the QuasarCert at block $t$.
+\end{theorem}
+
+\begin{proof}
+Each block's Merkle commitment binds $(\mathsf{b}_t, \mathsf{g}_t, \mathsf{c}_t, \mathsf{m}_t)$ into the block hash and thus into the QuasarCert subject $\mathsf{subj}_b$. Any post-finalization mutation changes $\mathsf{subj}_b$; by Theorem~7.5 of~\cite{quasar-cert}, forging a valid QuasarCert on an altered subject succeeds with probability at most $\mathsf{negl}(\lambda)$.
+\end{proof}
+
+\begin{corollary}[Contributor compensation determinism]
+\label{cor:comp}
+Each contributor's compensation share, defined as a deterministic path-sum weight function over $\mathcal{G}_M$, is uniquely and reproducibly determined by the finalized chain history.
+\end{corollary}
+
+\section{Byte-Identical Reproducibility}
+\label{sec:repro}
+
+\begin{definition}[Reproducibility predicate]
+\label{def:repro}
+Given a finalized chain head $b^\star$, public initial model state $\mathsf{m}_0$, and genesis $\mathrm{KernelManifest}$, the chain is \emph{byte-identically reproducible} iff any party that (1) initializes from $\mathsf{m}_0$, (2) replays blocks $b = 1, \dots, b^\star$ in chain order, and (3) applies canonical left-fold aggregation (Lemma~\ref{lem:order-indep}) under $\mathrm{KernelManifest}$ obtains the exact byte-identical final model weights $\theta_{b^\star}$ satisfying $H(\theta_{b^\star}) = \mathsf{m}_{b^\star}$.
+\end{definition}
+
+\begin{theorem}[Reproducibility]
+\label{thm:repro}
+Under pinned deterministic arithmetic kernels declared in $\mathrm{KernelManifest}$, the Zoo per-LLM chain is byte-identically reproducible.
+\end{theorem}
+
+\begin{proof}
+By Theorem~\ref{thm:det-order}, every block transition $\theta_{b-1} \mapsto \theta_b$ is deterministic given the committed gradient batch and genesis kernel manifest. By Theorem~\ref{thm:attr-integ}, the recorded batches and contributor orderings are tamper-evident. Induction on $b = 1, \dots, b^\star$ implies that $\theta_{b^\star}$ is uniquely determined by $(\mathsf{m}_0, \mathrm{KernelManifest})$ and the finalized block sequence, enabling any verifier honoring the pinned IEEE~754 format and deterministic CUDA/ROCm kernel set to reconstruct $\theta_{b^\star}$ bit-for-bit.
+\end{proof}
+
+\begin{remark}[Floating-point hardware caveat]
+Unconstrained GPU kernels exhibit non-determinism across thread scheduling and warp reductions. Reproducibility holds strictly under the NVIDIA cuBLAS / AMD rocBLAS deterministic-ops subset pinned in block-0 $\mathrm{KernelManifest}$. Introducing a new kernel version or incompatible hardware architecture requires an explicit genesis update (protocol fork) rather than silent substitution.
+\end{remark}
+
+\section{Per-Block Storage Layout and Replay Verification}
+\label{sec:layout}
+
+Table~\ref{tab:layout} specifies the canonical per-block commitment layout. Any block violating lexicographic DID ordering of \texttt{contributors} is rejected at block validation.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textsc{Field} & \textsc{Type} & \textsc{Size} \\
+\midrule
+\texttt{chain\_id} (model registry ID) & \texttt{uint64} & 8\,B \\
+\texttt{step\_index} $t$ & \texttt{uint64} & 8\,B \\
+\texttt{batch\_root} $\mathsf{b}_t$ & \texttt{bytes32} & 32\,B \\
+\texttt{gradient\_root} $\mathsf{g}_t$ & \texttt{bytes32} & 32\,B \\
+\texttt{contributors} (lexicographically sorted DIDs) & \texttt{bytes[]} & variable \\
+\texttt{model\_root} $\mathsf{m}_t$ & \texttt{bytes32} & 32\,B \\
+\texttt{quasar\_cert} $\mathcal{C}_t$ & cert tuple & $\approx 8$\,KB \\
+\bottomrule
+\end{tabular}
+\caption{Per-LLM training chain block commitment layout.}
+\label{tab:layout}
+\end{table}
+
+\paragraph{Independent replay test procedure.} Any third party verifies a finalized model head $b^\star$ by: (1) snapshotting chain head $b^\star$; (2) reading $(\mathsf{m}_0, \mathrm{KernelManifest})$ from block~0; (3) retrieving each block's input batch (addressed via IPFS from $\mathsf{b}_t$) and gradient commitments (from $\mathsf{g}_t$); (4) replaying steps $1,\dots,b^\star$ under the pinned deterministic kernels; and (5) checking $H(\theta_{b^\star}) = \mathsf{m}_{b^\star}$. Related specifications include HIP-0024~\cite{hip0024}, HIP-1479~\cite{hip1479}, ZIP-0400 (inference/training contract surface), ZIP-0401 (per-LLM chains), ZIP-0405 (deterministic kernel manifest format), and ZIP-0418 (attribution-graph payout rules).
+
+\begin{thebibliography}{9}
+\bibitem{quasar-cert} Z.~Kelling, ``QuasarCert Soundness, Quasar 3.0,'' Formal Soundness Proofs, December 2025.
+\bibitem{dagevm-lean} Lux Industries, ``Formal Verification of Block-STM DAG EVM Serializability,'' Lean~4 Formal Proof Suite (\texttt{Consensus/DAGEVM.lean}), 2026.
+\bibitem{zoo-2021} A.~Worring and Z.~Kelling, ``Zoo: Decentralized Conservation and Open AI Infrastructure,'' Technical Whitepaper, October 2021.
+\bibitem{hip0024} Zoo Labs Foundation and Hanzo AI Research, ``HIP-0024: Sovereign DAO Governance and Decentralized AI Networks,'' Hanzo Improvement Proposals, 2026.
+\bibitem{hip1479} Hanzo AI Research and Zoo Labs Foundation, ``HIP-1479: Thinking Chains and Verifiable Model Lineage,'' Hanzo Improvement Proposals, 2026.
+\end{thebibliography}
+
+\end{document}

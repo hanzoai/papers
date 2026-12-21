@@ -1,0 +1,627 @@
+% Replacing etcd with Post-Quantum Quasar Consensus in Kubernetes Control Planes
+% HIP-1482, HIP-1486, HIP-0125
+\documentclass[10pt,letterpaper]{article}
+
+\newif\ifarxiv
+\arxivfalse % Set \arxivtrue for standalone arXiv upload (omits Hanzo cover)
+
+\ifarxiv
+  \usepackage[margin=0.85in,headheight=18pt]{geometry}
+\else
+  \usepackage{../shared/hanzocover}
+  \geometry{margin=0.85in,headheight=18pt}
+\fi
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{xcolor}
+\usepackage{fancyhdr}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usetikzlibrary{arrows.meta,positioning,fit,calc}
+\usepackage{xurl}
+\usepackage{hyperref}
+
+\definecolor{ink}{HTML}{000000}
+\definecolor{slate}{HTML}{334155}
+\definecolor{muted}{HTML}{64748B}
+\definecolor{slateMid}{HTML}{475569}
+\definecolor{slateLight}{HTML}{94A3B8}
+\definecolor{borderGray}{HTML}{CBD5E1}
+\definecolor{softBg}{HTML}{F8FAFC}
+\definecolor{rowTint}{HTML}{F1F5F9}
+\definecolor{alertRed}{HTML}{B91C1C}
+
+\hypersetup{
+  colorlinks=true,
+  linkcolor=ink,
+  citecolor=slate,
+  urlcolor=slate,
+  pdftitle={Replacing etcd with Post-Quantum Quasar Consensus in Kubernetes Control Planes},
+  pdfauthor={Zach Kelling and Hanzo AI Research}
+}
+
+\emergencystretch=2.5em
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\footnotesize\color{muted}\textsc{Replacing etcd with Post-Quantum Quasar Consensus}}
+\fancyhead[R]{\footnotesize\color{muted}\textsc{Hanzo AI Research}}
+\fancyfoot[C]{\footnotesize\color{muted}\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{borderGray}\leaders\hrule height \headrulewidth\hfill}}
+
+\newtheorem{definition}{Definition}
+\newtheorem{proposition}{Proposition}
+\newtheorem{theorem}{Theorem}
+\newtheorem{invariant}{Invariant}
+
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\setlist{itemsep=2pt,topsep=3pt}
+
+\providecommand{\hanzosubtitle}[1]{}
+\providecommand{\hanzocoverauthor}[1]{}
+
+\title{Replacing \texttt{etcd} with Post-Quantum Quasar Consensus in Kubernetes Control Planes}
+\hanzosubtitle{Pure-PQ ZAP Peer Replication, Fencing-Token Failover Under \texttt{fsync} Jitter, Embedded MVCC Storage, and Zero-Downtime Migration (HIP-1482, HIP-1486, HIP-0125)}
+\hanzocoverauthor{Zach Kelling and Hanzo AI Research}
+\author{Zach Kelling and Hanzo AI Research}
+\date{December 2026}
+
+\begin{document}
+
+\ifarxiv\else
+  \pagenumbering{roman}
+  \hanzocoverpage
+  \pagenumbering{arabic}
+  \setcounter{page}{1}
+\fi
+
+\thispagestyle{plain}
+\begin{center}
+  {\LARGE\bfseries\color{ink} Replacing \texttt{etcd} with Post-Quantum Quasar Consensus\\in Kubernetes Control Planes\par}
+  \vspace{4pt}
+  {\large\color{slate} Pure-PQ ZAP Peer Replication, Fencing-Token Failover Under \texttt{fsync} Jitter, Embedded MVCC Storage, and Zero-Downtime Migration (HIP-1482, HIP-1486, HIP-0125)\par}
+  \vspace{10pt}
+  {\normalsize Zach Kelling and Hanzo AI Research\par}
+  \vspace{2pt}
+  {\small\color{muted} Hanzo AI Research \quad$\cdot$\quad \texttt{z@hanzo.ai}\par}
+  \vspace{2pt}
+  {\small\color{muted} December 2026\par}
+\end{center}
+\vspace{6pt}
+
+\begin{abstract}
+\noindent Kubernetes control planes depend on \texttt{etcd} for linearizable key-value state, revision-ordered watches, compaction, and leases, yet standard Raft-and-BoltDB \texttt{etcd} deployments exhibit two structural vulnerabilities: leader stability collapse under storage \texttt{fsync} jitter paired with single-writer B+tree lock contention, and classical elliptic-curve TLS exposure on inter-node peer links. We present the architecture, formal safety invariants, and migration protocol of the \texttt{quasar://} datastore driver in \texttt{hanzoai/kine} alongside the unified Quasar high-availability standard (HIP-1482, HIP-1486, HIP-0125). The driver translates the \texttt{etcd} v3 gRPC KV, Watch, Compact, and Lease contract onto an append-only 20-byte \texttt{ZAP1} binary write-ahead log (CRC32 integrity, torn-tail truncation, automatic 256\,MiB zstd-compressed snapshot compaction) paired with an in-memory B-tree MVCC index and ZapDB embedded MVCC coordination storage. Peer replication enforces Pure Post-Quantum mTLS~1.3 (\texttt{ML-KEM-1024} + FIPS~204 \texttt{ML-DSA-65}) fail-closed, detects in-flight \texttt{fsync} stalls concurrently to trigger deterministic writer-pinning failover with monotonic term and epoch fencing, and serves linearizable follower reads via \texttt{ReadIndex}. To migrate live clusters safely, \texttt{kine-quasar-migrate} ingests offline \texttt{etcd} snapshots or consistent head-revision live ranges and reopens the resulting WAL from disk to verify key-for-key metadata and canonical SHA-256 parity.
+\end{abstract}
+
+\section{Introduction}
+\label{sec:intro}
+
+The Kubernetes API server (\texttt{kube-apiserver}) delegates all cluster state---pod specifications, endpoints, secrets, leases, and custom resources---to an \texttt{etcd} v3 gRPC datastore~\cite{burns2016borg}. While \texttt{etcd}'s Raft consensus~\cite{ongaro2014raft} and BoltDB (\texttt{bbolt}) B+tree backend provide strong linearizability under dedicated NVMe storage, production edge and multi-service clusters routinely encounter three operational failure modes:
+\begin{enumerate}
+  \item \emph{Storage \texttt{fsync} jitter and leader election storms:} Because BoltDB serializes writes behind a global page-allocation lock and flushes dirty B+tree pages synchronously on commit, transient disk latency spikes stall the Raft leader's heartbeat loop and trigger cascading leader re-elections across the cluster. Even on fast local solid-state storage, measured \texttt{bbolt} single-transaction commits take 16.75\,ms compared to 8.2\,$\mu$s in LSM/MVCC ZapDB (a 99.95\% reduction in commit latency)~\cite{hip1486}.
+  \item \emph{Consensus engine sprawl:} Running separate Raft, Sentinel, ZooKeeper, and \texttt{etcd} committees for Kubernetes, SQL, KV, object storage, and analytics multiplies resident memory and competing \texttt{fsync} streams on shared hosts~\cite{hanzo2026quasar}.
+  \item \emph{Classical cryptographic debt:} Standard \texttt{etcd} peer links negotiate classical TLS (ECDSA/RSA over NIST P-curves), exposing long-lived cluster secrets and control-plane traffic to harvest-now-decrypt-later attacks despite the standardization of NIST FIPS~203 (\texttt{ML-KEM})~\cite{nist2024fips203} and FIPS~204 (\texttt{ML-DSA})~\cite{nist2024fips204}.
+\end{enumerate}
+
+This paper investigates the following research question:
+
+\medskip
+\noindent\emph{Research Question (RQ).} How can a drop-in Kubernetes \texttt{etcd} v3 datastore shim replace classical Raft and BoltDB with Pure Post-Quantum Quasar replication, concurrent \texttt{fsync}-stall failover, and monotonic epoch fencing while preserving linearizable KV/Watch/Compact/Lease semantics and verifiable SHA-256 migration parity?
+\medskip
+
+Grounded in HIP-1482~\cite{hip1482}, HIP-1486~\cite{hip1486}, HIP-0125~\cite{hip0125}, the shipped Go implementation in \texttt{hanzoai/kine} (\texttt{pkg/drivers/quasar/} and \texttt{cmd/kine-quasar-migrate}), and published Hanzo consensus benchmarks~\cite{hanzo2026quasar,hip1486}, we make three primary contributions:
+\begin{enumerate}
+  \item \emph{Failure-domain and quorum formalization:} We formalize the strict separation between crash-fault infrastructure HA coordination ($Q = \lfloor N/2 \rfloor + 1$) and Byzantine fault-tolerant validator consensus ($n = 3f+1$, $Q_{\mathrm{BFT}} = \lfloor 2n/3 \rfloor + 1$), proving via the Pigeonhole Principle why deploying four equal-weight BFT validators on three physical hosts cannot survive a single-host outage, and establishing three-boundary monotonic fencing (Ingress, Writer, and Storage).
+  \item \emph{\texttt{hanzoai/kine} \texttt{quasar://} datastore architecture:} We detail the \texttt{etcd} v3-to-Quasar translation layer: the 20-byte \texttt{ZAP1} binary WAL (\texttt{kine.zap.log}) with CRC32 framing, torn-tail truncation, and 256\,MiB zstd-compressed atomic snapshot rewrites; in-memory B-tree MVCC indexing alongside fleet-wide ZapDB embedded storage; fail-closed Pure-PQ mTLS~1.3 (\texttt{ML-KEM-1024} + \texttt{ML-DSA-65}) peer links; and concurrent \texttt{FsyncStalled} detection triggering deterministic writer-pinning failover without waiting for full lease expiry.
+  \item \emph{Verified zero-parity-loss migration and comparative evaluation:} We specify \texttt{kine-quasar-migrate} for both offline \texttt{bbolt} snapshots and consistent head-revision live \texttt{etcd} clusters with post-write disk reopen and canonical SHA-256 verification, and compare \texttt{quasar://} against \texttt{etcd}, SQLite-kine, and PostgreSQL-kine alongside published Apple M1~Max benchmarks of the underlying Quasar, Pure-PQ ZAP, and ZapDB subsystems.
+\end{enumerate}
+
+\section{Threat Model and Quorum Separation}
+\label{sec:threat}
+
+Control-plane datastores hold every Kubernetes secret, service-account signing key, admission policy, and writer lease in a cluster. We establish the threat model and failure-domain boundaries before detailing the implementation.
+
+\subsection{Principals, Trust Boundaries, and Adversary Capabilities}
+\begin{itemize}
+  \item \emph{API Server Clients (\texttt{kube-apiserver} / \texttt{k3s}):} Connect over loopback (\texttt{127.0.0.1:2379}) to the local \texttt{kine} process using the standard \texttt{etcd} v3 gRPC protocol.
+  \item \emph{Quasar Control-Plane Peers (\texttt{kine} / \texttt{hanzod}):} $N$ voting nodes identified by stable \texttt{node-id} strings communicating over Pure-PQ mTLS~1.3 ZAP TCP (\texttt{:2380}).
+  \item \emph{Network and Storage Adversaries:} May drop, reorder, delay, or partition inter-node packets; induce arbitrary \texttt{fsync} latency spikes or abrupt power loss mid-write; inject classical TLS/P-curve downgrade probes; or record encrypted east-west traffic for future quantum cryptanalysis.
+\end{itemize}
+
+\subsection{Separating Infrastructure HA Quorum from BFT Validator Consensus}
+A recurring architectural defect in sovereign clusters is conflating crash-fault infrastructure high availability with Byzantine fault-tolerant chain consensus. HIP-1482~\cite{hip1482} separates these into two orthogonal planes:
+\begin{itemize}
+  \item \emph{Plane A (Infrastructure HA Quorum):} Coordinates Kubernetes state (\texttt{kine}), writer leases, and monotonic fencing epochs across $N \in \{1, 3, 5, 7\}$ nodes using majority quorum $Q = \lfloor N/2 \rfloor + 1$ (tolerating $f_{\mathrm{crash}} = \lfloor (N-1)/2 \rfloor$ host failures; e.g., $Q=2/3$ survives one host loss).
+  \item \emph{Plane B (Byzantine Validator Consensus):} Orders sovereign ledger state across $n = 3f+1$ independent failure domains with $Q_{\mathrm{BFT}} = \lfloor 2n/3 \rfloor + 1$ (tolerating $f$ Byzantine faults; HIP-0125 targets $Q=5/7$ for full $f=2$ BFT placement certification).
+\end{itemize}
+
+\begin{theorem}[Failure-Domain Impossibility for 4 BFT Validators on 3 Hosts]
+\label{thm:pigeonhole}
+Let a BFT committee consist of $n = 4$ equal-weight validators $V = \{v_1, v_2, v_3, v_4\}$ requiring quorum $Q_{\mathrm{BFT}} = \lfloor 2(4)/3 \rfloor + 1 = 3$. For any assignment $\psi: V \to H$ onto $|H| = 3$ physical hosts, there exists a single host $h^* \in H$ whose crash immediately halts BFT finality, even though a 3-host crash-fault infrastructure quorum ($Q = 2/3$) remains live.
+\end{theorem}
+
+\begin{proof}
+By the Pigeonhole Principle, since $|V| = 4 > 3 = |H|$, at least one host $h^* \in H$ satisfies $|\psi^{-1}(h^*)| \ge \lceil 4/3 \rceil = 2$. A single failure of host $h^*$ simultaneously removes at least two validators, leaving at most $4 - 2 = 2 < 3 = Q_{\mathrm{BFT}}$ live voting weight and halting BFT progress. Meanwhile, removing $h^*$ from a 3-host CFT infrastructure group leaves $3 - 1 = 2 \ge Q = 2$ live voters, preserving infrastructure liveness. Consequently, $f=1$ BFT liveness requires at least four independent physical failure domains, and validator signing keys must never be replicated across hosts for active-active failover (which causes double-signing equivocation).
+\end{proof}
+
+\subsection{Non-Goals and Assumptions}
+The \texttt{quasar://} driver in \texttt{hanzoai/kine} implements crash-fault majority replication ($Q = \lfloor N/2 \rfloor + 1$) over Pure-PQ mTLS links for Kubernetes control-plane state; it does not claim Byzantine resilience against compromised control-plane hosts inside a 3-node cluster. Full Byzantine placement certification requires the $n = 3f+1$ threshold-certified Quasar BFT profile (HIP-0125~\cite{hip0125}) over independent failure domains.
+
+\section{Architecture of \texttt{hanzoai/kine} \texttt{quasar://}}
+\label{sec:arch}
+
+Figure~\ref{fig:arch} presents the end-to-end architecture replacing \texttt{etcd} with \texttt{hanzoai/kine} \texttt{quasar://}. Each control-plane host runs \texttt{kube-apiserver} (or \texttt{k3s server}) connected over loopback to its local \texttt{kine} instance (\texttt{127.0.0.1:2379}). Internally, \texttt{kine}'s \texttt{pkg/server} layer terminates the \texttt{etcd} v3 gRPC \texttt{KV}, \texttt{Watch}, \texttt{Lease}, \texttt{Maintenance}, and \texttt{Cluster} RPCs and dispatches them against the \texttt{server.Backend} interface implemented by \texttt{pkg/drivers/quasar.Backend}.
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\footnotesize,
+  node distance=0.45cm and 0.6cm,
+  plane/.style={draw=ink, line width=0.8pt, rounded corners=2pt, fill=white, align=center, minimum width=2.45cm, minimum height=0.82cm, inner sep=4pt},
+  core/.style={draw=ink, line width=1.2pt, rounded corners=2pt, fill=rowTint, align=center, minimum width=2.6cm, minimum height=0.86cm, inner sep=4pt},
+  store/.style={draw=slateMid, rounded corners=2pt, fill=softBg, align=center, minimum width=2.55cm, minimum height=0.82cm, inner sep=4pt},
+  fence/.style={draw=alertRed, dashed, line width=0.85pt, rounded corners=2pt, fill=white, align=center, minimum width=2.55cm, minimum height=0.72cm, inner sep=4pt, text=alertRed},
+  arr/.style={-{Stealth[length=2mm]}, thick, color=ink},
+  biarr/.style={{Stealth[length=1.8mm]}-{Stealth[length=1.8mm]}, thick, color=slateMid}
+]
+  \node[plane] (k8s) {\texttt{kube-apiserver} / \texttt{k3s}\\{\scriptsize \texttt{etcd} v3 gRPC client}\\{\scriptsize \texttt{127.0.0.1:2379}}};
+  \node[plane, right=of k8s] (shim) {\texttt{hanzoai/kine} Server\\{\scriptsize KV, Watch, Compact, Lease}\\{\scriptsize \texttt{server.Backend} + \texttt{ttl.Run}}};
+  \node[core, right=of shim] (qdrv) {\texttt{quasar://} Cluster Core\\{\scriptsize Deterministic writer-pinning}\\{\scriptsize \texttt{FsyncStalled}, \texttt{ReadIndex}}};
+  \node[store, right=of qdrv] (mvcc) {Local MVCC Engine\\{\scriptsize In-memory B-tree index}\\{\scriptsize \texttt{kine.zap.log} (256\,MiB zstd)}};
+
+  \node[core, below=0.85cm of qdrv] (peers) {Pure-PQ mTLS 1.3 ZAP Peer Ring (\texttt{:2380})\\{\scriptsize FIPS 203 \texttt{ML-KEM-1024} + FIPS 204 \texttt{ML-DSA-65} $\cdot$ Zero gRPC/Protobuf}};
+  \node[store, left=0.6cm of peers] (zapdb) {Fleet Coordination Store\\{\scriptsize Embedded ZapDB LSM/MVCC}\\{\scriptsize (replaces \texttt{bbolt}, HIP-1486)}};
+  \node[fence, right=0.6cm of peers] (epf) {Three-Boundary Epoch Fence\\{\scriptsize 1. Ingress drain $\cdot$ 2. Writer timer}\\{\scriptsize 3. Storage CAS (\texttt{ERR\_STALE\_EPOCH})}};
+
+  \draw[arr] (k8s) -- (shim);
+  \draw[arr] (shim) -- (qdrv);
+  \draw[arr] (qdrv) -- (mvcc);
+  \draw[biarr] (qdrv) -- (peers);
+  \draw[arr] (peers) -- (zapdb);
+  \draw[arr] (peers) -- (epf);
+\end{tikzpicture}}
+\caption{Kubernetes control-plane architecture using \texttt{hanzoai/kine} \texttt{quasar://}. The \texttt{etcd} v3 gRPC boundary stays strictly on loopback while inter-node consensus, write forwarding, \texttt{ReadIndex}, and snapshot catch-up execute over Pure-PQ mTLS~1.3 ZAP frames, paired with \texttt{kine.zap.log} MVCC storage, fleet ZapDB coordination metadata, and three-boundary monotonic epoch fencing.}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Durable \texttt{ZAP1} Binary WAL and In-Memory B-Tree MVCC Store}
+Rather than embedding SQLite or BoltDB, \texttt{pkg/drivers/quasar} stores all revisions in a self-contained \texttt{mvccStore} combining an in-memory B-tree (\texttt{btree.Map[string, []*entry]}) with an append-only ZAP binary framed write-ahead log (\texttt{kine.zap.log}, mode \texttt{0600}). Every \texttt{entry} preserves full \texttt{etcd} v3 MVCC metadata: \texttt{term}, \texttt{revision}, \texttt{key}, \texttt{value}, \texttt{createRevision}, \texttt{version}, \texttt{lease} (TTL in seconds), \texttt{created}, and \texttt{deleted} tombstones.
+
+\begin{definition}[\texttt{ZAP1} On-Disk and Wire Frame]
+\label{def:zapframe}
+Every persistent WAL record and peer-to-peer Quasar RPC uses a unified 20-byte binary header followed by a variable payload (capped at \texttt{maxFrameSize} $= 512$\,MiB):
+\begin{equation}
+  \mathrm{Frame} \;=\; \underbrace{\texttt{"ZAP1"}}_{4\,\mathrm{B}} \;\|\; \underbrace{\mathrm{ver}=1}_{1\,\mathrm{B}} \;\|\; \underbrace{\mathrm{MsgType}}_{1\,\mathrm{B}} \;\|\; \underbrace{\mathrm{Flags}}_{2\,\mathrm{B\,LE}} \;\|\; \underbrace{\mathrm{PayloadLen}}_{4\,\mathrm{B\,LE}} \;\|\; \underbrace{\mathrm{ReqID}}_{4\,\mathrm{B\,LE}} \;\|\; \underbrace{\mathrm{CRC32}}_{\mathrm{IEEE}(\mathrm{hdr}[4:16]\|\mathrm{payload})} \;\|\; \mathrm{Payload}.
+  \label{eq:zapframe}
+\end{equation}
+Payloads exceeding 4,096\,bytes set \texttt{frameFlagZstd} (\texttt{1 << 0}) and compress transparently with Zstandard. Table~\ref{tab:zap} enumerates all persistent WAL record types and peer RPC opcodes.
+\end{definition}
+
+\begin{table}[t]
+\centering
+\caption{Unified \texttt{ZAP1} frame opcodes in \texttt{hanzoai/kine} (\texttt{pkg/drivers/quasar/zap.go}) covering both on-disk WAL/snapshot persistence and peer-to-peer Pure-PQ TCP replication.}
+\label{tab:zap}
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\linewidth}{@{}lllL@{}}
+\toprule
+Category & Opcode & Constant Name & Purpose and Durability Semantics \\
+\midrule
+WAL / Disk & \texttt{0x01} & \texttt{msgLogEntry} & Append MVCC create, update, or tombstone delete entry at \texttt{(Term, Revision)}. \\
+ & \texttt{0x02} & \texttt{msgCompact} & Persist updated \texttt{CompactRevision} floor marker. \\
+ & \texttt{0x03} & \texttt{msgSnapshot} & Atomic zstd-compressed full live keyspace floor + \texttt{(Term, CompactRev, CurrentRev)}. \\
+ & \texttt{0x04} & \texttt{msgTerm} & Durable monotonic term fence record written before acting as new writer. \\
+\midrule
+Peer RPC & \texttt{0x10/0x11} & \texttt{msgHeartbeatReq/Resp} & Periodic liveness, \texttt{Term}, \texttt{Revision}, \texttt{LastEntryTerm}, and \texttt{Degraded} status exchange. \\
+ & \texttt{0x12/0x13} & \texttt{msgAppendReq/Resp} & Quorum log entry replication from pinned writer to remote voters. \\
+ & \texttt{0x14/0x15} & \texttt{msgSyncReq/Resp} & Delta entry catch-up or full zstd snapshot install for lagging/rejoining peers. \\
+ & \texttt{0x16/0x17} & \texttt{msgForwardWriteReq/Rsp} & Transparent follower-to-writer write forwarding (\texttt{create/update/delete/compact}). \\
+ & \texttt{0x18/0x19} & \texttt{msgReadIndexReq/Resp} & Linearizable follower read quorum confirmation returning writer's committed revision. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+On startup, \texttt{openWAL} removes any leftover \texttt{kine.zap.log.tmp} and sequentially validates every \texttt{ZAP1} frame's magic, version, length bound, and IEEE CRC32 checksum. Any torn or corrupted trailing frame left by an unclean crash or power failure is cleanly truncated back to \texttt{validOffset} and synced, preserving every prior committed frame. To bound root disk consumption without disrupting writers, \texttt{max-wal-bytes} defaults to 256\,MiB (\texttt{268,435,456}\,B): when WAL size crosses this ceiling (or on \texttt{kube-apiserver} compaction), \texttt{RewriteSnapshot} encodes a single zstd-compressed \texttt{msgSnapshot} frame into \texttt{kine.zap.log.tmp}, invokes \texttt{fsync}, closes and atomically \texttt{os.Rename}s the file onto \texttt{kine.zap.log}, and \texttt{fsync}s the parent directory. Across broader Hanzo infrastructure control planes (HIP-1486), all non-kine embedded KV persistence standardizes on native LSM/MVCC ZapDB, banning \texttt{go.etcd.io/bbolt} from runtime paths to eliminate B+tree page-lock stalls.
+
+\subsection{Pure Post-Quantum mTLS~1.3 Peer Transport}
+All clustered peer RPCs travel over native TCP framed with \texttt{ZAP1} (zero gRPC, zero protobuf) secured unconditionally by Pure Post-Quantum mTLS~1.3 via \texttt{zap-proto.io/go/transport}:
+\begin{itemize}
+  \item \emph{Mandatory PQ suite:} \texttt{TLS 1.3} (\texttt{0x0304}), FIPS~203 \texttt{ML-KEM-1024} key exchange, and mutual FIPS~204 \texttt{ML-DSA-65} peer and CA certificates.
+  \item \emph{Fail-closed downgrade rejection:} Every peer handshake executes \texttt{VerifyPurePQTLSState}; classical curves (\texttt{P-256}, \texttt{P-384}, \texttt{P-521}, \texttt{X25519}), hybrid classical-PQ curves (\texttt{SecP256r1MLKEM768}, \texttt{X25519MLKEM768}), classical certificates (\texttt{RSA}, \texttt{ECDSA}, \texttt{Ed25519}), and \texttt{TLS 1.2} are rejected immediately with \texttt{ErrPurePQRequired}.
+  \item \emph{Zero-plaintext auto-provisioning:} Operators can generate a cluster \texttt{ML-DSA-65} CA and per-node SAN certificates via \texttt{kine-quasar-migrate --gen-pq-pki}; if explicit certificate flags are omitted in clustered mode, \texttt{buildPeerPurePQTLS} automatically generates and persists an \texttt{ML-DSA-65} identity (\texttt{quasar-peer-mldsa65.crt/.key}) in \texttt{dataDir} so clustered peer links never fall back to cleartext.
+\end{itemize}
+
+\subsection{Concurrent \texttt{fsync}-Stall Detection and Deterministic Writer Failover}
+Classical Raft leaders experience silent blackholes when local disk \texttt{fsync} latency spikes: writes stall waiting on storage while network heartbeats may continue intermittently, or election timers oscillate between slow and fast peers. \texttt{hanzoai/kine}'s \texttt{quasarCluster} decouples disk-health observation from the write lock via an atomic nanosecond timestamp \texttt{fsyncStartNano} updated inside \texttt{zapWAL.syncFile}:
+\begin{enumerate}
+  \item \emph{Concurrent stall sensing:} Heartbeat goroutines call \texttt{wal.FsyncStalled(threshold)} lock-free, where \texttt{threshold} $= \max(\texttt{LeaseTimeout}/2, 250\,\mathrm{ms})$ (default 1.5\,s at 500\,ms heartbeat and 3.0\,s lease timeout).
+  \item \emph{Self-degradation and cooldown:} If \texttt{FsyncStalled} triggers or a sync fails, the node invokes \nolinkurl{markSelfDegraded()}, setting \texttt{degradedUntil} for $4 \times \texttt{LeaseTimeout}$ (12\,s default) and broadcasting \texttt{Degraded = true} in its \nolinkurl{msgHeartbeatReq} and \nolinkurl{msgHeartbeatResp} frames without blocking on the stalled disk mutex.
+  \item \emph{Deterministic healthy writer pinning:} Every node evaluates \texttt{selectWriterLocked(now)}, filtering peers seen within \texttt{LeaseTimeout}, partitioning out peers with \texttt{degraded == true}, and deterministically selecting the lexicographically smallest healthy alive \texttt{node-id} (falling back to all alive peers only if every peer is degraded).
+  \item \emph{Monotonic term bump and catch-up:} When a new healthy writer assumes ownership with $\ge Q$ alive peers, it increments \texttt{term = maxTerm + 1}, persists a \texttt{msgTerm} WAL record via \texttt{PersistTerm}, and executes \texttt{catchUpFrom} against the highest-revision peer before accepting forwarded or local writes.
+\end{enumerate}
+
+Figure~\ref{fig:failover} traces this failover timeline when Node~1's storage subsystem stalls during a WAL \texttt{fsync}.
+
+\begin{figure}[t]
+\centering
+\resizebox{\linewidth}{!}{%
+\begin{tikzpicture}[
+  font=\footnotesize,
+  lane/.style={draw=slateMid, line width=0.6pt},
+  evt/.style={draw=ink, rounded corners=2pt, fill=white, align=center, font=\scriptsize, inner sep=3pt},
+  hi/.style={draw=ink, line width=1pt, rounded corners=2pt, fill=rowTint, align=center, font=\scriptsize, inner sep=3pt},
+  err/.style={draw=alertRed, dashed, line width=0.85pt, rounded corners=2pt, fill=white, align=center, font=\scriptsize, text=alertRed, inner sep=3pt},
+  arr/.style={-{Stealth[length=1.8mm]}, semithick, color=ink},
+  darr/.style={-{Stealth[length=1.8mm]}, dashed, color=alertRed}
+]
+  % Horizontal lanes
+  \node[anchor=east, font=\scriptsize] at (0, 2.4) {Node 1 (Writer, $T$)};
+  \node[anchor=east, font=\scriptsize] at (0, 1.2) {Node 2 (Follower $\to$ Writer)};
+  \node[anchor=east, font=\scriptsize] at (0, 0.0) {Node 3 (Follower)};
+
+  \draw[lane] (0.1, 2.4) -- (14.6, 2.4);
+  \draw[lane] (0.1, 1.2) -- (14.6, 1.2);
+  \draw[lane] (0.1, 0.0) -- (14.6, 0.0);
+
+  % Events on Node 1
+  \node[err] (stall) at (2.0, 2.4) {WAL \texttt{fsync} stall\\{\tiny $\ge \text{LeaseTimeout}/2$}};
+  \node[err] (deg) at (4.9, 2.4) {\texttt{FsyncStalled() = true}\\{\tiny \texttt{Degraded = true}}};
+  \node[err] (fence) at (12.8, 2.4) {Stale $T$ writes fenced\\{\tiny Resyncs as follower}};
+
+  % Events on Node 2
+  \node[evt] (hb2) at (6.7, 1.2) {Ingest HB\\{\tiny N1 degraded}};
+  \node[hi] (pin2) at (9.4, 1.2) {\texttt{selectWriterLocked}\\{\tiny Pin N2, $T+1$, \texttt{PersistTerm}}};
+  \node[hi] (serve2) at (12.8, 1.2) {Serve RW + \texttt{ReadIndex}\\{\tiny Quorum commits $(T+1)$}};
+
+  % Events on Node 3
+  \node[evt] (hb3) at (6.7, 0.0) {Ingest HB\\{\tiny N1 degraded}};
+  \node[evt] (fwd3) at (12.8, 0.0) {Forward writes to N2\\{\tiny Replicate $(T+1)$}};
+
+  % Arrows
+  \draw[darr] (stall) -- (deg);
+  \draw[arr] (deg.south) -- (hb2.north west);
+  \draw[arr] (deg.south) -- (hb3.north west);
+  \draw[arr] (hb2) -- (pin2);
+  \draw[arr] (pin2) -- (serve2);
+  \draw[arr] (pin2.south) -- (fwd3.north west);
+  \draw[darr] (serve2.north) -- node[right, font=\tiny, color=alertRed] {HB($T+1$) / CAS fence} (fence.south);
+
+  % Time axis
+  \draw[-{Stealth[length=2mm]}, color=slateMid] (0.1, -0.75) -- (14.6, -0.75) node[right, font=\scriptsize, color=slateMid] {Time};
+  \node[font=\tiny, color=muted] at (2.0, -0.95) {$t_0$: disk stall};
+  \node[font=\tiny, color=muted] at (4.9, -0.95) {$t_0 + \text{Lease}/2$};
+  \node[font=\tiny, color=muted] at (9.4, -0.95) {Next HB ($\le 500$\,ms)};
+  \node[font=\tiny, color=muted] at (12.8, -0.95) {Quorum live at $T+1$};
+\end{tikzpicture}}
+\caption{Concurrent \texttt{fsync}-stall failover timeline in \texttt{hanzoai/kine} \texttt{quasar://}. Because \texttt{FsyncStalled} reads an atomic timestamp without locking the stalled WAL mutex, the degraded writer flags itself after \texttt{LeaseTimeout}/2 and peers deterministically pin the next healthy node at term $T+1$ on the next heartbeat tick while fencing any late writes from the deposed writer.}
+\label{fig:failover}
+\end{figure}
+
+\subsection{Three-Boundary Monotonic Fencing and Fail-Closed Quorum Loss}
+Routing traffic to a newly elected primary is insufficient to prevent a paused or partitioned former primary ("zombie writer") from corrupting durable state~\cite{kleppmann2017ddia}. Under HIP-1482~\cite{hip1482}, every writer lease carries a strictly monotonic \texttt{uint64} fencing epoch enforced across three independent boundaries:
+\begin{enumerate}
+  \item \emph{Ingress fence (\texttt{hanzoai/ingress} \texttt{quasarHA}):} Routes read-write connections strictly to the holder of the highest certified epoch, actively drains and closes pooled TCP/ZAP connections to superseded writers upon epoch advance, and fails closed (HTTP~503 / TCP reset) on lease expiry.
+  \item \emph{Writer fence (\texttt{kine} / dataservice):} Persists \texttt{msgTerm} and \texttt{high\_water\_epochs} durably, rejects mutations whenever \texttt{len(alive) < Quorum} or local monotonic lease time reaches \texttt{expires\_at - skew} ($\Delta_{\mathrm{skew}} \ge 500$\,ms), and steps down immediately upon observing any peer heartbeat carrying a higher term.
+  \item \emph{Storage fence:} Authoritative sinks validate \texttt{incoming\_epoch >= persisted\_high\_water\_epoch} (or conditional \texttt{If-Match} / generation CAS on S3/VFS mirrors per HIP-0125), rejecting stale epochs deterministically with \texttt{ERR\_STALE\_EPOCH}.
+\end{enumerate}
+
+\begin{theorem}[Monotonic Epoch Fencing and Zero Split-Brain]
+\label{thm:fencing}
+Let a Quasar coordination group of $N$ voters require majority quorum $Q = \lfloor N/2 \rfloor + 1$, persist \texttt{current\_term} and \texttt{high\_water\_epochs} via \texttt{fsync} prior to acknowledging votes or appends, and enforce the three-boundary epoch fence. Then: (i)~no minority partition ($< Q$ voters) can commit a new write revision or acquire a valid writer lease; and (ii)~for any two committed writes $w_1$ at epoch $e_1$ and $w_2$ at epoch $e_2 > e_1$, no delayed write from the superseded writer at epoch $e_1$ can overwrite $w_2$ at any fenced storage sink.
+\end{theorem}
+
+\begin{proof}
+For~(i), every write path in \texttt{quasarCluster} requires acknowledgments from at least $Q - 1$ remote peers in addition to local durability (total $\ge Q$ voters) before returning success; in a partition containing at most $Q - 1$ nodes, write commits fail closed and local leases expire at \texttt{expires\_at - skew} without renewal. For~(ii), by quorum intersection ($2Q > N$), the voter set granting epoch $e_2 > e_1$ shares at least one voter $v^*$ with the voter set that acknowledged $e_1$. Because $v^*$ durably persists $e_2$ before acknowledging and rejects any append with \texttt{term} $< e_2$, the superseded writer cannot reach $Q$ voters. Even if an in-flight storage write from epoch $e_1$ arrives after $e_2$ commits, the storage sink's monotonic check (\texttt{incoming\_epoch >= high\_water\_epoch}) or conditional CAS rejects it with \texttt{ERR\_STALE\_EPOCH}.
+\end{proof}
+
+\section{Zero-Parity-Loss Migration Protocol (\texttt{kine-quasar-migrate})}
+\label{sec:migrate}
+
+Replacing \texttt{etcd} in an existing Kubernetes cluster requires transferring every live key, value, revision, version, compaction boundary, and active lease TTL without silent truncation or key drift. \texttt{cmd/kine-quasar-migrate} implements a deterministic, self-verifying pipeline supporting two source modes:
+\begin{enumerate}
+  \item \emph{Offline \texttt{etcd} snapshot (\texttt{--etcd-snapshot}):} Opens the \texttt{etcd} v3 \texttt{bbolt} \texttt{.db} file read-only (\texttt{mode 0400}, strictly isolated to the migration CLI rather than runtime \texttt{kine}), reads active lease remaining TTLs from the \texttt{"lease"} bucket, captures \texttt{finishedCompactRev} and \texttt{scheduledCompactRev} from \texttt{"meta"}, and replays the \texttt{"key"} bucket in monotonic big-endian revision order, deleting keys marked by \texttt{etcd}'s 18-byte trailing tombstone \texttt{'t'} byte.
+  \item \emph{Live \texttt{etcd} v3 cluster (\texttt{--etcd-endpoints}):} Queries the cluster once to anchor a single consistent \texttt{headRev}, then performs paginated range reads (\texttt{limit = 1000}) pinned to \texttt{WithRev(headRev)} while resolving active lease TTLs via \texttt{TimeToLive}.
+\end{enumerate}
+
+Before writing the target WAL, \texttt{finalizeDataset} applies three Kubernetes compatibility translations: (a)~renames \texttt{etcd}'s \texttt{compact\_rev\_key} to \texttt{kine}'s \texttt{compact\_rev\_key\_apiserver} using \texttt{server.EncodeVersion} so \texttt{kube-apiserver} compaction continues seamlessly; (b)~clamps translated lease TTLs to $[60\,\mathrm{s}, 365\,\mathrm{d}]$ to prevent \texttt{int64} nanosecond overflow; and (c)~seeds \texttt{/registry/health} if absent so cluster readiness succeeds immediately. \texttt{WriteMigratedDataset} sorts keys lexicographically, writes a single atomic zstd-compressed \texttt{msgSnapshot} frame into \texttt{<out-dir>/kine.zap.log}, and refuses to overwrite an existing WAL unless \texttt{--overwrite} is explicitly set.
+
+Finally, \texttt{VerifyQuasarParity} reopens \texttt{<out-dir>} cold from disk via \texttt{openMVCCStore}, replays the full WAL, and asserts exact equality on \texttt{CurrentRevision}, \texttt{CompactRevision}, key count, every key's \texttt{(Key, CreateRevision, ModRevision, Version, Lease)}, per-key \texttt{SHA-256(Value)}, and the canonical dataset commitment:
+\begin{align}
+  \mathrm{datasetSHA256} \;=\; \mathrm{SHA\text{-}256}\Bigl(\mathrm{rev} \,\|\, \mathrm{compactRev} \,\|\, |K| \,\|\, \big\|_{k \in K_{\uparrow}} \bigl(&|k.\mathrm{Key}| \,\|\, k.\mathrm{Key} \,\|\, k.\mathrm{CreateRev} \,\|\, k.\mathrm{ModRev} \nonumber\\
+  &\|\, k.\mathrm{Ver} \,\|\, k.\mathrm{Lease} \,\|\, \mathrm{SHA\text{-}256}(k.\mathrm{Val})\bigr)\Bigr).
+  \label{eq:parity}
+\end{align}
+
+\begin{proposition}[Deterministic Migration Parity]
+\label{prop:parity}
+If \texttt{ImportEtcdSnapshot} or \texttt{ImportEtcdLive} terminates with \texttt{QUASAR\_MIGRATE\_OK}, then the on-disk \texttt{kine.zap.log} file replays cold into an MVCC keyspace whose live keys, values, revisions, versions, and clamped leases match the extracted source snapshot bit-for-bit except with SHA-256 collision probability $\le 2^{-256}$.
+\end{proposition}
+
+\begin{proof}
+\texttt{VerifyQuasarParity} does not trust in-memory writer state: it closes the WAL file descriptor, invokes \texttt{openMVCCStore} to decode the CRC32-checked \texttt{ZAP1} snapshot frame from disk, enumerates all live keys in lexicographic order via \texttt{store.List}, compares every metadata integer and per-value SHA-256 digest pairwise against the source \texttt{MigratedDataset}, and verifies equality of Equation~\eqref{eq:parity}. Any silent truncation, compression corruption, or serialization bug aborts with a non-zero exit code prior to cutover.
+\end{proof}
+
+\section{Comparison and Published Subsystem Evaluation}
+\label{sec:eval}
+
+\subsection{Architectural Comparison Across Kubernetes Control-Plane Backends}
+Table~\ref{tab:compare} contrasts standard \texttt{etcd}, SQLite-backed \texttt{kine}, PostgreSQL-backed \texttt{kine}, and \texttt{hanzoai/kine} \texttt{quasar://}. Unlike SQLite-kine (single-node only) or PostgreSQL-kine (which introduces an external relational database HA problem requiring its own failover coordinator), \texttt{quasar://} embeds both durable MVCC storage and Pure-PQ peer quorum inside the stateless \texttt{kine} binary with zero external database dependency.
+
+\begin{table}[t]
+\centering
+\caption{Architectural comparison of Kubernetes \texttt{etcd} v3 datastore backends across storage engine, consensus/HA model, transport cryptography, \texttt{fsync}-jitter resilience, and migration verification.}
+\label{tab:compare}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\linewidth}{@{}lLLLL@{}}
+\toprule
+Dimension & Standard \texttt{etcd} & SQLite-\texttt{kine} & PostgreSQL-\texttt{kine} & Quasar-\texttt{kine} (\texttt{quasar://}) \\
+\midrule
+Storage engine & \texttt{bbolt} B+tree (single-writer lock) & Embedded SQLite (local WAL) & External PostgreSQL + SQL schema & \texttt{ZAP1} WAL (256\,MiB zstd) + in-memory B-tree MVCC; fleet ZapDB \\
+Consensus / HA & Embedded Raft ($Q = \lfloor N/2 \rfloor + 1$) & None (single node only) & External PG HA (Patroni / manual) & Built-in Quasar majority quorum + deterministic writer-pinning \\
+Peer transport & gRPC / classical TLS (ECDSA/RSA) & N/A (local file) & libpq / classical TLS & Pure-PQ mTLS~1.3 ZAP (\texttt{ML-KEM-1024} + \texttt{ML-DSA-65}) \\
+\texttt{fsync} jitter handling & Election timeout storms / stalls & Local write stall & External PG primary stall & Concurrent \texttt{FsyncStalled} detection $\to$ fast healthy-peer failover \\
+Follower linearizable reads & Raft \texttt{ReadIndex} & N/A & Primary-only (or stale replica) & Native \texttt{msgReadIndexReq} quorum verification \\
+External migration check & Snapshot restore (no parity digest) & Manual dump/load & Manual dump/load & \texttt{kine-quasar-migrate} cold-reopen key-by-key SHA-256 parity \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Published Subsystem Benchmarks}
+To ground the performance envelope of the underlying cryptographic, transport, storage, and consensus substrates standardized in HIP-1486~\cite{hip1486} and \texttt{quasar-unified-ha}~\cite{hanzo2026quasar}, Table~\ref{tab:bench} and Figure~\ref{fig:bench} compile published measurements collected on Apple M1~Max (10-core arm64, 64\,GiB RAM, Go~1.27.1, real 3-node loopback TCP clusters with disk WAL and 64-byte KV payloads). We emphasize explicitly that these published figures benchmark the underlying \texttt{zap-proto}, \texttt{hanzo.ai/ha} Quasar consensus core, and ZapDB modules rather than an end-to-end multi-node \texttt{kube-apiserver} \texttt{kubemark} cluster load test, which remains planned work (\S\ref{sec:limits}).
+
+\begin{table}[t]
+\centering
+\caption{Published subsystem benchmarks (Apple M1~Max, Go~1.27.1) from HIP-1486~\cite{hip1486} and \texttt{quasar-unified-ha}~\cite{hanzo2026quasar}. All Quasar runs enforce Pure-PQ mTLS~1.3 ZAP (\texttt{ML-KEM-1024} + \texttt{ML-DSA-65}) whereas Classical Raft runs unauthenticated TCP.}
+\label{tab:bench}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\linewidth}{@{}lLLrL@{}}
+\toprule
+Subsystem (Source) & Metric & Measured Result & Baseline & Reproducible Reference \\
+\midrule
+Pure-PQ ZAP~\cite{hip1486} & Mutual \texttt{ML-KEM-1024}+\texttt{ML-DSA-65} TLS~1.3 handshake & 2.04\,ms & --- & \nolinkurl{BenchmarkPurePQHandshake} \\
+Pure-PQ ZAP~\cite{hip1486} & Parallel unary RPC / sustained stream & 46.9k\,ops/s / 750\,MB/s & --- & \nolinkurl{BenchmarkPurePQUnaryParallel} \\
+Quasar HA~\cite{hip1486} & 3-of-4 \texttt{ML-DSA-65} cert verify / certified failover & 1.03\,ms / 3.43\,ms & --- & \nolinkurl{BenchmarkCertifiedFailover} \\
+ZapDB KV~\cite{hip1486} & Single \texttt{WriteTx} commit latency & 8.2\,$\mu$s & 16.75\,ms (\texttt{bbolt}) & 99.95\% latency reduction \\
+3-Node Quasar~\cite{hanzo2026quasar} & Write throughput \texttt{batch=1} (p50 / p99) & 61.6\,ops/s (14.7/31.7\,ms) & 29.1\,ops/s (Raft) & 111.7\% higher throughput \\
+3-Node Quasar~\cite{hanzo2026quasar} & Pipelined Pure-PQ ZAP \texttt{batch=64} & 3,802\,ops/s (16.2\,ms p50) & 1,790\,ops/s (Raft) & 112.4\% higher throughput \\
+3-Node Quasar~\cite{hanzo2026quasar} & Linearizable follower \texttt{ReadIndex} & 12,995\,ops/s (0.068\,ms p50) & 28.6\,ops/s (Raft \texttt{Barrier}) & 33.2\,ms $\to$ 0.068\,ms p50 \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\begin{minipage}[b]{0.53\linewidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar,
+  bar shift=0pt,
+  width=0.95\linewidth,
+  height=4.7cm,
+  bar width=18pt,
+  ylabel={3-Node Write Throughput, \texttt{batch=64} (ops/s)},
+  xtick={1,2,3,4},
+  xticklabels={{Classical\\Raft}, {ZK Shim\\(Quasar)}, {Native\\Quasar}, {Pipelined\\PQ-ZAP}},
+  xticklabel style={font=\scriptsize, align=center},
+  ymin=0, ymax=4500,
+  ymajorgrids=true,
+  grid style={color=borderGray, dashed},
+  nodes near coords,
+  nodes near coords style={font=\scriptsize, color=ink, /pgf/number format/fixed, /pgf/number format/precision=0},
+  enlarge x limits=0.2,
+  axis line style={color=slateMid}
+]
+\addplot[fill=slateLight, draw=slateMid] coordinates {(1, 1790)};
+\addplot[fill=slateMid, draw=slate] coordinates {(2, 2665)};
+\addplot[fill=ink, draw=ink] coordinates {(3, 3580) (4, 3802)};
+\end{axis}
+\end{tikzpicture}
+\end{minipage}\hfill
+\begin{minipage}[b]{0.44\linewidth}
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar,
+  bar shift=0pt,
+  ymode=log,
+  log origin=infty,
+  width=0.95\linewidth,
+  height=4.7cm,
+  bar width=24pt,
+  ylabel={Embedded \texttt{WriteTx} Latency ($\mu$s, log)},
+  xtick={1,2},
+  xticklabels={{Legacy \texttt{bbolt}}, {ZapDB (LSM/MVCC)}},
+  xticklabel style={font=\scriptsize},
+  ymin=1, ymax=120000,
+  ymajorgrids=true,
+  grid style={color=borderGray, dashed},
+  nodes near coords,
+  point meta=explicit symbolic,
+  nodes near coords style={font=\scriptsize, color=ink},
+  enlarge x limits=0.45,
+  axis line style={color=slateMid}
+]
+\addplot[fill=slateLight, draw=slateMid] coordinates {(1, 16750) [16,750\,$\mu$s]};
+\addplot[fill=ink, draw=ink] coordinates {(2, 8.2) [8.2\,$\mu$s]};
+\end{axis}
+\end{tikzpicture}
+\end{minipage}
+\caption{Published subsystem benchmarks on Apple M1~Max (Go~1.27.1)~\cite{hip1486,hanzo2026quasar}. Left: 3-node disk-WAL write throughput at \texttt{batch=64}; Pipelined Pure-PQ ZAP reaches 3,802\,ops/s versus 1,790\,ops/s for unauthenticated Classical Raft. Right: Embedded \texttt{WriteTx} commit latency drops from 16,750\,$\mu$s in legacy \texttt{bbolt} to 8.2\,$\mu$s in ZapDB (99.95\% reduction).}
+\label{fig:bench}
+\end{figure}
+
+Table~\ref{tab:status} records the current implementation and qualification status across all components in this paper.
+
+\begin{table}[t]
+\centering
+\caption{Implementation, benchmark, and qualification status matrix for Quasar-backed Kubernetes control planes.}
+\label{tab:status}
+\footnotesize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\linewidth}{@{}llL@{}}
+\toprule
+Component & Status & Verification Scope and Anchor \\
+\midrule
+\texttt{hanzoai/kine} \texttt{quasar://} driver & Implemented & \texttt{pkg/drivers/quasar/}: \texttt{ZAP1} WAL, B-tree MVCC, \texttt{FsyncStalled}, \texttt{ReadIndex}, unit \& hardening tests. \\
+\texttt{kine-quasar-migrate} CLI & Implemented & \texttt{cmd/kine-quasar-migrate}: offline snapshot, live head-rev export, \texttt{--gen-pq-pki}, SHA-256 parity verify. \\
+Pure-PQ ZAP, ZapDB, Quasar HA core & Benchmarked & Published M1~Max Go~1.27.1 benchmarks~\cite{hip1486,hanzo2026quasar} (\texttt{zap-proto}, \texttt{hanzo.ai/ha}). \\
+Seven-voter full BFT placement RSM & Specified & HIP-0125 ($Q=5/7$ threshold-certified BFT); requires independent failure domains per Theorem~\ref{thm:pigeonhole}. \\
+Multi-node \texttt{kube-apiserver} \texttt{kubemark} & Planned & Paired live Kubernetes control-plane load test vs.\ \texttt{etcd} under injected \texttt{fsync} fault profiles. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{State-machine replication and coordination kernels.} Practical consensus protocols span crash-fault Paxos~\cite{lamport1998parttime}, Flexible Paxos~\cite{howard2016flexible}, and Raft~\cite{ongaro2014raft}, alongside Byzantine protocols such as PBFT~\cite{castro1999pbft} and HotStuff~\cite{yin2019hotstuff}. Chubby~\cite{burrows2006chubby} and ZooKeeper~\cite{hunt2010zookeeper} established the paradigm of a small, strongly consistent lock and metadata kernel steering a larger fleet---an architecture mirrored in HIP-0125's control-plane/data-plane separation and Spanner's lease-backed placement~\cite{corbett2013spanner}. Kleppmann~\cite{kleppmann2017ddia} formalized why monotonic fencing tokens validated at the storage layer are necessary to defeat GC pauses and zombie writers; HIP-1482 operationalizes this across Ingress, Writer, and Storage boundaries.
+
+\paragraph{Log-structured storage and Kubernetes datastores.} Log-structured file systems~\cite{rosenblum1992lfs} and LSM-trees~\cite{oneil1996lsm} trade random in-place B+tree updates for sequential append-only writes and background compaction, eliminating the global page-lock stalls observed in BoltDB. Within Kubernetes~\cite{burns2016borg}, upstream \texttt{kine} introduced an \texttt{etcd} v3 gRPC shim over SQLite, PostgreSQL, MySQL, and NATS; \texttt{hanzoai/kine} extends this seam with a native \texttt{quasar://} backend that eliminates both external database dependencies and classical TLS.
+
+\paragraph{Post-quantum transport security.} TLS~1.3~\cite{rescorla2018tls13} provides a 1-RTT handshake framework onto which NIST standardized \texttt{ML-KEM} (FIPS~203~\cite{nist2024fips203}) and \texttt{ML-DSA} (FIPS~204~\cite{nist2024fips204}). Prior evaluations of post-quantum TLS~\cite{sikeridis2020pq} focused on hybrid classical-PQ deployments; HIP-1486 enforces Pure-PQ \texttt{ML-KEM-1024} + \texttt{ML-DSA-65} unconditionally on internal cluster links while reserving hybrid \texttt{X25519MLKEM768} strictly for external public internet edges.
+
+\section{Threats to Validity and Limitations}
+\label{sec:limits}
+
+Four limitations bound the scope of our claims:
+\begin{enumerate}
+  \item \emph{Crash-fault vs.\ Byzantine boundary in \texttt{kine}:} The \texttt{quasar://} driver in \texttt{hanzoai/kine} provides crash-fault majority quorum ($Q = \lfloor N/2 \rfloor + 1$) with authenticated Pure-PQ links; tolerating compromised or equivocating control-plane voters requires the full $n = 3f+1$ threshold-certified BFT Quasar core (HIP-0125).
+  \item \emph{Live cutover write window:} While \texttt{ImportEtcdLive} reads a consistent point-in-time snapshot at \texttt{headRev}, any writes committed to \texttt{etcd} after \texttt{headRev} during cutover are not captured unless \texttt{kube-apiserver} pauses writes briefly during the final snapshot-and-swap or streams post-snapshot delta events.
+  \item \emph{RAM-resident MVCC keyspace:} Keeping the live B-tree index in memory provides microsecond point and range reads but requires host memory proportional to live Kubernetes object volume (bounded by periodic compaction and 256\,MiB WAL snapshot rewrites).
+  \item \emph{Subsystem vs.\ end-to-end Kubernetes benchmarks:} Published M1~Max numbers measure the underlying Quasar core, Pure-PQ ZAP transport, and ZapDB commits rather than a multi-host \texttt{kube-apiserver} \texttt{kubemark} workload under controlled \texttt{dm-delay} \texttt{fsync} injection; paired end-to-end Kubernetes cluster benchmarks remain future work.
+\end{enumerate}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Replacing \texttt{etcd} with \texttt{hanzoai/kine} \texttt{quasar://} removes the two largest operational fragilities of standard Kubernetes control planes---BoltDB/\texttt{fsync} leader stalls and classical peer TLS---without modifying \texttt{kube-apiserver}. By combining a CRC32-verified 20-byte \texttt{ZAP1} WAL with automatic 256\,MiB zstd snapshot compaction, fail-closed Pure-PQ mTLS~1.3 (\texttt{ML-KEM-1024} + \texttt{ML-DSA-65}), concurrent \texttt{FsyncStalled} writer failover, three-boundary monotonic epoch fencing, and cold-reopen SHA-256 parity migration (\texttt{kine-quasar-migrate}), Quasar unifies Kubernetes control-plane state with the broader post-quantum infrastructure coordination plane.
+
+\appendix
+\section{Cluster Deployment and Verified Migration Procedure}
+\label{app:cli}
+
+To reproduce a 3-node Pure-PQ Quasar Kubernetes control plane using RFC~5737 documentation addresses (\texttt{192.0.2.1--3}), operators execute three deterministic steps with \texttt{hanzoai/kine}:
+\begin{enumerate}
+  \item \emph{Generate cluster FIPS~204 \texttt{ML-DSA-65} PKI:} Run \nolinkurl{kine-quasar-migrate --gen-pq-pki --pki-out-dir=/etc/kine-quasar/pki --peers="node-1@192.0.2.1:2380,node-2@192.0.2.2:2380,node-3@192.0.2.3:2380"}, producing \texttt{ca.crt}, \texttt{ca.key}, and per-node SAN certificates valid for \texttt{ServerAuth} and \texttt{ClientAuth}.
+  \item \emph{Migrate and verify SHA-256 parity:} Run \nolinkurl{kine-quasar-migrate --etcd-snapshot=/var/backups/etcd-snapshot.db --out-dir=/var/lib/kine-quasar} (or \nolinkurl{--etcd-endpoints=https://127.0.0.1:2379} for live anchored extraction). Confirm output line \nolinkurl{QUASAR_MIGRATE_OK} reporting matching \texttt{keys}, \texttt{rev}, \texttt{compact\_rev}, and \texttt{sha256} after cold WAL reopen, then copy the verified \texttt{kine.zap.log} to all three control-plane nodes.
+  \item \emph{Start \texttt{kine} and attach \texttt{k3s}:} Launch \texttt{kine} on each host listening on \texttt{127.0.0.1:2379} with \nolinkurl{--endpoint="quasar:///var/lib/kine-quasar?node-id=node-1&listen=0.0.0.0:2380&peers=...&quorum=2"} and pass \nolinkurl{--datastore-endpoint="http://127.0.0.1:2379"} to \texttt{k3s server}. All peer replication defaults to 256\,MiB WAL compaction, 500\,ms heartbeats, 3.0\,s lease timeouts, and unconditional \texttt{ML-KEM-1024} + \texttt{ML-DSA-65} mTLS~1.3.
+\end{enumerate}
+
+\begin{thebibliography}{19}
+
+\bibitem{ongaro2014raft}
+D.~Ongaro and J.~Ousterhout.
+\newblock In search of an understandable consensus algorithm.
+\newblock In \emph{USENIX Annual Technical Conference (ATC)}, pages 305--319, 2014.
+
+\bibitem{lamport1998parttime}
+L.~Lamport.
+\newblock The part-time parliament.
+\newblock \emph{ACM Transactions on Computer Systems (TOCS)}, 16(2):133--169, 1998.
+
+\bibitem{castro1999pbft}
+M.~Castro and B.~Liskov.
+\newblock Practical Byzantine fault tolerance.
+\newblock In \emph{OSDI}, pages 173--186, 1999.
+
+\bibitem{yin2019hotstuff}
+M.~Yin, D.~Malkhi, M.~K. Reiter, G.~G. Gueta, and I.~Abraham.
+\newblock HotStuff: BFT consensus with linearity and responsiveness.
+\newblock In \emph{Proceedings of PODC}, pages 347--356, 2019.
+
+\bibitem{howard2016flexible}
+H.~Howard, D.~Malkhi, and A.~Spiegelman.
+\newblock Flexible Paxos: Quorum intersection revisited.
+\newblock In \emph{OPODIS}, volume~70 of \emph{LIPIcs}, pages 25:1--25:14, 2016.
+
+\bibitem{burrows2006chubby}
+M.~Burrows.
+\newblock The Chubby lock service for loosely-coupled distributed systems.
+\newblock In \emph{OSDI}, pages 335--350, 2006.
+
+\bibitem{hunt2010zookeeper}
+P.~Hunt, M.~Konar, F.~P. Junqueira, and B.~Reed.
+\newblock ZooKeeper: Wait-free coordination for internet-scale systems.
+\newblock In \emph{USENIX ATC}, 2010.
+
+\bibitem{corbett2013spanner}
+J.~C. Corbett, J.~Dean, M.~Epstein, A.~Fikes, C.~Frost, J.~J. Furman, S.~Ghemawat, A.~Gubarev, C.~Heiser, P.~Hochschild, et~al.
+\newblock Spanner: Google's globally distributed database.
+\newblock \emph{ACM Transactions on Computer Systems (TOCS)}, 31(3):1--22, 2013.
+
+\bibitem{burns2016borg}
+B.~Burns, B.~Grant, D.~Oppenheimer, E.~Brewer, and J.~Wilkes.
+\newblock Borg, Omega, and Kubernetes.
+\newblock \emph{Communications of the ACM}, 59(5):50--57, 2016.
+
+\bibitem{kleppmann2017ddia}
+M.~Kleppmann.
+\newblock \emph{Designing Data-Intensive Applications}.
+\newblock O'Reilly Media, 2017.
+
+\bibitem{oneil1996lsm}
+P.~O'Neil, E.~Cheng, D.~Gawlick, and E.~O'Neil.
+\newblock The log-structured merge-tree (LSM-tree).
+\newblock \emph{Acta Informatica}, 33(4):351--385, 1996.
+
+\bibitem{rosenblum1992lfs}
+M.~Rosenblum and J.~K. Ousterhout.
+\newblock The design and implementation of a log-structured file system.
+\newblock \emph{ACM Transactions on Computer Systems (TOCS)}, 10(1):26--52, 1992.
+
+\bibitem{rescorla2018tls13}
+E.~Rescorla.
+\newblock The Transport Layer Security (TLS) Protocol Version 1.3.
+\newblock IETF RFC~8446, August 2018.
+
+\bibitem{sikeridis2020pq}
+D.~Sikeridis, P.~Kampanakis, and M.~Devetsikiotis.
+\newblock Post-quantum authentication in TLS~1.3: A performance study.
+\newblock In \emph{NDSS Symposium}, 2020.
+
+\bibitem{nist2024fips203}
+National Institute of Standards and Technology (NIST).
+\newblock Module-Lattice-Based Key-Encapsulation Mechanism Standard (ML-KEM).
+\newblock FIPS~203, August 2024.
+
+\bibitem{nist2024fips204}
+National Institute of Standards and Technology (NIST).
+\newblock Module-Lattice-Based Digital Signature Standard (ML-DSA).
+\newblock FIPS~204, August 2024.
+
+\bibitem{hanzo2026quasar}
+Hanzo AI Research.
+\newblock Unified Native Quasar HA Consensus vs.\ Raft and ZooKeeper Adaptors.
+\newblock Hanzo AI Research Technical Paper, \texttt{papers.hanzo.ai}, 2026.
+
+\bibitem{hip0125}
+Hanzo AI Team.
+\newblock HIP-0125: Consensus-Backed Plugin-Placement Platform.
+\newblock Hanzo Improvement Proposals, \texttt{github.com/hanzoai/hips}, 2026.
+
+\bibitem{hip1482}
+Hanzo AI.
+\newblock HIP-1482: Quasar Infrastructure HA, Fencing, Dataservice Contracts, and O11y-to-PoAI Compute Receipts.
+\newblock Hanzo Improvement Proposals, \texttt{github.com/hanzoai/hips}, 2026.
+
+\bibitem{hip1486}
+Hanzo AI.
+\newblock HIP-1486: Post-Quantum Transport, Quasar HA, ZapDB Storage, and Workload Security Standard.
+\newblock Hanzo Improvement Proposals, \texttt{github.com/hanzoai/hips}, 2026.
+
+\end{thebibliography}
+
+\end{document}

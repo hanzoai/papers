@@ -184,7 +184,6 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `refutation-driven-perf` | `refutation-driven-perf.tex` |
 | `residency` | `residency/residency.tex` |
 | `retrofit` | `retrofit/retrofit.tex` |
-| `satori-1_whitepaper` | `satori-1/satori-1_whitepaper.tex` |
 | `satori1-cognitive-architecture` | `satori1-cognitive-architecture/satori1-cognitive-architecture.tex` |
 | `search` | `search/search.tex` |
 | `sekai-world-models` | `sekai-world-models/sekai-world-models.tex` |

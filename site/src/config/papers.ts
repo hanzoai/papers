@@ -109,6 +109,7 @@ export interface PaperConfig {
 }
 
 export const FEATURED_PAPER_IDS: ReadonlySet<string> = new Set([
+  'zen-seven-generations-retrospective',
   'zen8-neural-moe',
   'zen7',
   'kai2',
@@ -658,6 +659,27 @@ export const siteConfig: SiteConfig = {
     // =========================================================================
     // Foundation Models & Zen Family (Tier 0)
     // =========================================================================
+    {
+      id: 'zen-seven-generations-retrospective',
+      title: 'Seven Generations of Pure Apache-2.0 Open Intelligence',
+      subtitle: 'Deterministic Six-Suite Evaluation, Weight-Space Identity Fusion, and Capability Preservation Across Zen 1–7 (+ Zen 8)',
+      abstract: 'December 2026 retrospective harmonization of the canonical Zen LM lineage (Zen 1 through Zen 7, plus the Zen 8 open research horizon) onto a 100% Pure Apache-2.0 foundation, evaluated under a single deterministic greedy (temp=0.0) six-suite harness (eval_suite_sha256: 9e1a815f09cf). Reports paired pre-to-post receipts for five trained, 8-bit AFQ-fused, and Hugging Face-published generations (Zen 1, Zen 2, Zen 3, Zen 5, Zen 6): 0/50 upstream bleed across all five models, 98%-100% zero-system-prompt Zen self-ID, 90%-100% 19-tool Hanzo MCP and engineering accuracy (20/20 on Zen 6), 90%-100% Suite F anti-propaganda factual neutrality, and +3.33 to +30.00 pp net Suite D gains (20/20 Python pass@1 on Zen 6). Transparently documents the Zen 5 coding_pass_at_1 variance (18->5, 10/15 ast_missing_fn alongside Math 13->20 and STEM 4->19), the live hanzo-engine 1.7.110 audit of Zen 7 35B-A3B-MLX-3bit (19/20 Suite F, 18/20 Math, 43.33 tok/s; Suites A/B/C predating backport), Zen 4 80B-A3B dataset audit (422/36, 0 leaks, 0 overlaps; staged for 128 GB host admission), and Zen 8 open research architecture (Unlimited QSA, Titans TTT, DeltaProduct, Shortcut MoE).',
+      pillar: 'foundation-models',
+      hips: ['HIP-0039', 'HIP-0300'],
+      series: 'Zen Family',
+      pages: 10,
+      pdfUrl: '/pdfs/zen-seven-generations-retrospective.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen/zen-seven-generations-retrospective.tex',
+      githubUrl: 'https://huggingface.co/zenlm',
+      date: '2026-12-22',
+      authors: ['Zach Kelling', 'Antje Worring', 'Hanzo AI Research', 'Zoo Labs Foundation'],
+      tags: ['Zen 1-8', 'Apache-2.0', 'Six-Suite Eval', 'Weight-Space Identity', 'HIP-0300', 'Benchmarks'],
+      relatedLinks: [
+        { label: 'Zen LM on Hugging Face', url: 'https://huggingface.co/zenlm' },
+        { label: 'Zen 7 Flagship Paper', url: '/zen7/' },
+        { label: 'Zen 8 Neural MoE', url: '/zen8-neural-moe/' },
+      ],
+    },
     {
       id: 'zen7',
       title: 'Zen 7 (35B-A3B) and Learning During Use',

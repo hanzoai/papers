@@ -11,7 +11,12 @@
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
-\usepackage{amsmath,amsfonts,amssymb}
+\usepackage{amsmath,amsfonts,amssymb,amsthm}
+\newtheorem{definition}{Definition}
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\newtheorem{remark}{Remark}
 \usepackage{graphicx}
 \usepackage{listings}
 \usepackage{xcolor}
@@ -223,6 +228,134 @@ Zen~7 bundles compact core-loop weights (\nolinkurl{zen7_loop_weights.safetensor
 \end{table}
 
 Standard runtimes (\texttt{llama.cpp}, \texttt{mlx\_lm}, stock vLLM, Ollama) ignore the loop sidecar and execute the 40-layer $T=1$ backbone with drop-in compatibility.
+
+\section{Formal Mathematical Foundations}
+\label{sec:formal-proofs}
+
+This section establishes the four quantitative invariants governing Zen~7's orthogonal parameter composition, packed 2-bit ternary quantization (\texttt{PQ2\_0}), CSR-grouped MoE memory bandwidth, and bounded-RAM adaptive SSD expert streaming.
+
+\subsection{Immutable Foundation and Orthogonal Parameter Composition}
+
+Let $W_{\mathrm{base}} \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ denote an immutable pretrained linear projection matrix, and let $Q(W_{\mathrm{base}})$ denote its frozen quantized representation. Zen~7 composes alignment/specialist updates and runtime memory overlays additively without mutating $Q(W_{\mathrm{base}})$:
+\begin{equation}
+  W_{\mathrm{Zen7}} = Q(W_{\mathrm{base}}) + \Delta W_{\mathrm{residual}} + \Delta W_{\mathrm{memory}}.
+  \label{eq:zen7-comp}
+\end{equation}
+Let $V_r \in \mathbb{R}^{d_{\mathrm{in}} \times r}$ have orthonormal columns ($V_r^\top V_r = I_r$) spanning the protected capability and canary activation subspace $\mathcal{S}_{\mathrm{prot}} = \operatorname{span}(V_r) \subseteq \mathbb{R}^{d_{\mathrm{in}}}$, and define the orthogonal null-space projector
+\begin{equation}
+  P_{\mathrm{null}} = I_{d_{\mathrm{in}}} - V_r V_r^\top.
+  \label{eq:zen7-pnull}
+\end{equation}
+
+\begin{theorem}[Orthogonal Composition and Zero Protected-Subspace Drift]
+\label{thm:zen7-orth}
+Suppose $\Delta W_{\mathrm{residual}} = \Delta W \, P_{\mathrm{null}}$ for an arbitrary candidate update $\Delta W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$, and let $\Delta W_{\mathrm{memory}} = \sum_{j \in \mathcal{A}} g_j \, \Delta W_j$ over authorized mounted memory banks $\mathcal{A}$. Then:
+\begin{enumerate}
+  \item $P_{\mathrm{null}}$ is symmetric ($P_{\mathrm{null}}^\top = P_{\mathrm{null}}$), idempotent ($P_{\mathrm{null}}^2 = P_{\mathrm{null}}$), and satisfies $P_{\mathrm{null}} V_r = 0$.
+  \item For every protected input activation $x_{\mathrm{prot}} \in \operatorname{span}(V_r)$,
+  \begin{equation}
+    \lVert \Delta W_{\mathrm{residual}} \, x_{\mathrm{prot}} \rVert_2 = 0,
+    \qquad
+    W_{\mathrm{Zen7}} \, x_{\mathrm{prot}} = Q(W_{\mathrm{base}}) x_{\mathrm{prot}} + \Delta W_{\mathrm{memory}} x_{\mathrm{prot}}.
+    \label{eq:zen7-zero-drift}
+  \end{equation}
+  In particular, when $\mathcal{A} = \emptyset$ (memory unmounted) or when every mounted bank satisfies $\Delta W_j = \widetilde{\Delta W}_j P_{\mathrm{null}}$, $W_{\mathrm{Zen7}} x_{\mathrm{prot}} = Q(W_{\mathrm{base}}) x_{\mathrm{prot}}$ identically.
+  \item If the base projection lies within $\operatorname{span}(V_r)$ in row space (i.e., $Q(W_{\mathrm{base}}) P_{\mathrm{null}} = 0$), the Frobenius norms add orthogonally: $\lVert Q(W_{\mathrm{base}}) + \Delta W_{\mathrm{residual}} \rVert_F^2 = \lVert Q(W_{\mathrm{base}}) \rVert_F^2 + \lVert \Delta W_{\mathrm{residual}} \rVert_F^2$.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Since $V_r^\top V_r = I_r$, we have $P_{\mathrm{null}}^\top = I_{d_{\mathrm{in}}} - V_r V_r^\top = P_{\mathrm{null}}$, $P_{\mathrm{null}}^2 = I_{d_{\mathrm{in}}} - 2 V_r V_r^\top + V_r (V_r^\top V_r) V_r^\top = P_{\mathrm{null}}$, and $P_{\mathrm{null}} V_r = V_r - V_r I_r = 0$. For any $x_{\mathrm{prot}} \in \operatorname{span}(V_r)$, write $x_{\mathrm{prot}} = V_r c$ with $c \in \mathbb{R}^r$. Then $\Delta W_{\mathrm{residual}} x_{\mathrm{prot}} = \Delta W P_{\mathrm{null}} V_r c = 0$, proving~\eqref{eq:zen7-zero-drift} directly from~\eqref{eq:zen7-comp}. When $\mathcal{A} = \emptyset$ or $\Delta W_j = \widetilde{\Delta W}_j P_{\mathrm{null}}$, $\Delta W_{\mathrm{memory}} x_{\mathrm{prot}} = 0$ as well. Finally, for any $A, B$ satisfying $A B^\top = 0$, $\operatorname{tr}(A B^\top) = 0$; since $Q(W_{\mathrm{base}}) \Delta W_{\mathrm{residual}}^\top = Q(W_{\mathrm{base}}) P_{\mathrm{null}} \Delta W^\top = 0$, expanding the Frobenius inner product gives $\lVert Q(W_{\mathrm{base}}) + \Delta W_{\mathrm{residual}} \rVert_F^2 = \lVert Q(W_{\mathrm{base}}) \rVert_F^2 + \lVert \Delta W_{\mathrm{residual}} \rVert_F^2$.
+\end{proof}
+
+\subsection{Packed 2-Bit Ternary \texttt{PQ2\_0} Quantization and Error Bound}
+
+In \texttt{zen7-mini}, linear expert projections use the packed 2-bit ternary block format \texttt{PQ2\_0} (\texttt{BlockPQ2\_0} in \texttt{hanzo-ml}). Each block encodes $B = 128$ contiguous weights using one IEEE-754 \texttt{f16} scale $d_b \ge 0$ (2 bytes) and $B/4 = 32$ packed bytes storing 2-bit codes $q_{b,j} \in \{0, 1, 2\}$ mapped to ternary symbols $t_{b,j} = q_{b,j} - 1 \in \{-1, 0, +1\}$, with reconstruction $\hat{w}_{b,j} = d_b t_{b,j}$.
+
+\begin{theorem}[\texttt{PQ2\_0} Bit Rate and Quantization Error Bound]
+\label{thm:pq2}
+Let $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ have $d_{\mathrm{in}}$ divisible by $B = 128$, partitioned row-wise into $N_B = d_{\mathrm{in}} / B$ blocks $w_{i,b} \in \mathbb{R}^B$. Suppose each block encoder selects the minimum-MSE scale $d_{i,b} \in \{d_{i,b}^{\mathrm{LM}}, d_{i,b}^{\max}\}$ between Lloyd--Max iteration and $d_{i,b}^{\max} = \operatorname{fl}_{16}(\lVert w_{i,b} \rVert_\infty)$, with nearest-ternary assignment $t_{i,b,j} = \operatorname{clip}(\operatorname{round}(w_{i,b,j}/d_{i,b}), -1, 1)$. Then:
+\begin{enumerate}
+  \item \emph{Exact bit rate:} Storage per weight is identically
+  \begin{equation}
+    \mathrm{bpw}(\texttt{PQ2\_0}) = \frac{(2 + 32) \times 8}{128} = \frac{272}{128} = 2.125\ \text{bits/weight}.
+    \label{eq:pq2-bpw}
+  \end{equation}
+  \item \emph{Monotone Lloyd--Max descent and MSE ceiling:} For any fixed nonzero support $S_b = \{j : t_{b,j} \neq 0\}$, the unique MSE-minimizing real scale is $d_b^\star = (t_b^\top w_b)/|S_b|$; each Lloyd--Max step strictly non-increases block MSE. Moreover, up to \texttt{f16} scale rounding $\delta_{16} \le 2^{-11} \lVert w_{i,b} \rVert_\infty$, every block obeys
+  \begin{equation}
+    \frac{1}{B} \lVert w_{i,b} - \hat{w}_{i,b} \rVert_2^2 \le \left(\frac{1}{2} + 2^{-11}\right)^2 \lVert w_{i,b} \rVert_\infty^2.
+    \label{eq:pq2-mse}
+  \end{equation}
+  \item \emph{Matrix--vector perturbation bound:} For any activation $x \in \mathbb{R}^{d_{\mathrm{in}}}$ partitioned into blocks $x_b \in \mathbb{R}^B$,
+  \begin{equation}
+    \bigl|\bigl((W - Q_{\texttt{PQ2\_0}}(W)) x\bigr)_i\bigr|
+    \le \sum_{b=1}^{N_B} \lVert w_{i,b} - \hat{w}_{i,b} \rVert_2 \lVert x_b \rVert_2
+    \le \sqrt{B}\left(\frac{1}{2} + 2^{-11}\right) \sum_{b=1}^{N_B} \lVert w_{i,b} \rVert_\infty \lVert x_b \rVert_2.
+    \label{eq:pq2-matvec}
+  \end{equation}
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Part~(1) follows immediately from $\mathrm{sizeof}(\texttt{BlockPQ2\_0}) = 2 + 128/4 = 34$ bytes for $128$ weights: $34 \times 8 / 128 = 2.125$. For Part~(2), differentiating $f(d) = \sum_{j=1}^B (w_{b,j} - d t_{b,j})^2$ with respect to $d$ yields $f'(d) = 2\sum_{j \in S_b}(d t_{b,j}^2 - t_{b,j} w_{b,j}) = 2(|S_b| d - t_b^\top w_b) = 0$, which is strictly convex ($f''(d) = 2|S_b| > 0$) with unique minimizer $d_b^\star = t_b^\top w_b / |S_b|$. Updating $t_{b,j}$ to nearest $\{ -d, 0, +d \}$ for fixed $d$ cannot increase $f$, so alternating updates form a descent sequence over finitely many ($3^B$) assignments. For the worst-case bound, evaluate $d = \lVert w_{i,b} \rVert_\infty > 0$: every coordinate satisfies $|w_{i,b,j}|/d \in [0, 1]$, so nearest-ternary rounding incurs $|w_{i,b,j} - d t_{i,b,j}| \le d/2$ (if $|w_{i,b,j}| \le d/2$ it maps to $0$; otherwise to $\operatorname{sign}(w_{i,b,j}) d$). Rounding $d$ to normal \texttt{f16} shifts $d$ by at most $\delta_{16} \le 2^{-11} d$, increasing per-entry error by at most $\delta_{16}$ to $(1/2 + 2^{-11})\lVert w_{i,b} \rVert_\infty$. Because the encoder picks $\arg\min_{d \in \{d_{i,b}^{\mathrm{LM}}, d_{i,b}^{\max}\}} \lVert w_{i,b} - \hat{w}_{i,b}(d) \rVert_2^2$, its chosen MSE cannot exceed that of $d_{i,b}^{\max}$, establishing~\eqref{eq:pq2-mse}. Applying the triangle and Cauchy--Schwarz inequalities across blocks $b = 1, \dots, N_B$ gives~\eqref{eq:pq2-matvec}.
+\end{proof}
+
+\subsection{CSR-Grouped MoE Bandwidth Optimality}
+
+Consider a batch of $M$ tokens routed to top-$k$ experts out of $E$ total experts per MoE layer ($E = 256, k = 8$ in Zen~7), where each SwiGLU expert occupies $S_{\mathrm{exp}} = \Theta(d_{\mathrm{ff}} d)$ bytes (specifically $3 d_{\mathrm{ff}} d \cdot \mathrm{bpw}/8$ bytes). Let $E_{\mathrm{active}} = \bigl|\bigcup_{m=1}^M \mathcal{T}_k(h_m)\bigr| \le \min(E, M k)$ be the number of distinct experts activated by the batch.
+
+\begin{theorem}[CSR-Grouped MoE Weight-Bandwidth Optimality]
+\label{thm:csr-moe}
+Under naive token-major dispatch, each token--expert pair loads its expert weight independently, incurring weight memory traffic $\mathrm{Traffic}_{\mathrm{naive}} = M k \cdot S_{\mathrm{exp}} = \Theta(M k \, d_{\mathrm{ff}} d)$. Grouping routed assignments into Compressed Sparse Row (CSR) buckets $(\texttt{row\_ptr}[0..E], \texttt{col\_idx}[0..Mk-1])$ in $O(Mk + E)$ index work and executing one batched GEMM per active expert $e$ with degree $c_e > 0$ achieves:
+\begin{enumerate}
+  \item \emph{Exact information-theoretic weight-traffic optimality:}
+  \begin{equation}
+    \mathrm{Traffic}_{\mathrm{CSR}} = E_{\mathrm{active}} \cdot S_{\mathrm{exp}} = \Theta(E_{\mathrm{active}} \cdot d_{\mathrm{ff}} d),
+    \label{eq:csr-traffic}
+  \end{equation}
+  matching the $\Omega(E_{\mathrm{active}} \cdot S_{\mathrm{exp}})$ lower bound for any exact algorithm that reads each active expert weight at least once, with bandwidth reduction factor $M k / E_{\mathrm{active}} \ge \max(1, M k / E)$.
+  \item \emph{Monotone advantage under skewed routing:} For independent token routing with marginal expert selection probabilities $p = (p_1, \dots, p_E)$ summing to $k$,
+  \begin{equation}
+    \mathbb{E}\bigl[E_{\mathrm{active}}(p)\bigr] = \sum_{e=1}^{E}\bigl(1 - (1 - p_e)^M\bigr) \le E\left(1 - \left(1 - \frac{k}{E}\right)^M\right),
+    \label{eq:csr-schur}
+  \end{equation}
+  with equality iff routing is uniform ($p_e = k/E$). Thus realistic skewed routing strictly increases CSR bandwidth savings relative to the uniform case.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+For Part~(1), every active expert $e$ with $c_e \ge 1$ is traversed once in the CSR outer loop, loading its $S_{\mathrm{exp}}$ weight bytes once into cache/registers and reusing them across all $c_e$ tokens in $\texttt{col\_idx}[\texttt{row\_ptr}[e]..\texttt{row\_ptr}[e+1])$. Any exact MoE forward pass must read each active expert's parameters at least once, yielding the lower bound $\Omega(E_{\mathrm{active}} S_{\mathrm{exp}})$. Since $E_{\mathrm{active}} \le \min(E, Mk)$, the ratio $\mathrm{Traffic}_{\mathrm{naive}}/\mathrm{Traffic}_{\mathrm{CSR}} = Mk/E_{\mathrm{active}} \ge \max(1, Mk/E)$. For Part~(2), the indicator that expert $e$ is selected at least once across $M$ independent tokens has expectation $g(p_e) = 1 - (1 - p_e)^M$. Because $g''(u) = -M(M-1)(1-u)^{M-2} \le 0$ on $[0, 1]$, $g$ is concave, so $p \mapsto \sum_{e=1}^E g(p_e)$ is Schur-concave. Since any probability vector $p$ with $\sum_e p_e = k$ majorizes the uniform vector $(k/E, \dots, k/E)$, Jensen's inequality / Schur-concavity immediately yields~\eqref{eq:csr-schur}.
+\end{proof}
+
+\subsection{Bounded-RAM Adaptive SSD Expert Streaming}
+
+To run large MoE checkpoints on hosts whose RAM is smaller than the full quantized weight file, \texttt{hanzo-ml} (\texttt{expert\_stream.rs}) keeps dense weights and embeddings resident ($M_{\mathrm{core}}$) while streaming routed expert slabs on demand from NVMe via positional reads (\texttt{pread}) and \texttt{posix\_fadvise(DONTNEED)} into a two-tier cache: a pinned hot set $\mathcal{P}_b$ and a bounded LRU slab cache $\mathcal{L}_b$ per bank $b \in \{1, \dots, N_{\mathrm{banks}}\}$. At turn boundaries, live tier adaptation (\texttt{repin}) decays integer session heats ($h_e \leftarrow \lfloor h_e / 2 \rfloor$) and swaps up to $S_{\max}$ coldest pinned experts $e_{\mathrm{cold}} \in \mathcal{P}_b$ for hottest unpinned experts $e_{\mathrm{hot}} \notin \mathcal{P}_b$ strictly when the hysteresis margin holds:
+\begin{equation}
+  h_{e_{\mathrm{hot}}} > h_{e_{\mathrm{cold}}} + \lfloor h_{e_{\mathrm{cold}}}/4 \rfloor + 4.
+  \label{eq:hysteresis}
+\end{equation}
+
+\begin{theorem}[Adaptive SSD Expert Streaming: Bounded RAM, Hysteresis Convergence, and Zero Drift]
+\label{thm:ssd-stream}
+Let each bank $b$ enforce pinned cardinality $|\mathcal{P}_b| \le P_b$ and LRU capacity $|\mathcal{L}_b(t)| \le C_b$ with per-expert byte size $S_b$, and define total streaming cache residency $B_{\mathrm{LRU}}(t) = \sum_{b=1}^{N_{\mathrm{banks}}} (|\mathcal{P}_b| + |\mathcal{L}_b(t)|) S_b \le B_{\max} := \sum_{b} (P_b + C_b) S_b$. Then for every decode step $t \ge 0$:
+\begin{enumerate}
+  \item \emph{Memory invariant:} Peak host/device resident memory is strictly bounded independently of total model expert count $E$:
+  \begin{equation}
+    M_{\mathrm{peak}}(t) \le M_{\mathrm{core}} + B_{\mathrm{LRU}}(t) + M_{\mathrm{KV}}(t) \le M_{\mathrm{core}} + B_{\max} + M_{\mathrm{KV}}(t).
+    \label{eq:stream-mem}
+  \end{equation}
+  \item \emph{Finite hysteresis convergence (zero ping-pong):} For any fixed non-negative integer heat vector $h \in \{0, \dots, H_{\max}\}^E$ on a bank with $|\mathcal{P}_b| = P_b$, repeated admission of swaps satisfying~\eqref{eq:hysteresis} terminates in at most $\min\!\bigl(S_{\max},\, \lfloor P_b H_{\max} / 5 \rfloor\bigr)$ swaps, admits zero oscillation cycles, and settles in a state where every unpinned expert satisfies $h_e \le \min_{p \in \mathcal{P}_b} h_p + \lfloor \min_{p \in \mathcal{P}_b} h_p / 4 \rfloor + 4$.
+  \item \emph{Bit-exact zero numerical drift:} Every streamed expert slice returns the identical immutable file byte slice as a resident load, and tier promotion/demotion alters neither tensor bytes nor floating-point reduction order in \texttt{indexed\_moe\_forward}; hence $\lVert y_{\mathrm{stream}}^{(t)} - y_{\mathrm{resident}}^{(t)} \rVert_\infty = 0$ identically for all $t$.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Part~(1): Each \texttt{admit} evicts the minimum-clock entry whenever $|\mathcal{L}_b| \ge C_b$, so $|\mathcal{L}_b(t)| \le C_b$ holds inductively for all $t$. Each \texttt{repin} removes one element of $\mathcal{P}_b$ before inserting one replacement, preserving $|\mathcal{P}_b| = P_b$. Summing resident bytes over all banks plus fixed core weights $M_{\mathrm{core}}$ and KV cache $M_{\mathrm{KV}}(t)$ yields~\eqref{eq:stream-mem}, while \texttt{DONTNEED} prevents unbounded OS page-cache accumulation. Part~(2): Define the integer potential $\Phi(\mathcal{P}_b) = \sum_{p \in \mathcal{P}_b} h_p \in [0, P_b H_{\max}]$. Under~\eqref{eq:hysteresis}, each swap replaces $e_{\mathrm{cold}}$ with $e_{\mathrm{hot}}$ and strictly increases $\Phi$ by
+\[
+  \Delta \Phi = h_{e_{\mathrm{hot}}} - h_{e_{\mathrm{cold}}} \ge \lfloor h_{e_{\mathrm{cold}}}/4 \rfloor + 5 \ge 5.
+\]
+Strict monotonicity of $\Phi$ rules out any cycle (no subset $\mathcal{P}_b$ can be revisited) and bounds the total number of swaps by $\lfloor (\Phi_{\max} - \Phi_0)/5 \rfloor \le \lfloor P_b H_{\max} / 5 \rfloor$, capped per pass at $S_{\max}$. Termination occurs precisely when~\eqref{eq:hysteresis} fails for the maximum unpinned heat, yielding the stated equilibrium bound. Part~(3): Because \texttt{pread} reads bytes $[o_b + e S_b,\, o_b + (e+1) S_b)$ from the same immutable GGUF weight file without re-quantization or reordering, the input byte buffer to \texttt{indexed\_moe\_forward} is bit-identical across pinned, LRU, disk-miss, and resident execution paths, so deterministic arithmetic yields zero drift.
+\end{proof}
 
 \section{Intelligence Parity Benchmarks (1,214-Question Suite)}
 

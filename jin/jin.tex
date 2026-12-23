@@ -12,7 +12,8 @@
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
-\usepackage{amsmath,amssymb}
+\usepackage{amsmath,amssymb,amsthm}
+\newtheorem{proposition}{Proposition}
 \usepackage{booktabs}
 \usepackage{array}
 \usepackage{tabularx}
@@ -183,6 +184,45 @@ At inference time, native Rust \op{jin rank} enforces four operational invariant
   \item \emph{Cryptographic artifact SHA-256 verification:} before deserializing weights or projection matrices, the Rust runtime verifies the SHA-256 digest of every artifact file against its signed manifest, refusing tampered or mismatched binaries.
   \item \emph{Python--Rust numerical parity:} every exported checkpoint is checked across deterministic test vectors in both the Python training reference and the Rust inference binary prior to release.
 \end{enumerate}
+
+\subsection{Formal Properties of Linear Dynamics, Fixed-Reference Probes, and \op{ShortHopsGraph}}
+\label{sec:jin-proofs}
+
+Three concise propositions explain the exact empirical behaviors measured in Sections~\ref{sec:next-exp-bench}--\ref{sec:shorthops-bench}.
+
+\begin{proposition}[Counterfactual State-Independence of Additive Linear Dynamics]
+\label{prop:jin-cf}
+Under the additive linear residual predictor~\eqref{eq:dynamics}, $\hat{z}_{t+1}(z_t, a) = (I_d + W_s) z_t + W_a a + b$, the counterfactual displacement between any two candidate actions $a, a' \in \mathbb{R}^d$ satisfies
+\begin{equation}
+  \Delta(z_t; a, a') := \hat{z}_{t+1}(z_t, a) - \hat{z}_{t+1}(z_t, a') = W_a (a - a'),
+  \label{eq:jin-cf}
+\end{equation}
+which is identically independent of $z_t$. Consequently, $\operatorname{Std}_{z_t}[\Delta(z_t; a, a')] = 0$ identically across all states $z_t$.
+\end{proposition}
+
+\begin{proof}
+Subtracting~\eqref{eq:dynamics} evaluated at $(z_t, a')$ from $(z_t, a)$ cancels $(I_d + W_s) z_t + b$ identically, leaving $W_a(a - a')$, which has zero partial derivative with respect to $z_t$ and therefore zero variance over $z_t$.
+\end{proof}
+
+Proposition~\ref{prop:jin-cf} directly accounts for Table~\ref{tab:multiseed}, where both \op{linear} and \op{linear\_intact} measure exact $\mathrm{cf\_std} = 0.0000$ across $5/5$ seeds, whereas \op{nonlinear\_gated} introduces multiplicative state--action interaction and achieves $\mathrm{cf\_std} = 0.2375$ across $5/5$ seeds.
+
+\begin{proposition}[In-Basis Metric Non-Invariance vs.\ Fixed-Reference Probe Stability]
+\label{prop:jin-illusion}
+Let $\mathcal{L}_{\mathrm{dyn}}(Z) = \frac{1}{N}\sum_{i=1}^N \|\hat{z}_{t+1}^{(i)} - z_{t+1}^{(i)}\|_2^2$ and $\mathcal{L}_{\mathrm{pers}}(Z) = \frac{1}{N}\sum_{i=1}^N \|z_t^{(i)} - z_{t+1}^{(i)}\|_2^2$. Under an anisotropic invertible basis transformation $z \mapsto D z$ with $D = \operatorname{diag}(\gamma_1, \dots, \gamma_d)$, the in-basis ratio $\mathrm{dyn/pers} = \mathcal{L}_{\mathrm{dyn}}/\mathcal{L}_{\mathrm{pers}}$ is not invariant whenever prediction residuals and persistence deltas concentrate along different coordinates: shrinking coordinates with high prediction error lowers $\mathrm{dyn/pers}$ while decreasing effective rank $\operatorname{erank}(Z) = \exp(-\sum_k p_k \ln p_k)$. By contrast, the unregularized ($\alpha \to 0^+$) ordinary least-squares probe $\hat{e}_{t+1} = R_{\mathrm{OLS}}(\hat{z}_{t+1})$ predicting frozen external embeddings $e_{t+1}$ is strictly invariant under every invertible linear reparameterization $z \mapsto A z$ ($\det A \neq 0$).
+\end{proposition}
+
+\begin{proof}
+For the counterexample to in-basis invariance, take $d = 2$ with prediction error solely on coordinate 1 ($\hat{z}_{t+1} - z_{t+1} = (\delta, 0)$) and persistence delta solely on coordinate 2 ($z_t - z_{t+1} = (0, \delta)$). Scaling by $D = \operatorname{diag}(\gamma, 1)$ changes $\mathrm{dyn/pers}$ from $1$ to $\gamma^2 \to 0$ as $\gamma \to 0^+$ while collapsing $\operatorname{erank}(D Z) \to 1$. Conversely, for any invertible $A \in \mathbb{R}^{d \times d}$, replacing training design matrix $Z$ by $Z A^\top$ transforms the minimum-norm least-squares map $R_{\mathrm{OLS}} = E_{\mathrm{train}}^\top Z (Z^\top Z)^{-1}$ into $R'_{\mathrm{OLS}} = E_{\mathrm{train}}^\top Z A^\top (A Z^\top Z A^\top)^{-1} = R_{\mathrm{OLS}} A^{-1}$, so $R'_{\mathrm{OLS}} (A \hat{z}_{t+1}) = R_{\mathrm{OLS}} \hat{z}_{t+1}$ identically.
+\end{proof}
+
+\begin{proposition}[Zero-Invalid-Transition Invariant of \op{ShortHopsGraph}]
+\label{prop:jin-shg}
+Let $\mathcal{G}_{\mathrm{SHG}} = (\mathcal{V}_C, \mathcal{E}_{\mathrm{obs}})$ be a train-only transition graph whose directed edges $(u, a, v) \in \mathcal{E}_{\mathrm{obs}}$ contain exclusively observed valid transitions, and suppose \op{ShortHopsGraph} emits a horizon-$H$ plan $(u_0, a_0, u_1, \dots, a_{H-1}, u_H)$ only when every edge $(u_h, a_h, u_{h+1}) \in \mathcal{E}_{\mathrm{obs}}$ and abstains whenever no path reaches the target within $H$ hops or the initial precondition lies outside $\mathcal{V}_C$. Then every emitted action satisfies $0\%$ invalid transitions with respect to $\mathcal{E}_{\mathrm{obs}}$, and every unreachable goal or unseen precondition triggers deterministic abstention.
+\end{proposition}
+
+\begin{proof}
+Immediate by induction on hop index $h \in \{0, \dots, H-1\}$: edge-membership gating ensures $(u_h, a_h, u_{h+1}) \in \mathcal{E}_{\mathrm{obs}}$ at every step, and the graph-reachability precondition returns abstention whenever the target cluster has graph distance $> H$ or the starting state/precondition has no outgoing support in $\mathcal{E}_{\mathrm{obs}}$.
+\end{proof}
 
 % ============================================================================
 \section{Empirical Evaluation}

@@ -12,7 +12,12 @@
 \usepackage[utf8]{inputenc}
 \usepackage[T1]{fontenc}
 \usepackage{lmodern}
-\usepackage{amsmath,amssymb}
+\usepackage{amsmath,amssymb,amsthm}
+\newtheorem{definition}{Definition}
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+\newtheorem{remark}{Remark}
 \usepackage{booktabs}
 \usepackage{tabularx}
 \usepackage{array}
@@ -331,14 +336,14 @@ Combining Titans-style surprise-modulated momentum memory~\cite{behrouz2024} wit
 \begin{align}
   \eta_t &= \eta_0\,\sigma\!\left(g_{\text{surp}}\!\left(\frac{\|F_{W_t}(P h_t) - \bar{z}_t\|_2}{\sqrt{d_l}}\right)\right), \label{eq:surprise-lr} \\
   S_t &= \beta_t\, S_{t-1} - \eta_t\,\nabla_{W} \mathcal{L}_{\text{JEPA}}(h_t;\, W_t), \label{eq:titans-momentum} \\
-  W_{t+1} &= \Pi_{\|\cdot\|_2 \le R}\!\Big((1 - \alpha_t)\, W_t + S_t\Big), \label{eq:fast-update}
+  W_{t+1} &= \Pi_{\|\cdot\|_F \le R}\!\Big((1 - \alpha_t)\, W_t + S_t\Big), \label{eq:fast-update}
 \end{align}
 where:
 \begin{itemize}[leftmargin=1.5em,itemsep=2pt]
   \item $\eta_t \in (0, \eta_0)$ is the \emph{surprise-gated step size}: unexpected latent transitions (high prediction residual) write more strongly into $W_t$, while already-predicted tokens consume minimal capacity.
-  \item $\beta_t \in [0, 1)$ is the data-dependent momentum coefficient carrying transient surprise across consecutive tokens within an evicted page. Setting $\beta_t = 0$ recovers the memoryless Stage~0 TTT-MLP update $W_{t+1} = \Pi_{\|\cdot\|_2 \le R}((1-\alpha_t) W_t - \eta_t \nabla_W \mathcal{L}_{\text{JEPA}})$ used in Stage~0 M0.
+  \item $\beta_t \in [0, 1)$ is the data-dependent momentum coefficient carrying transient surprise across consecutive tokens within an evicted page. Setting $\beta_t = 0$ recovers the memoryless Stage~0 TTT-MLP update $W_{t+1} = \Pi_{\|\cdot\|_F \le R}((1-\alpha_t) W_t - \eta_t \nabla_W \mathcal{L}_{\text{JEPA}})$ used in Stage~0 M0.
   \item $\alpha_t \in [\alpha_{\min}, \alpha_{\max}]$ is the \emph{adaptive forgetting rate}, decaying obsolete session dynamics so $W_t$ remains responsive over arbitrarily long horizons.
-  \item $\Pi_{\|\cdot\|_2 \le R}(X) = X \cdot \min\!\left(1,\, R / \max(\|X\|_2, \epsilon)\right)$ enforces a strict Frobenius/$L_2$ norm ceiling $R$ on every tensor in $W_t$.
+  \item $\Pi_{\|\cdot\|_F \le R}(X) = X \cdot \min\!\left(1,\, R / \max(\|X\|_F, \epsilon)\right)$ enforces a strict Frobenius norm ceiling $R$ on every matrix tensor in $W_t$ (which also bounds the spectral operator norm via $\|X\|_2 \le \|X\|_F \le R$).
 \end{itemize}
 
 \paragraph{Offline Meta-Training Objective.}
@@ -357,6 +362,88 @@ On rank-1 collapse, $r_{\text{eff}}(Z_c) = 1.0$ regardless of activation magnitu
 
 \paragraph{Complexity Bound ($O(1)$ Memory and Amortized Compute).}
 Let $d_{\text{model}}$ be the model width and $d_l, d_h$ be Jin~2's latent and hidden dimensions. Because $W_{\text{sink}} + W_{\text{qsa}}$ is fixed at runtime, active QSA KV memory is $O(W_{\text{qsa}} \cdot d_{\text{kv}})$ and active attention cost per decoded token is $O(W_{\text{qsa}} \cdot d_{\text{model}})$, both independent of total stream length $T$. The fast state $(W_t, S_t)$ has constant parameter size $O(d_l d_h)$ ($\approx 25\text{\,MB}$ in BF16 at full Zen~8 scale). Pre-eviction consolidation executes once per $C_{\text{page}}$ tokens with fixed cost $O(C_{\text{page}} d_l d_h)$, contributing $O(d_l d_h)$ amortized FLOPs per token. Thus both peak VRAM and per-token compute remain strictly $O(1)$ as $T \to \infty$, with zero \code{context\_length\_exceeded} failures.
+
+\subsection{Formal Soundness: TTT-E2E Stability, Null-Space Continual Editing, and \texttt{GraphCompiler}}
+\label{sec:zen8-proofs}
+
+We now prove the three core mathematical guarantees governing Zen~8's orthogonal TTT-E2E test-time adaptation, null-space continual weight editing, and hardware-specialized \texttt{GraphCompiler} execution.
+
+\begin{theorem}[TTT-E2E Orthogonal Extension Stability and Zero-Drift Initialization]
+\label{thm:zen8-ttt}
+Consider the Zen~8 orthogonal extension~\eqref{eq:readout} coupled to the causal TTT-E2E fast-weight dynamics~\eqref{eq:surprise-lr}--\eqref{eq:fast-update} with initial fast state $W_0$ ($\|W_0\|_F \le R$), $S_0 = 0$, maximum surprise step size $\eta_0 > 0$, momentum ceiling $\beta_t \le \beta_{\max} < 1$, and gradient norm bound $\|\nabla_W \mathcal{L}_{\mathrm{JEPA}}(h_t; W_t)\|_F \le G$ for all $t \ge 0$. Then:
+\begin{enumerate}
+  \item \emph{Bit-exact Step-0 Zen~7 identity:} At initialization $Q = 0$ (or whenever gate $g = 0$), Eq.~\eqref{eq:readout} satisfies $h'_t = h_t$ identically for every token $t$, yielding zero logit drift relative to the frozen Zen~7 slow backbone.
+  \item \emph{Unconditional infinite-horizon boundedness:} For every stream step $t \ge 0$, both the fast weights and momentum buffers remain strictly bounded:
+  \begin{equation}
+    \|W_t\|_2 \le \|W_t\|_F \le R,
+    \qquad
+    \|S_t\|_F \le \frac{\eta_0 G}{1 - \beta_{\max}}\bigl(1 - \beta_{\max}^t\bigr) < \frac{\eta_0 G}{1 - \beta_{\max}}.
+    \label{eq:ttt-bounded}
+  \end{equation}
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Part~(1) is immediate from~\eqref{eq:readout}: substituting $Q = 0$ or $g = 0$ annihilates the additive residual term $g Q \mathcal{R}_K(P h_t; W_t)$. For Part~(2), the projection $\Pi_{\|\cdot\|_F \le R}$ enforces $\|W_{t+1}\|_F \le R$ at every step directly, and $\|W_t\|_2 \le \|W_t\|_F$ holds for every matrix. For momentum, we induct on $t$. At $t = 0$, $\|S_0\|_F = 0$, matching~\eqref{eq:ttt-bounded}. Assuming~\eqref{eq:ttt-bounded} at $t-1$, taking the Frobenius norm of~\eqref{eq:titans-momentum} with $\eta_t \le \eta_0$ and $\beta_t \le \beta_{\max}$ gives
+\[
+  \|S_t\|_F \le \beta_{\max} \|S_{t-1}\|_F + \eta_0 G
+  \le \eta_0 G \left(\beta_{\max} \frac{1 - \beta_{\max}^{t-1}}{1 - \beta_{\max}} + 1\right)
+  = \frac{\eta_0 G}{1 - \beta_{\max}}\bigl(1 - \beta_{\max}^t\bigr),
+\]
+completing the induction.
+\end{proof}
+
+\begin{theorem}[Null-Space Continual Edit Projection and Protected-Subspace Non-Interference]
+\label{thm:zen8-nullspace}
+Let $W \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$ be a slow-weight matrix acting on column activations $x \in \mathbb{R}^{d_{\mathrm{in}}}$ via $y = W x$ (equivalently acting on row activations $x^\top \in \mathbb{R}^{1 \times d_{\mathrm{in}}}$ via $x^\top W^\top$). Let $V_r \in \mathbb{R}^{d_{\mathrm{in}} \times r}$ have orthonormal columns ($V_r^\top V_r = I_r$) spanning the protected capability and safety-canary subspace $\mathcal{S}_{\mathrm{prot}} = \operatorname{span}(V_r)$, and define the orthogonal null-space projector
+\begin{equation}
+  P_{\mathrm{null}} = I_{d_{\mathrm{in}}} - V_r V_r^\top.
+  \label{eq:zen8-pnull}
+\end{equation}
+For any sequence of candidate continual edits $\Delta W_1, \dots, \Delta W_M \in \mathbb{R}^{d_{\mathrm{out}} \times d_{\mathrm{in}}}$, define the projected cumulative edit $\Delta W_{\perp} = \sum_{m=1}^M \Delta W_m P_{\mathrm{null}}$ (equivalently $\Delta W_{\perp}^\top = P_{\mathrm{null}} \sum_{m=1}^M \Delta W_m^\top$ in row-vector convention). Then:
+\begin{enumerate}
+  \item \emph{Zero protected-subspace interference:} For every protected activation $x_{\mathrm{protected}} \in \operatorname{span}(V_r)$,
+  \begin{equation}
+    \|\Delta W_{\perp} \, x_{\mathrm{protected}}\|_2 = \|\Delta W_{\mathrm{sum}} P_{\mathrm{null}} \, x_{\mathrm{protected}}\|_2 = 0,
+    \qquad
+    \|x_{\mathrm{protected}}^\top (P_{\mathrm{null}} \Delta W_{\mathrm{sum}}^\top)\|_2 = 0,
+    \label{eq:zen8-zero-interf}
+  \end{equation}
+  where $\Delta W_{\mathrm{sum}} = \sum_{m=1}^M \Delta W_m$. Thus $(W + \Delta W_{\perp}) x_{\mathrm{protected}} = W x_{\mathrm{protected}}$ identically across arbitrarily many sequential consolidation steps $M$.
+  \item \emph{Regularized ridge-projector bound:} When $P_{\mathrm{null}}$ is approximated from raw calibration keys $K_0 = U_r \Sigma_r \tilde{V}_r^\top$ (with $\operatorname{span}(U_r) = \operatorname{span}(V_r)$ and minimum nonzero singular value $\sigma_{\min} > 0$) by $P_{\mathrm{null}}(\lambda) = I_{d_{\mathrm{in}}} - K_0(K_0^\top K_0 + \lambda I)^{-1} K_0^\top$ for $\lambda > 0$, the residual leakage on $K_0$ satisfies
+  \begin{equation}
+    \|P_{\mathrm{null}}(\lambda) K_0\|_2 = \max_{1 \le i \le r} \frac{\lambda \sigma_i}{\sigma_i^2 + \lambda} \le \min\!\left(\frac{\lambda}{\sigma_{\min}},\, \frac{\sqrt{\lambda}}{2}\right),
+    \label{eq:zen8-ridge-leak}
+  \end{equation}
+  converging monotonically to $0$ as $\lambda \to 0^+$.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+For Part~(1), write $x_{\mathrm{protected}} = V_r c$ for $c \in \mathbb{R}^r$. Because $V_r^\top V_r = I_r$, $P_{\mathrm{null}} x_{\mathrm{protected}} = (I_{d_{\mathrm{in}}} - V_r V_r^\top) V_r c = (V_r - V_r I_r) c = 0$. By linearity, $\Delta W_{\perp} x_{\mathrm{protected}} = \left(\sum_{m=1}^M \Delta W_m\right) (P_{\mathrm{null}} x_{\mathrm{protected}}) = 0$. Taking transposes with $P_{\mathrm{null}}^\top = P_{\mathrm{null}}$ gives the equivalent row-vector identity $x_{\mathrm{protected}}^\top (P_{\mathrm{null}} \Delta W_{\mathrm{sum}}^\top) = (\Delta W_{\mathrm{sum}} P_{\mathrm{null}} x_{\mathrm{protected}})^\top = 0$. For Part~(2), substituting the thin SVD $K_0 = U_r \Sigma_r \tilde{V}_r^\top$ yields
+\[
+  P_{\mathrm{null}}(\lambda) K_0 = U_r \operatorname{diag}\!\left(\frac{\lambda \sigma_1}{\sigma_1^2 + \lambda}, \dots, \frac{\lambda \sigma_r}{\sigma_r^2 + \lambda}\right) \tilde{V}_r^\top,
+\]
+whose spectral norm is $\max_i \frac{\lambda \sigma_i}{\sigma_i^2 + \lambda}$. For each $i$, $\frac{\lambda \sigma_i}{\sigma_i^2 + \lambda} \le \frac{\lambda}{\sigma_i} \le \frac{\lambda}{\sigma_{\min}}$, and by AM--GM ($\sigma_i^2 + \lambda \ge 2\sigma_i\sqrt{\lambda}$), $\frac{\lambda \sigma_i}{\sigma_i^2 + \lambda} \le \frac{\sqrt{\lambda}}{2}$, proving~\eqref{eq:zen8-ridge-leak}.
+\end{proof}
+
+\begin{remark}[Input-Side vs.\ Output-Side Projection Orientation]
+For a linear map $x \mapsto W x$, annihilating drift on protected input activations $x_{\mathrm{protected}} \in \operatorname{span}(V_r)$ requires right-multiplying the weight matrix ($\Delta W P_{\mathrm{null}}$, equivalently left-multiplying its transpose $P_{\mathrm{null}} \Delta W^\top$ in row-major \code{x @ W.T} layouts). Left-multiplying $P_{\mathrm{null}}^{\mathrm{out}} \Delta W$ with an output-space projector $P_{\mathrm{null}}^{\mathrm{out}} = I_{d_{\mathrm{out}}} - U_r U_r^\top$ enforces the distinct property $U_r^\top (P_{\mathrm{null}}^{\mathrm{out}} \Delta W x) = 0$ (zero projection onto protected output directions for all $x$).
+\end{remark}
+
+\begin{theorem}[Hardware-Specialized \texttt{GraphCompiler} Convexity, Liveness, and Rollback Soundness]
+\label{thm:graphcompiler}
+Let $G = (V, E)$ be a traced computation DAG in \texttt{hanzo-kernel} (\texttt{dag.rs}) where each node $v \in V$ belongs to either \texttt{Map} (index-local pointwise morphism) or a fusion fence class (\texttt{Reduce} / \texttt{Route}). Define the fence level inductively by $\ell(v) = \max_{(u,v)\in E} \ell(u) + \mathbf{1}[\mathrm{fences}(v)]$ (with $\ell(v) = 0$ for inputs), and let \texttt{GraphCompiler} partition $V$ into maximal connected \texttt{Map} components at identical fence level $\ell$, with each fence node forming a singleton region. Suppose buffer slot allocation reuses a memory slot $b$ for region $R_j$ only when $\mathrm{last\_use}(b) < j$ in topological region order $R_1, \dots, R_m$, and stages fast-weight mutations behind MVCC snapshots hashed by SHA-256. Then:
+\begin{enumerate}
+  \item \emph{Partition convexity and schedulability:} No directed path in $G$ exits a fused region $R_a$ and re-enters $R_a$; consequently the quotient region graph $\mathcal{G}_{\mathrm{reg}}$ is acyclic and admits a valid topological launch schedule.
+  \item \emph{Liveness and semantic preservation:} Every live-in value read by $R_j$ remains unmodified from its producing region until after $R_j$ completes, so the fused execution produces outputs mathematically identical to unfused node-by-node evaluation.
+  \item \emph{Transactional rollback soundness:} Any kernel launch failure, non-finite activation, norm breach ($\|W_{t+1}\|_F > R$), or spectral collapse ($r_{\mathrm{eff}} < r_{\min}$) discards the staged shadow state without publishing it, preserving $\mathrm{SHA256}(W_{\mathrm{after}}) = \mathrm{SHA256}(W_t)$ bit-identically and exposing zero partial mutations to concurrent readers.
+\end{enumerate}
+\end{theorem}
+
+\begin{proof}
+Part~(1): Suppose for contradiction that a directed path $u = w_0 \to w_1 \to \dots \to w_s = v$ has $u, v \in R_a$ and some intermediate node $w_i \notin R_a$. Because $R_a$ is a \texttt{Map} region at constant fence level $L$, monotonicity of $\ell$ along edges gives $L = \ell(u) \le \ell(w_1) \le \dots \le \ell(w_s) = L$, so $\ell(w_j) = L$ for every $j$. No node $w_j$ ($j \ge 1$) can be a fence, since a fence satisfies $\ell(w_j) \ge \ell(w_{j-1}) + 1 > L$. Hence every $w_j$ is a \texttt{Map} node at level $L$ connected by undirected edges to $u$, so union--find places $w_i \in R_a$, a contradiction. Thus every region is convex, making $\mathcal{G}_{\mathrm{reg}}$ a DAG. Part~(2): In any topological ordering $R_1, \dots, R_m$ of $\mathcal{G}_{\mathrm{reg}}$, every producer $R_p$ of a live-in value of $R_j$ satisfies $p < j \le \mathrm{last\_use}(b)$. Because the allocator forbids assigning slot $b$ to any region $R_q$ with $p < q \le \mathrm{last\_use}(b)$, slot $b$ is never overwritten while live; by the functor law $\mathrm{map}(g) \circ \mathrm{map}(f) = \mathrm{map}(g \circ f)$ across index-local \texttt{Map} nodes, each fused region computes the exact composition of its constituent nodes. Part~(3): Under copy-on-write MVCC staging, the live pointer to $W_t$ is swapped atomically only after all post-conditions pass; on any failure path the swap never executes, leaving the immutable buffer backing $W_t$ and its SHA-256 digest unchanged.
+\end{proof}
 
 % ============================================================================
 \section{Falsifiable Qualification Criteria (M0 and M0b)}

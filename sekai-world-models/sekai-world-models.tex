@@ -115,13 +115,15 @@ This paper contributes:
 Rather than reconstructing a global joint distribution over every entity in an environment, Sekai models bounded local factors with finite hidden state space $\mathcal{S}$, observation modalities $\mathcal{O}_1, \dots, \mathcal{O}_M$, and admissible action space $\mathcal{A}$ over planning horizon $H \ge 1$.
 
 \subsection{Generative Model and Exact Filtering}
-A local factor is specified by observation likelihood matrices $A^{(m)}_{o, s} = P(o^{(m)} \mid s)$, controlled transition tensors $B_{s', s, a} = P(s_{t+1} = s' \mid s_t = s, a_t = a)$, prior preference log-probabilities $C^{(m)}_o = \ln \tilde{P}(o^{(m)})$, and initial state prior $D_s = P(s_0 = s)$. Upon receiving observed subset $M_{\mathrm{obs}} \subseteq \{1, \dots, M\}$ (gracefully handling missing modalities without imputation), exact Bayesian state filtering updates the posterior belief $q_t(s)$ from predicted prior $\hat{q}_t(s) = \sum_{s'} B_{s, s', a_{t-1}} q_{t-1}(s')$:
+A local factor is specified by observation likelihood matrices $A^{(m)}_{o, s} = P(o^{(m)} \mid s)$, controlled transition tensors $B_{s', s, a} = P(s_{t+1} = s' \mid s_t = s, a_t = a)$, prior preference log-probabilities $C^{(m)}_o = \ln \tilde{P}(o^{(m)})$, and initial state prior $D_s = P(s_0 = s)$. Upon receiving observed subset $M_{\mathrm{obs}} \subseteq \{1, \dots, M\}$ (gracefully handling missing modalities without imputation), let the observation evidence be $Z_t = \sum_{\tilde{s} \in \mathcal{S}} \hat{q}_t(\tilde{s}) \prod_{m \in M_{\mathrm{obs}}} A^{(m)}_{o_t^{(m)}, \tilde{s}}$. Whenever $Z_t > 0$, exact Bayesian state filtering updates the posterior belief $q_t(s)$ from predicted prior $\hat{q}_t(s) = \sum_{s'} B_{s, s', a_{t-1}} q_{t-1}(s')$:
 \begin{equation}
-  q_t(s) = \frac{\hat{q}_t(s) \prod_{m \in M_{\mathrm{obs}}} A^{(m)}_{o_t^{(m)}, s}}{\sum_{\tilde{s} \in \mathcal{S}} \hat{q}_t(\tilde{s}) \prod_{m \in M_{\mathrm{obs}}} A^{(m)}_{o_t^{(m)}, \tilde{s}}}.
+  q_t(s) = \frac{\hat{q}_t(s) \prod_{m \in M_{\mathrm{obs}}} A^{(m)}_{o_t^{(m)}, s}}{Z_t}.
+  \label{eq:sekai-filter}
 \end{equation}
+If $Z_t = 0$ (zero-evidence observation outside joint support), \texttt{categorical-core-v1} fails closed with a typed support error rather than normalizing into a spurious confident belief.
 
 \subsection{Expected Free Energy Policy Inference}
-For an admissible open-loop policy $\pi = (a_0, \dots, a_{H-1}) \in \Pi_{\mathrm{adm}}$, Sekai evaluates predicted state marginals $q_\tau(s \mid \pi)$ and predicted observation marginals $q_\tau(o^{(m)} \mid \pi) = \sum_s A^{(m)}_{o, s} q_\tau(s \mid \pi)$ at each future step $\tau \in \{1, \dots, H\}$. The Expected Free Energy $G(\pi)$ (in nats) decomposes into pragmatic risk and epistemic ambiguity—equivalently pragmatic utility minus expected information gain~\cite{parr2022}:
+For an admissible open-loop policy $\pi = (a_0, \dots, a_{H-1}) \in \Pi_{\mathrm{adm}}$, Sekai evaluates predicted state marginals $q_\tau(s \mid \pi)$ and predicted observation marginals $q_\tau(o^{(m)} \mid \pi) = \sum_s A^{(m)}_{o, s} q_\tau(s \mid \pi)$ at each future step $\tau \in \{1, \dots, H\}$, assuming strictly positive normalized preferences $\tilde{P}(o^{(m)}) > 0$. The Expected Free Energy $G(\pi)$ (in nats) decomposes into pragmatic risk and epistemic ambiguity---equivalently extrinsic cost minus expected information gain~\cite{parr2022}:
 \begin{equation}
   G(\pi) = \sum_{\tau=1}^{H} \sum_{m=1}^{M} \Bigl(
     \underbrace{D_{\mathrm{KL}}\!\bigl(q_\tau(o^{(m)} \mid \pi) \,\|\, \tilde{P}(o^{(m)})\bigr)}_{\text{pragmatic risk}}
@@ -129,11 +131,88 @@ For an admissible open-loop policy $\pi = (a_0, \dots, a_{H-1}) \in \Pi_{\mathrm
   \Bigr).
   \label{eq:efe}
 \end{equation}
-Policies are weighted by inverse temperature $\gamma > 0$ and optional habit prior $E(\pi)$ over the Nio-admissible mask:
+Policies are weighted by non-negative precision $\gamma \ge 0$ and normalized habit prior $E(\pi)$ over the Nio-admissible mask:
 \begin{equation}
-  q(\pi) = \mathrm{softmax}_{\pi \in \Pi_{\mathrm{adm}}}\!\bigl(\ln E(\pi) - \gamma \, G(\pi)\bigr).
+  q(\pi) = \frac{\mathbf{1}[\pi \in \Pi_{\mathrm{adm}}]\, E(\pi) \exp\bigl(-\gamma \, G(\pi)\bigr)}{\sum_{\pi' \in \Pi_{\mathrm{adm}}} E(\pi') \exp\bigl(-\gamma \, G(\pi')\bigr)},
+  \label{eq:sekai-pol}
 \end{equation}
-Minimizing $G(\pi)$ naturally prefers actions that both move predicted observations toward preferred outcomes $\tilde{P}(o)$ and reduce posterior state uncertainty through informative observations.
+failing closed to \texttt{defer}/refusal whenever $\sum_{\pi' \in \Pi_{\mathrm{adm}}} E(\pi') = 0$. Minimizing $G(\pi)$ prefers actions that move predicted observations toward preferred outcomes $\tilde{P}(o)$ while reducing posterior state uncertainty through informative observations.
+
+\subsection{Formal Properties of Filtering, Dual EFE, and Admissibility Masking}
+\label{sec:sekai-proofs}
+
+\begin{proposition}[Exact Variational Free Energy Minimization]
+\label{prop:sekai-vfe}
+Given predicted prior $\hat{q}_t(s)$ and observation $o_t$ with $Z_t > 0$, define the variational free energy for any candidate belief $Q \in \Delta(\mathcal{S})$ by
+\begin{equation}
+  F(Q) = \sum_{s \in \mathcal{S}} Q(s) \ln \frac{Q(s)}{\hat{q}_t(s) \prod_{m \in M_{\mathrm{obs}}} A^{(m)}_{o_t^{(m)}, s}},
+  \label{eq:sekai-vfe}
+\end{equation}
+with $0 \ln 0 := 0$ and $F(Q) = +\infty$ if $Q$ places positive mass outside the joint support. Then $F(Q) = D_{\mathrm{KL}}(Q \,\|\, q_t) - \ln Z_t \ge -\ln Z_t$, with equality if and only if $Q = q_t$ as defined in~\eqref{eq:sekai-filter}.
+\end{proposition}
+
+\begin{proof}
+Multiplying and dividing the denominator in~\eqref{eq:sekai-vfe} by $Z_t > 0$ and substituting~\eqref{eq:sekai-filter} yields
+\[
+  F(Q) = \sum_{s \in \mathcal{S}} Q(s) \ln \frac{Q(s)}{Z_t q_t(s)}
+  = \sum_{s \in \mathcal{S}} Q(s) \ln \frac{Q(s)}{q_t(s)} - \ln Z_t \sum_{s \in \mathcal{S}} Q(s)
+  = D_{\mathrm{KL}}(Q \,\|\, q_t) - \ln Z_t.
+\]
+By Gibbs' inequality, $D_{\mathrm{KL}}(Q \,\|\, q_t) \ge 0$ with equality iff $Q = q_t$.
+\end{proof}
+
+\begin{proposition}[Dual EFE Equivalence and Non-Negative Information Gain]
+\label{prop:sekai-efe-dual}
+For every step $\tau \in \{1, \dots, H\}$ and modality $m \in \{1, \dots, M\}$ with strictly positive preference $\tilde{P}(o^{(m)}) > 0$, the risk-plus-ambiguity summand in~\eqref{eq:efe} equals extrinsic cost minus expected state information gain identically:
+\begin{equation}
+  D_{\mathrm{KL}}\!\bigl(q_\tau(o^{(m)} \mid \pi) \,\|\, \tilde{P}(o^{(m)})\bigr)
+  + \mathbb{E}_{q_\tau(s \mid \pi)}\!\bigl[H\bigl(P(o^{(m)} \mid s)\bigr)\bigr]
+  = \mathbb{E}_{q_\tau(o^{(m)} \mid \pi)}\!\bigl[-\ln \tilde{P}(o^{(m)})\bigr]
+  - I_{q_\tau}(S; O^{(m)} \mid \pi),
+  \label{eq:sekai-dual}
+\end{equation}
+where $I_{q_\tau}(S; O^{(m)} \mid \pi) = H\bigl(q_\tau(o^{(m)} \mid \pi)\bigr) - \mathbb{E}_{q_\tau(s \mid \pi)}\bigl[H(P(o^{(m)} \mid s))\bigr] \ge 0$.
+\end{proposition}
+
+\begin{proof}
+Drop indices $(\tau, m)$ and write $q(o) = \sum_s P(o \mid s) q(s)$. Expanding the KL divergence gives
+\[
+  D_{\mathrm{KL}}\bigl(q(o) \,\|\, \tilde{P}(o)\bigr)
+  = \sum_o q(o) \ln q(o) - \sum_o q(o) \ln \tilde{P}(o)
+  = -H\bigl(q(o)\bigr) + \mathbb{E}_{q(o)}\bigl[-\ln \tilde{P}(o)\bigr].
+\]
+Adding expected ambiguity $H_q(O \mid S) = \mathbb{E}_{q(s)}[H(P(o \mid s))]$ yields
+\[
+  \mathbb{E}_{q(o)}\bigl[-\ln \tilde{P}(o)\bigr] - \Bigl(H\bigl(q(o)\bigr) - H_q(O \mid S)\Bigr)
+  = \mathbb{E}_{q(o)}\bigl[-\ln \tilde{P}(o)\bigr] - I_q(S; O \mid \pi).
+\]
+Since mutual information equals $\mathbb{E}_{q(o)}[D_{\mathrm{KL}}(q(s \mid o, \pi) \,\|\, q(s \mid \pi))] \ge 0$, positive information gain strictly lowers $G(\pi)$.
+\end{proof}
+
+\begin{proposition}[Admissibility Zero-Mass Guarantee and Joint Parameter Epistemic Chain Rule]
+\label{prop:sekai-mask}
+Under~\eqref{eq:sekai-pol}:
+\begin{enumerate}
+  \item Every disallowed policy $\pi \notin \Pi_{\mathrm{adm}}$ has exact posterior mass $q(\pi) = 0$ for all finite $\gamma \ge 0$ and all finite $G(\pi)$; at $\gamma = 0$, $q(\pi)$ reduces to the normalized habit prior restricted to $\Pi_{\mathrm{adm}}$.
+  \item When extending EFE to include a posterior over model parameters $\theta$, the joint expected information gain satisfies the exact mutual-information chain rule
+  \begin{equation}
+    I_q\bigl((S, \theta); O \mid \pi\bigr)
+    = I_q(\theta; O \mid \pi) + \mathbb{E}_{q(\theta)}\!\bigl[I_q(S; O \mid \theta, \pi)\bigr],
+    \label{eq:sekai-chain}
+  \end{equation}
+  so summing unconditional state and parameter information gains double-counts shared information whenever $I_q(S; O \mid \pi) \neq \mathbb{E}_{q(\theta)}[I_q(S; O \mid \theta, \pi)]$.
+\end{enumerate}
+\end{proposition}
+
+\begin{proof}
+Part~(1) is immediate from the multiplicative indicator $\mathbf{1}[\pi \in \Pi_{\mathrm{adm}}]$ and $\exp(0) = 1$ in~\eqref{eq:sekai-pol}. Part~(2) follows directly from the Shannon chain rule for mutual information:
+\[
+  I_q\bigl((S, \theta); O \mid \pi\bigr)
+  = H_q(O \mid \pi) - H_q(O \mid S, \theta, \pi)
+  = \bigl(H_q(O \mid \pi) - H_q(O \mid \theta, \pi)\bigr) + \bigl(H_q(O \mid \theta, \pi) - H_q(O \mid S, \theta, \pi)\bigr)
+  = I_q(\theta; O \mid \pi) + \mathbb{E}_{q(\theta)}\!\bigl[I_q(S; O \mid \theta, \pi)\bigr]. \qedhere
+\]
+\end{proof}
 
 \section{Composition with Jin 2, Kai, and Nio}
 

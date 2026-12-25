@@ -29,7 +29,7 @@ We present **Zen 1**, the inaugural generation of the Zen open-weight language m
 | **Zen-Eco** | 4.0B / 4.0B | Dense GQA | 32K | 8.0 GB / 2.0 GB | — |
 | **Zen-Base** | 7.2B / 7.2B | 32L, D=4096, 32Q/8KV | 32K | 14.8 GB BF16 / 4.6 GB INT4 | 87 tok/s (BF16), 156 tok/s (INT4), 24–42 ms TTFT |
 | **Zen-Code** | 14.4B / 14.4B | 40L Dense GQA | 64K | — | — |
-| **Zen-Omni** | 30B / 3B | Sparse MM-MoE | 64K | — | — |
+| **Zen Omni** *(unverified)* | 30B / 3B | Sparse MM-MoE | 64K | — | Public checkpoint unverified |
 | **Zen-Next** | 80B / 3B | Sparse MoE | 128K | 1.5–6.0 GB active footprint | 60–80 tok/s |
 | **Zen-Max / Coder** | 480B / 48B | 96L (80 MoE, 128E top-8 + 2 shared) | 200K | 17.5–70 GB (Coder tiers) | 28 tok/s (8×A100 TP8, b=1) |
 

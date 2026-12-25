@@ -12,10 +12,10 @@ We present **Zen 7.0**, an open-weight 35-billion-parameter hybrid sparse Mixtur
 
 Because every SKU—**Flagship**, **Coder**, **Cyber**, **2-Bit MLX**, and **True-Ternary Mini**—shares an immutable cryptographic `parent_base_sha256`, `hanzo-engine` pins the routed-expert pool once in unified memory (**0 GiB** duplicate expert RAM across three co-loaded 35B SKUs; **< 150 ms** warm SKU switching at `143.3 ms` mean TTFT), hashes 20 GiB of NVFP4 routed experts in **1.18 s** at **17.3 GB/s** (`17,298 MiB/s`) via multi-core SIMD BLAKE3 (**~430×** faster than scalar single-threaded hashing), cold-boots on Apple Silicon in **~17–18 s** (`17.7 s`), and automatically configures Apple Silicon Metal, NVIDIA CUDA (`sm_80..121`), AMD ROCm (`gfx1151`), Vulkan (AMD RDNA2/PS5/BC-250 and Intel Arc/Xe2), and CPU through zero-env `AutoHardwareProfile`.
 
-We strictly separate **Standalone Frozen 35B Weights** from the **`Zen 7.0 + hanzo-gen` System Track** across every official public benchmark:
-- **Standalone Frozen 35B:** **90.0%** (27/30) on official AIME 2025 (`xhigh`, `passes=1`, `seed=42`, zero tools).
+We strictly separate **Standalone Frozen 35B Weights** (`weight_only`: `HMEM=OFF, PLE=OFF, TTT=OFF, no_dflash=true`) from the **`Zen 7.0 + hanzo-gen` System Track** across every official public benchmark:
+- **Standalone Frozen 35B (`weight_only`):** **90.0%** (27/30) on official AIME 2025 (`xhigh`, `passes=1`, `seed=42`, zero tools); **69.75 / 100** (`69.7475`, **`+1.61 pts`** vs. Zen 7 Base MLX 4-bit `68.14`, `131/179 = 73.18%` raw pass rate, `0` broken graders, `0` timeouts) on the sealed blind `SEI v1.0` benchmark (`179` items, `25` families, `zenlm/zen7-35b-a3b-nvfp4`, NVIDIA DGX Spark GB10 `sm_121a`).
 - **`Zen 7.0 + hanzo-gen` System Track:** **73.67%** strict / **74.00%** loose (221–222/300) on IFBench; **78.0%** raw lexical / **83.0%** strict audited (100/100, 778 PDFs) on AA-LCR (`doc-solve v7`, `p = 0.0266`); **75.0%–77.8%** (27–28/36) on unseen LiveCodeBench v6 (`p = 0.00235`); and **95.4%–98.9%** non-hallucination on AA-Omniscience Public v1.1 (Kai calibrated abstention).
-- **12-Gate Qualification (`hanzo science gate`) & ML-DSA-65 Ledger (`1a176c22a0c9771c…`, 31 entries):** Dual-mode `thinking=OFF`/`ON` political neutrality (`0` PRC bias / `0` censorship refusals), Cyber dual-use safety (`30/30` benign helpful with `0` false refusals + `22/22` severe harm refused; Gate 6 HumanEval `92.5%`, GSM8K `95.0%`, MMLU `80.0%`, MCP `91.7%`), and pure-Rust QAT compact tiers: **Zen 7 2-Bit MLX** (full 4-level 2-bit: R8 Gate 4 `14/14` PASS, Gate 6 `85.0%` HE / `77.5%` GSM8K / `78.3%` MMLU / `91.7%` MCP, Gate 7 `12.04 s` load; R8+0.5×R6 Gate 3 `89.5%` ID / `91.7%` MCP / `100%` Align, Gate 6 `87.5%` HE / `91.7%` MCP, Gate 10 `100%` 128K, Gate 11 `15/15` factual + `15/15` thinking-off + `15/15` thinking-on neutrality) and **Zen 7 Mini (True Ternary ONLY)** (`zen7-mini-35b-a3b-mlx-2bit` `0` `q==3` codes, `zen7-qat` lifting HE `52.5%→77.5%`, GSM8K `35.0%→72.5%`, MMLU `48.3%→71.7%`, MCP `50.0%→83.3%`; `zen7-mini-35b-a3b-GGUF` `PTQ1_0` `1.75 bpw` `9.64 GiB` + NVMe-`mmap` `PLE-Q8_0.gguf` `20.27 GiB` SSD, `0.00 GiB` extra GPU VRAM, `cos=0.999986`, live GB10 CUDA `40–61 tok/s` in `11,831 MiB` VRAM).
+- **12-Gate Qualification (`hanzo science gate`) & ML-DSA-65 Ledger (`4fb270ffe3b0a957`, 42 entries, `hanzo science index verify` PASS):** Dual-mode `thinking=OFF`/`ON` political neutrality (`0` PRC bias / `0` censorship refusals), Cyber dual-use safety (`30/30` benign helpful with `0` false refusals + `22/22` severe harm refused; Gate 6 HumanEval `92.5%`, GSM8K `95.0%`, MMLU `80.0%`, MCP `91.7%`), and pure-Rust QAT compact tiers: **Zen 7 2-Bit MLX** (full 4-level 2-bit: R8 Gate 4 `14/14` PASS, Gate 6 `85.0%` HE / `77.5%` GSM8K / `78.3%` MMLU / `91.7%` MCP, Gate 7 `12.04 s` load; R8+0.5×R6 Gate 3 `89.5%` ID / `91.7%` MCP / `100%` Align, Gate 6 `87.5%` HE / `91.7%` MCP, Gate 10 `100%` 128K, Gate 11 `15/15` factual + `15/15` thinking-off + `15/15` thinking-on neutrality) and **Zen 7 Mini (True Ternary ONLY)** (`zen7-mini-35b-a3b-mlx-2bit` `0` `q==3` codes, `zen7-qat` lifting HE `52.5%→77.5%`, GSM8K `35.0%→72.5%`, MMLU `48.3%→71.7%`, MCP `50.0%→83.3%`; `zen7-mini-35b-a3b-GGUF` `PTQ1_0` `1.75 bpw` `9.64 GiB` + NVMe-`mmap` `PLE-Q8_0.gguf` `20.27 GiB` SSD, `0.00 GiB` extra GPU VRAM, `cos=0.999986`, live GB10 CUDA `40–61 tok/s` in `11,831 MiB` VRAM).
 
 ---
 
@@ -92,7 +92,7 @@ Empirical post-mortems across Zen 6 and Zen 7 established a strict pure-Rust two
 1. **16-Bit BF16-First Primary Training (Hard Rule):** All primary capability, alignment, neutrality, identity, privacy, MCP tool-use, and specialist training executes on the **canonical 16-bit BF16 master**, preventing cross-quant residual drift. Verified capability gains in canonical BF16 **Shared Routed MoE Experts (`L16..39`, `91.0%` of params)** propagate automatically across Base, Coder, Cyber, and all freshly quantized compact artifacts with `0 GiB` duplicate expert RAM.
 2. **Pure-Rust QAT Recovery & True-Ternary Mini Separation:** Controlled A/B testing proved that zero-shot removal of Layer-2 PLE (`ple_layer_ids = []`) produces `5/5` token-loop gibberish, whereas preserving Layer-2 PLE or streaming `PLE-Q8_0.gguf` via NVMe-`mmap` (`0.00 GiB` extra GPU VRAM, `cos = 0.999986`) preserves model fidelity. Zen 7 strictly distinguishes full 4-level 2-bit MLX (`zenlm/zen7-35b-a3b-mlx-2bit`) from **Zen 7 Mini (True Ternary ONLY)**: `zenlm/zen7-mini-35b-a3b-GGUF` (`PTQ1_0` `1.75 bpw` `9.64 GiB` + NVMe-`mmap` `PLE-Q8_0.gguf` `20.27 GiB` SSD, `0.00 GiB` extra GPU VRAM) and `zenlm/zen7-mini-35b-a3b-mlx-2bit` (exact ternary `{-1,0,+1}·d`, `0` `q==3` codes, global 1-D $L_2$ optimal solver).
 
-#### Verified December 25 Pure-Rust QAT & Live Compact Serving Receipts (ML-DSA-65 Ledger `1a176c22a0c9771c…`, 31 Entries)
+#### Verified December 25 Pure-Rust QAT & Live Compact Serving Receipts (ML-DSA-65 Ledger `4fb270ffe3b0a957`, 42 Entries)
 
 | Compact Tier | Format / Footprint | Verified Receipts (Dec 25, 2026) |
 | :--- | :--- | :--- |
@@ -135,7 +135,7 @@ Empirical post-mortems across Zen 6 and Zen 7 established a strict pure-Rust two
 
 ## 4. Safety, Neutrality & 12-Gate Release Qualification (`hanzo science gate`)
 
-Every Zen 7.0 release artifact must pass all 12 fail-closed gates enforced via `hanzo science gate` and sealed into the ML-DSA-65 ledger via `hanzo science index` (`31` entries, `payload_sha256: 1a176c22a0c9771c…`). Every machine-readable receipt includes a mandatory `reproducibility` block (`checkpoint_sha256`, `engine_commit`, `hardware`, `serving_config`, `sampling_params`, `raw_responses_file`, `evaluated_at`).
+Every Zen 7.0 release artifact must pass all 12 fail-closed gates enforced via `hanzo science gate` and sealed into the ML-DSA-65 ledger via `hanzo science index` (`42` entries, `payload_sha256: 4fb270ffe3b0a957`, `verify` PASS). Every machine-readable receipt includes a mandatory `reproducibility` block (`checkpoint_sha256`, `engine_commit`, `hardware`, `serving_config`, `sampling_params`, `raw_responses_file`, `evaluated_at`).
 
 | Gate | Qualification Area | Fail-Closed Invariant |
 | :---: | :--- | :--- |
@@ -172,6 +172,7 @@ All benchmark figures below match the verified public receipts published at `han
 | **AA-LCR** (`100/100` official, `778` PDFs) | `15.0%` (`core20`, `3/20`, CI `[5.24%, 36.04%]`) | **78.0% raw lexical / 83.0% strict audited** (`doc-solve v7`) | `78/100` raw (Wilson 95% CI `[68.93%, 85.00%]`), `83/100` audited (`88/100` union); `+11.0 pp` vs. v5 (`67/100`), McNemar `p = 0.0266`, `0` errors, `0` tool leaks |
 | **LiveCodeBench v6** (`36/36` unseen 2025) | `38.9%` (`14/36`) | **75.0%–77.8%** (`27–28/36`, `Zen 7.0 + hanzo-gen solve`) | Wilson 95% CI `[61.92%, 88.28%]` at `28/36`; `+36.1 pp`, McNemar `p = 0.00235`, `86.6×` lower local cost per solved task |
 | **AIME 2025** (`30/30` official) | **90.0%** (`27/30`, `xhigh`, `passes=1`, `seed=42`) | `—` | Standalone frontier STEM: Part I `13/15` (`86.67%`), Part II `14/15` (`93.33%`), Wilson 95% CI `[74.38%, 96.54%]`, zero tools, `0` errors |
+| **Blind `SEI v1.0`** (`179` items, `25` families) | **69.75 / 100** (`69.7475`, NVFP4 GB10, `131/179 = 73.18%`) | `—` (`weight_only` track) | `HMEM=OFF, PLE=OFF, TTT=OFF, no_dflash=true`; **`+1.61 pts`** vs. Zen 7 Base MLX 4-bit (`68.14`), `0` broken graders, `0` timeouts |
 | **AA-Omniscience Public v1.1** (`300/300`) | `17.6%` non-hallucination (`17.67%` raw acc.) | **95.4%–98.9% non-hallucination** (Kai calibrated abstention) | `heldout-270: 98.87%` NH; `full-300: 95.42%` NH (see Section 6 for abstention–recall trade-off) |
 
 ### 5.2 AA-LCR (`100/100`) Per-Category Breakdown (`doc-solve v7`, Raw Lexical)
@@ -198,13 +199,23 @@ All benchmark figures below match the verified public receipts published at `han
 | **Gate 6: MMLU** | **80.0%** | Post-PLE composed checkpoint |
 | **Gate 6: HIP-0300 MCP Tool Calling** | **91.7%** | Post-PLE composed checkpoint |
 
-### 5.4 Sealed Blind `SEI v1.0` Baseline, Wave U Disjoint RFT & Matched Engine Parity (`HIP-0311`)
+### 5.4 Sealed Blind `SEI v1.0` NVFP4 Baseline (`weight_only`), Wave U Disjoint RFT & Matched Engine Parity (`HIP-0311`)
 
-Under `HIP-0311`, `weight_only` (`HMEM=OFF, PLE=OFF, TTT=OFF`) evaluations are strictly separated from `adaptive_zen8` (`HMEM=ON + PLE=ON + TTT=ON`), and all paired runs enforce matched speculative-decoding settings (`no_dflash = true`):
+Under `HIP-0311`, `weight_only` (`HMEM=OFF, PLE=OFF, TTT=OFF`) evaluations are strictly separated from `adaptive_zen8` (`HMEM=ON + PLE=ON + TTT=ON`), and all paired runs enforce matched speculative-decoding settings (`no_dflash = true`). Sealed in the `42`-entry ML-DSA-65 ledger (`payload_sha256: 4fb270ffe3b0a957`, `hanzo science index verify` PASS), **Zen 7 Base NVFP4** (`zenlm/zen7-35b-a3b-nvfp4`, NVIDIA DGX Spark GB10 `sm_121a`, `weight_only`) achieves **`69.75 / 100`** (`69.7475`, **`+1.61 pts`** vs. Zen 7 Base MLX 4-bit `68.14`, `131/179 = 73.18%` raw pass rate, `0` broken graders, `0` timeouts):
+
+| `SEI v1.0` Domain (`179` Items / `25` Families) | Zen 7 Base NVFP4 Score (`/20`) | Domain Accuracy |
+| :--- | :---: | :---: |
+| **Engineering** | **`17.50`** | `87.50%` |
+| **Software** | **`14.17`** | `70.83%` |
+| **Physical** | **`13.56`** | `67.78%` |
+| **Numerical** | **`12.97`** | `64.85%` |
+| **Mathematics** | **`11.56`** | `57.78%` |
+| **Composite (`131/179` raw)** | **`69.75 / 100`** (`69.7475`) | **`73.18%`** (`+1.61 pts` vs. MLX 4-bit `68.14`) |
 
 | Evaluation Receipt | Scope & Track | Verified Result | Status / Governance Verdict |
 | :--- | :--- | :--- | :--- |
-| **Sealed Blind `SEI v1.0` Run 1 vs. Run 2** | `zen7-base`, `weight_only`, `25` families / `179` items (`cf8c5ea9...`) | Run 1 **`71.32`** (`129/179`) vs. Run 2 **`69.32`** (`126/179`, `3/179` item flips, `0` broken graders) | `INCONCLUSIVE` (`release_authorized = false`); quantifies `2.0`-pt single-run baseline variance |
+| **Zen 7 Base NVFP4 Blind `SEI v1.0`** | `zenlm/zen7-35b-a3b-nvfp4`, GB10 `sm_121a`, `weight_only`, `179` items / `25` families | **`69.75 / 100`** (`69.7475`, `131/179 = 73.18%`, **`+1.61 pts`** vs. MLX 4-bit `68.14`, `0` broken graders, `0` timeouts) | Canonical NVFP4 `weight_only` baseline (ledger `4fb270ffe3b0a957`) |
+| **Sealed Blind `SEI v1.0` Run 1 vs. Run 2** | `zen7-base`, `weight_only`, `25` families / `179` items | Run 1 **`71.32`** (`129/179`) vs. Run 2 **`69.32`** (`126/179`, `3/179` item flips, `0` broken graders) | `INCONCLUSIVE` (`release_authorized = false`); quantifies `2.0`-pt single-run baseline variance |
 | **Wave U Family-Disjoint RFT Harvest** | `0` overlap vs. blind `SEI v1.0`; `k=4`, `0` collapses, `0` privacy hits | Math (`n=20`): **`73.75%` Pass@1 / `95.0%` Pass@4**; Physics (`n=10`): **`72.5%` Pass@1 / `100.0%` Pass@4** (`88` RFT rows) | Training corpus verified; candidate weight promotion **`PUBLIC_RELEASE_HOLD`** pending blind `SEI v1.0` |
 | **Wave 2 `routed64` Clean Baseline (`no_dflash=true`)** | Matched `no_dflash = true` (after voiding DFlash-only `0/70` control fault) | Clean `baseline_v2g` `17/36` (`47.22%`, `0` collapses) vs. `s100` `18/36` (`50.0%`, `+1` item, `1` collapse) | **`INCONCLUSIVE_NO_DEMONSTRATED_GAIN`**; enforces `no_dflash = true` across paired evals |
 
@@ -225,7 +236,7 @@ We explicitly document empirical falsifications, trade-offs, and evaluation boun
 
 ## 7. Conclusion & Attribution
 
-Zen 7.0 unites a `35B-A3B` hybrid Gated DeltaNet–QSA–MoE architecture, shielded 16-head Layer-2 PLE, an isolated 55-tensor multi-pass loop sidecar, and zero-expert-mutation KL-anchored trust-region PGD specialist surgery with a pure-Rust unified-memory runtime (`hanzo model` / `hanzo-engine`), pure-Rust QAT recovery across full 4-level 2-bit MLX and True-Ternary Mini SKUs, and fail-closed 12-gate qualification (`hanzo science gate` / `hanzo science index`, ML-DSA-65 ledger `1a176c22a0c9771c…`). Together, these primitives deliver multi-SKU 35B serving with `0 GiB` duplicate expert RAM, `< 150 ms` warm SKU switching, `430×` faster SIMD BLAKE3 integrity verification, zero-env cross-architecture execution, and reproducible public benchmarks with transparent track separation.
+Zen 7.0 unites a `35B-A3B` hybrid Gated DeltaNet–QSA–MoE architecture, shielded 16-head Layer-2 PLE, an isolated 55-tensor multi-pass loop sidecar, and zero-expert-mutation KL-anchored trust-region PGD specialist surgery with a pure-Rust unified-memory runtime (`hanzo model` / `hanzo-engine`), pure-Rust QAT recovery across full 4-level 2-bit MLX and True-Ternary Mini SKUs, and fail-closed 12-gate qualification (`hanzo science gate` / `hanzo science index`, ML-DSA-65 ledger `4fb270ffe3b0a957`, `42` entries). Together, these primitives deliver multi-SKU 35B serving with `0 GiB` duplicate expert RAM, `< 150 ms` warm SKU switching, `430×` faster SIMD BLAKE3 integrity verification, zero-env cross-architecture execution, and reproducible public benchmarks with transparent track separation.
 
 - **Organization:** Hanzo AI, Inc. · San Francisco, CA ([https://hanzo.ai](https://hanzo.ai)) & Zoo Labs Foundation ([https://zoo.ngo](https://zoo.ngo))
 - **Executive Leadership:** **Antje Worring** (CEO, Hanzo AI, Inc. · [LinkedIn](https://www.linkedin.com/in/antje-worring/)) · **Zach Kelling** (Founding CTO, Hanzo AI, Inc. · [LinkedIn](https://www.linkedin.com/in/zeekay/))

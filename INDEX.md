@@ -292,6 +292,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zenlm-gspo` | `zen/zenlm-gspo/zenlm-gspo.tex` |
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
 | `zen8-neural-moe_whitepaper` | `zen8-neural-moe/zen8-neural-moe_whitepaper.tex` |
+| `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 290 papers
+**Total**: 291 papers

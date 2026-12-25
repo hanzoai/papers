@@ -109,6 +109,7 @@ export interface PaperConfig {
 }
 
 export const FEATURED_PAPER_IDS: ReadonlySet<string> = new Set([
+  'zen8-open-intelligence-network',
   'zen-seven-generations-retrospective',
   'zen8-neural-moe',
   'zen7',
@@ -659,6 +660,28 @@ export const siteConfig: SiteConfig = {
     // =========================================================================
     // Foundation Models & Zen Family (Tier 0)
     // =========================================================================
+    {
+      id: 'zen8-open-intelligence-network',
+      title: 'Zen 8 Open Intelligence Network: PoSI Over PoAI',
+      subtitle: 'Proof of Superintelligence (PoSI) Over Proof of Artificial Intelligence (PoAI), Mugen Autonomous Evolution, and 256 -> 264+ Zero-FLOP Expert Expansion',
+      abstract: 'Apache-2.0 Open Intelligence Network layering Proof of Superintelligence (PoSI) atop Proof of Artificial Intelligence (PoAI) in 100% pure Rust across Triple-Aligned Standards (HIP + ZIP + LP) governed by ZenLM DAO (hanzo.vote, zoo.vote, lux.vote) with Lux sovereign multi-chain L1 (P/X/C/Q/Z-Chains, no subnets) FIPS 204 ML-DSA-65 settlement. Only the rotating blind SEI holdout panel and validator signing keys remain sealed in-epoch, while Thinking Nodes and Mugen propose harder verifiers, new blind SEI families, upgraded gates, and elastic compute budgets (256 -> 264 -> 512+ expert growth for daily progress) ratified cross-epoch by DAO. Sealed in ML-DSA-65 ledger 4fb270ffe3b0a957 (pqKeyId: efb94deeb2a57b85): blind SEI v1.0 weight_only climbs from Zen 1 (9.00) through Zen 7 Base NVFP4 (69.75) to Zen 8 Dual-Surface NVFP4 (74.62, +4.87, 0/5 regressions); RSI-I v1.0 reaches 95.67 on Grand Pareto; native 256 -> 264+ expert expansion adds 48 MiB BF16 child splits with 0 extra FLOPs, 0.0 step-0 error, and 0.0 exact rollback; and adaptive_zen8 stays strictly separated under HIP-0311 (0.0 GiB VRAM NVMe-mmap ML-DSA-65 .plebank + 1-bit BitDelta).',
+      pillar: 'foundation-models',
+      hips: ['HIP-0311', 'HIP-0312'],
+      series: 'Zen Family',
+      pages: 4,
+      pdfUrl: '/pdfs/zen8-open-intelligence-network.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/zen8-open-intelligence-network/zen8-open-intelligence-network.tex',
+      githubUrl: 'https://github.com/hanzoai/papers',
+      date: '2026-12-25',
+      authors: ['Antje Worring (CEO, Hanzo AI)', 'Zach Kelling (Founding CTO, Hanzo AI)', 'Hanzo AI Research', 'Zoo Labs Foundation'],
+      tags: ['Zen 8', 'PoSI', 'PoAI', 'Mugen', 'Apache 2.0', 'ZenLM DAO', 'HIP', 'ZIP', 'LP'],
+      relatedLinks: [
+        { label: 'Live Benchmarks (zenlm.io)', url: 'https://zenlm.io/benchmarks' },
+        { label: 'Live Benchmarks (hanzo.ai)', url: 'https://hanzo.ai/benchmarks' },
+        { label: 'Mugen (Apache-2.0)', url: 'https://github.com/hanzoai/mugen' },
+      ],
+      featured: true,
+    },
     {
       id: 'zen8-adaptive-intelligence',
       title: 'Zen 8: Architecture-Native Titans TTT-MLP Upcycling',

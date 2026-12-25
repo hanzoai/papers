@@ -4,14 +4,19 @@
 
 All research papers across Hanzo, Lux, Zoo, and Zen should follow consistent authorship attribution. Hanzo Industries Inc is the parent holding company (Techstars '17), with subsidiary organizations as co-authors where appropriate.
 
-## Primary Author
+## Executive & Primary Authors
 
-**Zach Kelling** - CTO, Hanzo AI
+**Antje Worring** - CEO, Hanzo AI
+- LinkedIn: https://www.linkedin.com/in/antje-worring/
+- GitHub: @zooqueen
+
+**Zach Kelling** - Founding CTO, Hanzo AI
 - Email: research@hanzo.ai
 - ORCID: [Add ORCID]
+- LinkedIn: https://www.linkedin.com/in/zeekay/
 - GitHub: @zeekay
 
-Standard author line: `Zach Kelling, Hanzo AI Research`. Do not use pseudonymous or placeholder personal names.
+Standard author line: `Antje Worring, Zach Kelling, Hanzo AI Research` (or `Zach Kelling, Hanzo AI Research`). Do not use pseudonymous or placeholder personal names, street addresses, or ZIP codes.
 
 ## Institutional Authors
 

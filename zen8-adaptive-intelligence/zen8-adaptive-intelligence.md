@@ -1,4 +1,4 @@
-# Zen 8: Architecture-Native Titans TTT-MLP Upcycling with Query-Conditioned Gating, Kai-Gated QSA Eviction Absorption, Family-Disjoint SEI RFT, and Post-Quantum DAO Governance
+# Zen 8: Architecture-Native Titans TTT-MLP Upcycling with Query-Conditioned Gating, Dual-Surface SEI Reasoning, Zero-Contamination Adaptive PLE-Banks, and Post-Quantum DAO Governance
 
 **Series:** Zen 1 → Zen 8 Technical Report Series (Paper 08 of 08 · Research Preview)  
 > **Authors:** **Antje Worring** (CEO, Hanzo AI), **Zach Kelling** (Founding CTO, Hanzo AI), **Hanzo AI Research & Zoo Labs Foundation**  
@@ -11,7 +11,7 @@
 
 Pretraining a frontier architecture from scratch to add nonlinear Test-Time Training (`TTT`) fast weights forfeits billions of dollars of pretrained reasoning capability, while naive LoRA adapters fail to provide fixed-size cross-session episodic consolidation. We present **Zen 8**, an architecture-native **Titans TTT-MLP upcycling** and adaptive-intelligence protocol built directly atop frozen **Zen 7 (`35B-A3B`)** slow weights with **zero LoRA tensors** and **bit-exact `0.0` Step-0 Zen 7 identity**, operated via the unified `hanzo` CLI (`hanzo model`, `hanzo science`, `hanzo memory`).
 
-We derive six interlocking pillars: (1) **Causal Next-State Predictive TTT-MLP** ($f(k_t; W) \to v_{t+1}$) with orthogonal upcycle initialization ($W_Q = W_K$, $W_O = W_V^\top$, $\gamma_{\text{TTT}} = 0$); (2) **Query-Conditioned Readout Gating** $\gamma_{\text{ttt}}(q)$ with RMS-bounded readout eliminating streaming perplexity overhead (`1.453 / 1.416 / 1.432` matching Zen 7 `1.454 / 1.417 / 1.434` at `32× / 64× / 128× W`, routine/needle gate ratio `0.01 / 3.02`); (3) **Unsupervised Kai Cross-Half Epistemic Generalization Gating** ($\Delta_{\text{gen}}$) with sparse `softplus(6z)/6` + NLMS updates rejecting **`560/560` (`100%`)** random distractors while sustaining **`100% / 92% / 92%` (Metal)** and **`100% / 92% / 96%` (ROCm)** unseen out-of-window needle recall across `32× / 64× / 128× W` (`zen8-rs@26eca34`); (4) **3-Way Cross-Backend Rust `hanzo-ml` Parity (`Metal`, `ROCm`, `NVIDIA CUDA sm_121`)** (`hanzoai/ml@3c8a5e937`, **`18,839.3 tok/s`** forward / `3,771.2 tok/s` full train step on NVIDIA Blackwell GB10 CUDA with **`6.00e-08` 3-way parity** at `D = 2048`, plus weight-grounded 10-layer QSA CUDA overlay training reducing 4-domain NLL from **`19.45 → 4.45`** in **`< 5.9 GiB` VRAM** with `0.0` base drift); (5) **Scaled Wave Z2 Family-Disjoint `SEI v1.0` RFT Harvest** (**`200` problems / `800` rollouts** across **`70/70` disjoint families**, `0` timeouts, `0` blind-panel overlap) lifting **Pass@1 `71.88%` → Pass@4 `89.50%` (`+17.62 pp` headroom**; Physical Science **`+29.58 pp` to `93.33%`**, Mathematics **`+16.25 pp` to `90.00%`**, Engineering Design **`100.00%`**, Numerical Science **`95.00%`**); and (6) **Decentralized Provenance & Post-Quantum Governance (`HIP-0312` / `ZIP-0607`)** via AI Improvement NFTs and Three-Chamber DAO governance backed by the **`ML-DSA-65` precompile (`0x12202`)** with **`123/123` Foundry tests passing** and the Dec 25 ML-DSA-65 sealed ledger (`31` entries, `payload_sha256: 1a176c22a0c9771c…`).
+We derive seven interlocking pillars: (1) **Causal Next-State Predictive TTT-MLP** ($f(k_t; W) \to v_{t+1}$) with orthogonal upcycle initialization ($W_Q = W_K$, $W_O = W_V^\top$, $\gamma_{\text{TTT}} = 0$); (2) **Query-Conditioned Readout Gating** $\gamma_{\text{ttt}}(q)$ with RMS-bounded readout eliminating streaming perplexity overhead (`1.453 / 1.416 / 1.432` matching Zen 7 `1.454 / 1.417 / 1.434` at `32× / 64× / 128× W`, routine/needle gate ratio `0.01 / 3.02`); (3) **Unsupervised Kai Cross-Half Epistemic Generalization Gating** ($\Delta_{\text{gen}}$) with sparse `softplus(6z)/6` + NLMS updates rejecting **`560/560` (`100%`)** random distractors while sustaining **`100% / 92% / 92%` (Metal)** and **`100% / 92% / 96%` (ROCm)** unseen out-of-window needle recall across `32× / 64× / 128× W` (`zen8-rs@26eca34`); (4) **3-Way Cross-Backend Rust `hanzo-ml` Parity (`Metal`, `ROCm`, `NVIDIA CUDA sm_121`)** (`hanzoai/ml@3c8a5e937`, **`18,839.3 tok/s`** forward / `3,771.2 tok/s` full train step on NVIDIA Blackwell GB10 CUDA with **`6.00e-08` 3-way parity** at `D = 2048`, plus weight-grounded 10-layer QSA CUDA overlay training reducing 4-domain NLL from **`19.45 → 4.45`** in **`< 5.9 GiB` VRAM** with `0.0` base drift); (5) **Scaled Wave Z2 Family-Disjoint `SEI v1.0` RFT Harvest & Blind `SEI v1.0` Dual-Surface Candidate (`weight_only`)** — Wave Z2 (`200` problems / `800` rollouts across `70/70` disjoint families, `0` timeouts, `0` blind-panel overlap) lifting **Pass@1 `71.88%` → Pass@4 `89.50%` (`+17.62 pp`)**, driving our internal **Zen 8 Dual-Surface Research Candidate** (`zen8-dual-surface-nvfp4`, `L24..39` Routed MoE $\oplus$ `L24..35` Dense, `weight_only`: `HMEM=OFF, PLE=OFF, TTT=OFF, no_dflash=true`, `public_release: false` pending BF16 canonicalization & 12/12 gate closure) to **`74.62 / 100`** (`74.6162`, **`+4.87 pts`** vs. Zen 7 Base NVFP4 `69.75 / 100`, `137/179 = 76.54%`, `16` raw wins vs. `10` raw losses, `4/5` domains improved, **`0/5` domain regressions**); (6) **Zero-Contamination Adaptive `.plebank` (`adaptive_zen8` track — strictly separated from `weight_only`)** — `zen8_sei_disjoint_v1.plebank` compiled via `hanzo memory` from `575` family-disjoint Wave Z2 derivations (`0.00%` overlap vs. `sei_blind_panel_v1.jsonl`, `2.09 MiB`, **`0.0 GiB` GPU VRAM** via NVMe `mmap`, `78.6 µs` p50 query / `11,020 qps`, `0.92 µs` p50 PLE gather, `ML-DSA-65` + `BLAKE3` verified across Metal, CUDA, and ROCm nodes); and (7) **Decentralized Provenance & Post-Quantum Governance (`HIP-0312` / `ZIP-0607`)** via AI Improvement NFTs and Three-Chamber DAO governance backed by the **`ML-DSA-65` precompile (`0x12202`)** with **`123/123` Foundry tests passing** and the Dec 25 ML-DSA-65 sealed ledger (`42` entries, `payload_sha256: 4fb270ffe3b0a957`, `hanzo science index verify` PASS).
 
 ---
 
@@ -106,11 +106,11 @@ On NVIDIA Blackwell GB10 (`sciop_d3357588f7e23d9e47f6874be3970a4d`), training th
 
 ---
 
-## 5. Wave Z2 Scaled Family-Disjoint `SEI v1.0` RFT Harvest & `HIP-0312` / `ZIP-0607` Governance
+## 5. Blind `SEI v1.0` Dual-Surface Milestone, Adaptive `.plebank` & `HIP-0312` Governance
 
 ### 5.1 Wave Z2 Family-Disjoint `SEI v1.0` RFT Harvest (`200` Problems / `800` Rollouts)
 
-Sealed in the Dec 25 ML-DSA-65 ledger (`31` entries, `payload_sha256: 1a176c22a0c9771c…`), Wave Z2 executed a scaled pure-Rust RFT harvest across **`200` problems / `800` rollouts** (`k = 4`) spanning **`70/70` disjoint families** with **`0` timeouts** and **`0` blind-panel overlap**:
+Sealed in the Dec 25 ML-DSA-65 ledger (`42` entries, `payload_sha256: 4fb270ffe3b0a957`, `hanzo science index verify` PASS), Wave Z2 executed a scaled pure-Rust RFT harvest across **`200` problems / `800` rollouts** (`k = 4`) spanning **`70/70` disjoint families** with **`0` timeouts** and **`0` blind-panel overlap**:
 
 | Domain / Cohort (`70/70` Disjoint Families) | Verified Pass@1 → Pass@4 / Headroom |
 | :--- | :---: |
@@ -120,10 +120,30 @@ Sealed in the Dec 25 ML-DSA-65 ledger (`31` entries, `payload_sha256: 1a176c22a0
 | **Engineering Design** | **`100.00%`** |
 | **Numerical Science** | **`95.00%`** |
 
-### 5.2 `HIP-0312` / `ZIP-0607`: Decentralized AI Improvement NFT & Three-Chamber DAO Governance
+### 5.2 Blind `SEI v1.0` Dual-Surface Research Candidate (`weight_only` Track)
+
+Evaluated under strict `HIP-0311` `weight_only` controls (`HMEM=OFF, PLE=OFF, TTT=OFF, no_dflash=true`, `179` items, `25` families, `0` broken graders, `0` timeouts) on NVIDIA DGX Spark GB10 `sm_121a`, our internal **Zen 8 Dual-Surface Research Candidate** (`zen8-dual-surface-nvfp4`, `L24..39` Routed MoE $\oplus$ `L24..35` Dense; `public_release: false` pending 16-bit BF16 canonicalization and 12/12 `hanzo science gate` closure) achieves **`74.62 / 100`** (`74.6162`), **`+4.87 pts`** above canonical **Zen 7 Base NVFP4** (`69.75 / 100`, `69.7475`, `+1.61 pts` vs. Zen 7 Base MLX 4-bit `68.14`):
+
+| `SEI v1.0` Domain (`/20`) | Zen 7 Base NVFP4 | **Zen 8 Dual-Surface (NVFP4)** | $\Delta$ (pts) | Status |
+| :--- | :---: | :---: | :---: | :---: |
+| **Engineering** | `17.50` (`87.50%`) | **`18.11`** (`90.53%`) | **`+0.61`** | Improved |
+| **Numerical** | `12.97` (`64.85%`) | **`15.45`** (`77.27%`) | **`+2.48`** | Improved |
+| **Physical** | `13.56` (`67.78%`) | **`14.22`** (`71.11%`) | **`+0.67`** | Improved |
+| **Software** | `14.17` (`70.83%`) | **`14.17`** (`70.83%`) | `+0.00` | Parity |
+| **Mathematics** | `11.56` (`57.78%`) | **`12.67`** (`63.33%`) | **`+1.11`** | Improved |
+| **Composite (`/100`)** | **`69.75`** (`69.7475`, `131/179 = 73.18%`) | **`74.62`** (`74.6162`, `137/179 = 76.54%`) | **`+4.87`** | **`16` wins / `10` losses; `4/5` improved, `0/5` regressions** |
+
+### 5.3 Zero-Contamination Adaptive `.plebank` (`adaptive_zen8` Track — Strictly Separated from `weight_only`)
+
+Strictly separated from the `weight_only` evaluation above under `HIP-0311`, **`zen8_sei_disjoint_v1.plebank`** is compiled via `hanzo memory` from **`575` family-disjoint Wave Z2 `SEI v1.0` derivations** with verified **`0.00%` family, item, and prompt overlap** against `sei_blind_panel_v1.jsonl`:
+- **Footprint:** **`2.09 MiB`** on disk, **`0.0 GiB` GPU VRAM** via NVMe `mmap`.
+- **Throughput & Latency:** **`78.6 µs`** p50 query (**`11,020 qps`**), **`0.92 µs`** p50 PLE gather.
+- **Cryptographic Integrity:** **`ML-DSA-65` + `BLAKE3`** verified across Apple Silicon (Metal), NVIDIA DGX Spark GB10 (CUDA), and AMD Strix Halo (ROCm) nodes.
+
+### 5.4 `HIP-0312` / `ZIP-0607`: Decentralized AI Improvement NFT & Three-Chamber DAO Governance
 
 Adaptive weight improvements, NVMe-`mmap` factual memory banks (`hanzo memory`), and verified RFT bundles are governed on-chain under **`HIP-0312` / `ZIP-0607`**:
-- **AI Improvement NFTs:** Cryptographically bind each submitted delta or memory bank to its `hanzo science gate` qualification receipts and ML-DSA-65 ledger payload (`1a176c22a0c9771c…`).
+- **AI Improvement NFTs:** Cryptographically bind each submitted delta or memory bank to its `hanzo science gate` qualification receipts and ML-DSA-65 ledger payload (`4fb270ffe3b0a957`).
 - **Three-Chamber DAO Governance:** Separates ratification across Research Verifiers, Compute Contributors, and Safety Stewards with deterministic challenge and rollback windows.
 - **Post-Quantum Precompile Verification:** Invokes the native **`ML-DSA-65` precompile (`0x12202`)**, verified across **`123/123` passing Foundry tests**.
 
@@ -134,7 +154,7 @@ Adaptive weight improvements, NVMe-`mmap` factual memory banks (`hanzo memory`),
 1. **Honest Negative Gate — `zen8_horizon` Consolidation Probe (`sha256:3cc30dd4...`):** Across 12 synthetic seeds, naive `replay_loss` preserved `6/6` anchor retention only by degrading `new_of_24` acquisition relative to `new_only`, failing simultaneous plasticity + retention promotion.
 2. **10-Layer Weight-Grounded CUDA Scope vs. Full 40-Layer 35B Multi-Epoch Training:** The `30` intermediate GDN + routed MoE layers were intentionally omitted in `17acc68` to stay `< 6 GiB` VRAM (and Layer 3 post-training aleatoric `Δ_gen = 0.2166` slightly exceeded the `0.20` gate). Full 40-layer end-to-end multi-epoch training coupled to all 40 BF16 layers remains pending execution.
 3. **Finite Parametric Fast-Weight Capacity vs. Lossless KV:** `40.23 MiB` of F32 TTT-MLP fast weights is a finite-capacity associative compressor—not lossless unbounded KV storage.
-4. **Prior Dense-Edit Falsification & Frontier Lab Boundary:** Dense edits to `shared_expert.*` collapsed live accuracy (`13.3% -> 0.0%`), so Zen 8 freezes `100%` of Zen 7's `shared_expert.*`, `ple.*`, and `indexer.*` tensors. Wave Z2 RFT promotion remains gated on blind `SEI v1.0`, and Hanzo cannot claim `#1 frontier AI lab` until full Artificial Analysis v5.1 coverage is verified.
+4. **Research Candidate Boundary & Strict Track Separation (`HIP-0311`):** `zen8-dual-surface-nvfp4` (`74.62 / 100`, `+4.87 pts` vs. Zen 7 Base NVFP4 `69.75`, `0/5` regressions) is an internal `weight_only` research candidate (`public_release: false`) pending 16-bit BF16 canonicalization and 12/12 `hanzo science gate` closure. Likewise, `zen8_sei_disjoint_v1.plebank` belongs strictly to the `adaptive_zen8` track and is never conflated with `weight_only` numbers, and Hanzo makes no composite frontier ranking claim until full Artificial Analysis v5.1 coverage is verified.
 
 ---
 
@@ -142,8 +162,10 @@ Adaptive weight improvements, NVMe-`mmap` factual memory banks (`hanzo memory`),
 
 | Artifact / Commit | Scope | Cryptographic Anchor |
 |---|---|---|
-| Dec 25 ML-DSA-65 Sealed Release Ledger (`31` entries) | `hanzo science index` | `payload_sha256: 1a176c22a0c9771c…` |
-| Wave Z2 Scaled Family-Disjoint `SEI v1.0` RFT Harvest | `200` probs / `800` rollouts (`70/70` families, `0` timeouts, `0` blind overlap) | `71.88% → 89.50%` Pass@4 (`+17.62 pp`); ledger `1a176c22a0c9771c…` |
+| Dec 25 ML-DSA-65 Sealed Release Ledger (`42` entries) | `hanzo science index verify` PASS | `payload_sha256: 4fb270ffe3b0a957` |
+| Blind `SEI v1.0` (`weight_only`, `179` items / `25` families) | `zen7-35b-a3b-nvfp4` (`69.75`) vs. `zen8-dual-surface-nvfp4` (`74.62`, `+4.87 pts`, `public_release: false`) | `0` broken graders, `0` timeouts; ledger `4fb270ffe3b0a957` |
+| Zero-Contamination Adaptive `.plebank` (`adaptive_zen8` track) | `zen8_sei_disjoint_v1.plebank` (`575` Wave Z2 derivations, `0.00%` blind overlap, `2.09 MiB`, `0.0 GiB` VRAM) | `78.6 µs` p50 (`11,020 qps`), `0.92 µs` PLE gather, `ML-DSA-65` + `BLAKE3` |
+| Wave Z2 Scaled Family-Disjoint `SEI v1.0` RFT Harvest | `200` probs / `800` rollouts (`70/70` families, `0` timeouts, `0` blind overlap) | `71.88% → 89.50%` Pass@4 (`+17.62 pp`); ledger `4fb270ffe3b0a957` |
 | `HIP-0312` / `ZIP-0607` AI Improvement NFT & Three-Chamber DAO | `ML-DSA-65` precompile `0x12202` | `123/123` Foundry tests PASS |
 | Zen 8 Rust `zen8-rs` & OOW Ablation | `zen` (`26eca34`) | Metal `04898d4b...` (`sciop_e0fca908...`), ROCm `094dc46a...` (`sciop_ace6bbb8...`) |
 | ROCm `utanh_*` & Parallel Compile Race Fix | `hanzoai/ml` (`3c8a5e937`) | `7/7` ROCm suites PASS, `< 1.2e-7` |

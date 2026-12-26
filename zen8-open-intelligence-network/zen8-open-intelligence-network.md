@@ -146,7 +146,7 @@ Open superintelligence fails if every ecosystem forks into isolated, incompatibl
 - **DAO-Ratified Verifier, Gate & Budget Co-Evolution:**
   - *In-Epoch Immutability:* Inside an active scoring epoch, no candidate may weaken its own verifier, gate threshold, or permission boundary.
   - *Cross-Epoch Co-Evolution:* Thinking Nodes and Mugen continuously propose **harder verifiers, new blind `SEI` families, upgraded `hanzo-gate` invariants, and wider compute budgets** — shadow-validated and ratified by ZenLM DAO (`hanzo.vote` / `zoo.vote` / `lux.vote`) for the next epoch so intelligence benchmarks never saturate.
-- **Sovereign Post-Quantum Settlement (Lux Multi-Chain L1):** Post-quantum FIPS 204 `ML-DSA-65` receipts, improvement provenance, and `PoSI`/`PoAI` contributor grants are anchored on the **Lux sovereign multi-chain L1** (**P-, X-, C-, Q-, and Z-Chains — no subnets**), providing immutable, quantum-resistant finality for every promoted weight delta and blind verification transcript.
+- **Sovereign Post-Quantum Settlement (Lux Multi-Chain L1):** Post-quantum FIPS 204 `ML-DSA-65` receipts, improvement provenance, and `PoSI`/`PoAI` contributor grants are anchored on the **Lux sovereign multi-chain L1** (**P-, X-, C-, Q-, and Z-Chains — native sovereign L1 multi-chain architecture**), providing immutable, quantum-resistant finality for every promoted weight delta and blind verification transcript.
 
 Contributors across individual workstations (Apple Silicon, AMD ROCm, NVIDIA CUDA) and institutional clusters compete on an identical cryptographic standard: **prove `+ΔSEI > 0` with `0` domain regressions, `12/12` gates, and `>= 97%` speed, and your improvement enters the canonical Zen 8 lineage.**
 

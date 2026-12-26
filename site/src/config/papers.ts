@@ -119,7 +119,6 @@ export const FEATURED_PAPER_IDS: ReadonlySet<string> = new Set([
   'hanzo-vm-microvm-isolation',
   'hanzo-hmem-memory-banks',
   'hanzo-quasar-kine-ha',
-  'hanzo-poui-software-factory',
   'satori1-cognitive-architecture',
   'nio-policy-guard',
   'hmem-pq-provenance',

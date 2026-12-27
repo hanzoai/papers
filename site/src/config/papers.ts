@@ -109,6 +109,7 @@ export interface PaperConfig {
 }
 
 export const FEATURED_PAPER_IDS: ReadonlySet<string> = new Set([
+  'hanzo-zap-fabric-case-study',
   'zen8-open-intelligence-network',
   'zen-seven-generations-retrospective',
   'zen8-neural-moe',
@@ -199,6 +200,28 @@ export const siteConfig: SiteConfig = {
     // =========================================================================
     // Flagship Empirical HIP Papers (Wave 3)
     // =========================================================================
+    {
+      id: 'hanzo-zap-fabric-case-study',
+      title: 'Zero-Copy Pure-PQ ZAP: Eliminating gRPC, ttrpc, and Serialization Tax Across a Production Cloud, MicroVM Runtime, and Quasar Consensus Fleet',
+      subtitle: 'Full-Stack Native ZAP1 Framing, Pure Post-Quantum TLS 1.3 (ML-KEM-1024 / ML-DSA-65), and Measured Systems Engineering Across Four Production Layers',
+      abstract: 'Modern cloud stacks pay a compounding serialization, framing, and idle-scheduling tax across every process boundary, amplified when NIST post-quantum cryptography (FIPS 203 ML-KEM-1024 and FIPS 204 ML-DSA-65) is layered over unpooled gRPC, ttrpc, and HTTP+JSON stacks. We present the architecture and production case study of Hanzo\'s 100% pure native ZAP (ZAP1) fabric across four layers: hanzoai/node@3560454f84 (Quasar consensus, Pure-PQ ZAP :9182, WAL, Keeper reaper, and /v1/zt loopback overlay), hanzoai/vm@93b7d44778 (hanzo-container under #![deny(unsafe_code)] with ttrpc/protobuf completely removed, vm-proto, and event-driven vm-proxy), hanzoai/cloud@9de641b5a1 and hanzo-inc/cloud@7d4e383687 (pooled peerPool, cached Pure-PQ mTLS 1.3 HanzoVMClient, 0-alloc manifest.Normalize, bounded admin KV and consolidated JetStream), and hanzo-inc/universe@b3507c6e3 + luxfi/bridge@b4fc3d4d6a (S3-canonical Git HA with epoch 774 automatic failover and S3 staticFiles SPA offloading). On isolated NVIDIA GB10 aarch64 benchmarks (rustc 1.98.1, go 1.27.1, build-slot / hanzo-build.slice), native ZAP delivers 1,984x lower Keeper idle reaper p50 (5,731x less idle CPU), 9.13x lower Quasar :9182 p99 (15x lower write-buf RSS), 3.81x higher Quasar :2380 peer throughput, 2.52x faster ML-DSA-65+BLS12-381 QuasarCert signing, 61.9x faster fresh zap+unix microVM RPC with 0/s idle wakeups (down from 99/s) and -2.82 MB shim deletion, 166.96x faster Pure-PQ ML-KEM-1024 HanzoVMClient RPC (-99.5% B/op), 7.38x faster cross-process sdk/plane Unix RPC (-95.1% B/op), and 4.55x faster 0-alloc canonical route normalization, verified across 382 node tests, 159 VM tests, full Go -race suites, and universe verify.',
+      pillar: 'transport-security',
+      hips: ['HIP-0120', 'HIP-0122', 'HIP-1146', 'HIP-1482'],
+      series: 'Flagship HIP',
+      pages: 13,
+      pdfUrl: '/pdfs/hanzo-zap-fabric-case-study.pdf',
+      latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-zap-fabric-case-study.tex',
+      githubUrl: 'https://github.com/hanzoai/node',
+      date: '2026-12-26',
+      authors: ['Antje Worring', 'Zach Kelling', 'Hanzo AI Research'],
+      tags: ['ZAP', 'Post-Quantum', 'ML-KEM-1024', 'ML-DSA-65', 'MicroVM', 'Quasar', 'Cloud', 'Benchmarks'],
+      featured: true,
+      relatedLinks: [
+        { label: 'ZAP Binary Transport Paper', url: '/zap-binary-transport' },
+        { label: 'Sovereign Quasar Cloud Paper', url: '/hanzo-sovereign-quasar-cloud' },
+        { label: 'Hanzo VM MicroVM Isolation', url: '/hanzo-vm-microvm-isolation' },
+      ],
+    },
     {
       id: 'hanzo-vm-microvm-isolation',
       title: 'Hardware-Isolated Agent Execution with Native ZAP MicroVMs and Sub-50ms Memory Snapshots',

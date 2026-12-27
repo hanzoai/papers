@@ -155,6 +155,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `hanzo-vertical-agentic-cloud` | `hanzo-vertical-agentic-cloud/hanzo-vertical-agentic-cloud.tex` |
 | `hanzo-vm-microvm-isolation` | `hanzo-vm-microvm-isolation/hanzo-vm-microvm-isolation.tex` |
 | `hanzo-webhooks` | `hanzo-webhooks/hanzo-webhooks.tex` |
+| `hanzo-zap-fabric-case-study` | `hanzo-zap-fabric-case-study.tex` |
 | `hanzod-attested-compute` | `hanzod-attested-compute.tex` |
 | `hip-0302-replicate` | `hip-0302-replicate/hip-0302-replicate.tex` |
 | `hip-compute-settlement` | `hip-compute-settlement/hip-compute-settlement.tex` |

@@ -46,7 +46,7 @@
   citecolor=slate,
   urlcolor=slate,
   pdftitle={Replacing etcd with Post-Quantum Quasar Consensus in Kubernetes Control Planes},
-  pdfauthor={Zach Kelling and Hanzo AI Research}
+  pdfauthor={Antje Worring, Zach Kelling, Hanzo AI Research}
 }
 
 \emergencystretch=2.5em
@@ -70,16 +70,23 @@
 \providecommand{\hanzocoverauthor}[1]{}
 
 \title{Replacing \texttt{etcd} with Post-Quantum Quasar Consensus in Kubernetes Control Planes}
-\hanzosubtitle{Pure-PQ ZAP Peer Replication, Fencing-Token Failover Under \texttt{fsync} Jitter, Embedded MVCC Storage, and Zero-Downtime Migration (HIP-1482, HIP-1486, HIP-0125)}
-\hanzocoverauthor{Zach Kelling and Hanzo AI Research}
-\author{Zach Kelling and Hanzo AI Research}
-\date{December 2026}
+\hanzosubtitle{HIP-1482 Dual-Domain Consensus, Code-First \texttt{zip} Pure-PQ ZAP, Fencing-Token Failover Under \texttt{fsync} Jitter, and Zero-Downtime Migration}
+\hanzocoverauthor{Antje Worring, Zach Kelling}
+\author{Antje Worring, Zach Kelling, Hanzo AI Research}
+\date{December 26, 2026}
 
 \begin{document}
 
 \ifarxiv\else
   \pagenumbering{roman}
   \hanzocoverpage
+  \hanzocoverletter{%
+    Dear Reviewers and Systems Engineers,
+
+    This review edition presents the \texttt{quasar://} Kubernetes control-plane datastore driver (\texttt{hanzoai/kine}) under HIP-1482's dual-domain consensus model, separating Local Quasar HA crash-fault coordination (50.1\,\textmu s lease CAS, 4.33\,ms parallel 3-of-4 FIPS~204 \texttt{ML-DSA-65} quorum verification) from Hanzo Network L1 (ChainID~\texttt{36963}) via a durable zero-drop WAL outbox.
+
+    All peer links enforce Pure Post-Quantum mTLS~1.3 over code-first \texttt{zip}/\texttt{.zap} binary framing with zero legacy compatibility layers, operating live on our three-node bare-metal production cluster (1$\times$ ARM64 + 2$\times$ x86\_64; 42 persistent pods, 42 containers, 0 sidecars, 22.60\,GiB cluster workload RAM). Flipping \texttt{\textbackslash arxivtrue} compiles the standalone arXiv manuscript.
+  }
   \pagenumbering{arabic}
   \setcounter{page}{1}
 \fi
@@ -90,11 +97,11 @@
   \vspace{4pt}
   {\large\color{slate} Pure-PQ ZAP Peer Replication, Fencing-Token Failover Under \texttt{fsync} Jitter, Embedded MVCC Storage, and Zero-Downtime Migration (HIP-1482, HIP-1486, HIP-0125)\par}
   \vspace{10pt}
-  {\normalsize Zach Kelling and Hanzo AI Research\par}
+  {\normalsize Antje Worring, Zach Kelling, Hanzo AI Research\par}
   \vspace{2pt}
-  {\small\color{muted} Hanzo AI Research \quad$\cdot$\quad \texttt{z@hanzo.ai}\par}
+  {\small\color{muted} Hanzo AI, Inc. $\cdot$ San Francisco, CA $\cdot$ \texttt{https://hanzo.ai} $\cdot$ \texttt{research@hanzo.ai}\par}
   \vspace{2pt}
-  {\small\color{muted} December 2026\par}
+  {\small\color{muted} December 26, 2026\par}
 \end{center}
 \vspace{6pt}
 
@@ -179,7 +186,7 @@ Figure~\ref{fig:arch} presents the end-to-end architecture replacing \texttt{etc
   \node[core, right=of shim] (qdrv) {\texttt{quasar://} Cluster Core\\{\scriptsize Deterministic writer-pinning}\\{\scriptsize \texttt{FsyncStalled}, \texttt{ReadIndex}}};
   \node[store, right=of qdrv] (mvcc) {Local MVCC Engine\\{\scriptsize In-memory B-tree index}\\{\scriptsize \texttt{kine.zap.log} (256\,MiB zstd)}};
 
-  \node[core, below=0.85cm of qdrv] (peers) {Pure-PQ mTLS 1.3 ZAP Peer Ring (\texttt{:2380})\\{\scriptsize FIPS 203 \texttt{ML-KEM-1024} + FIPS 204 \texttt{ML-DSA-65} $\cdot$ Zero gRPC/Protobuf}};
+  \node[core, below=0.85cm of qdrv] (peers) {Pure-PQ mTLS 1.3 ZAP Peer Ring (\texttt{:2380})\\{\scriptsize FIPS 203 \texttt{ML-KEM-1024} + FIPS 204 \texttt{ML-DSA-65} $\cdot$ Code-First \texttt{zip}/\texttt{.zap}}};
   \node[store, left=0.6cm of peers] (zapdb) {Fleet Coordination Store\\{\scriptsize Embedded ZapDB LSM/MVCC}\\{\scriptsize (replaces \texttt{bbolt}, HIP-1486)}};
   \node[fence, right=0.6cm of peers] (epf) {Three-Boundary Epoch Fence\\{\scriptsize 1. Ingress drain $\cdot$ 2. Writer timer}\\{\scriptsize 3. Storage CAS (\texttt{ERR\_STALE\_EPOCH})}};
 
@@ -234,7 +241,7 @@ Peer RPC & \texttt{0x10/0x11} & \texttt{msgHeartbeatReq/Resp} & Periodic livenes
 On startup, \texttt{openWAL} removes any leftover \texttt{kine.zap.log.tmp} and sequentially validates every \texttt{ZAP1} frame's magic, version, length bound, and IEEE CRC32 checksum. Any torn or corrupted trailing frame left by an unclean crash or power failure is cleanly truncated back to \texttt{validOffset} and synced, preserving every prior committed frame. To bound root disk consumption without disrupting writers, \texttt{max-wal-bytes} defaults to 256\,MiB (\texttt{268,435,456}\,B): when WAL size crosses this ceiling (or on \texttt{kube-apiserver} compaction), \texttt{RewriteSnapshot} encodes a single zstd-compressed \texttt{msgSnapshot} frame into \texttt{kine.zap.log.tmp}, invokes \texttt{fsync}, closes and atomically \texttt{os.Rename}s the file onto \texttt{kine.zap.log}, and \texttt{fsync}s the parent directory. Across broader Hanzo infrastructure control planes (HIP-1486), all non-kine embedded KV persistence standardizes on native LSM/MVCC ZapDB, banning \texttt{go.etcd.io/bbolt} from runtime paths to eliminate B+tree page-lock stalls.
 
 \subsection{Pure Post-Quantum mTLS~1.3 Peer Transport}
-All clustered peer RPCs travel over native TCP framed with \texttt{ZAP1} (zero gRPC, zero protobuf) secured unconditionally by Pure Post-Quantum mTLS~1.3 via \texttt{zap-proto.io/go/transport}:
+All clustered peer RPCs travel over native TCP framed with code-first \texttt{zip}/\texttt{.zap} binary \texttt{ZAP1} codecs (zero external IDL or legacy serialization layers) secured unconditionally by Pure Post-Quantum mTLS~1.3 via \texttt{zap-proto.io/go/transport}:
 \begin{itemize}
   \item \emph{Mandatory PQ suite:} \texttt{TLS 1.3} (\texttt{0x0304}), FIPS~203 \texttt{ML-KEM-1024} key exchange, and mutual FIPS~204 \texttt{ML-DSA-65} peer and CA certificates.
   \item \emph{Fail-closed downgrade rejection:} Every peer handshake executes \texttt{VerifyPurePQTLSState}; classical curves (\texttt{P-256}, \texttt{P-384}, \texttt{P-521}, \texttt{X25519}), hybrid classical-PQ curves (\texttt{SecP256r1MLKEM768}, \texttt{X25519MLKEM768}), classical certificates (\texttt{RSA}, \texttt{ECDSA}, \texttt{Ed25519}), and \texttt{TLS 1.2} are rejected immediately with \texttt{ErrPurePQRequired}.

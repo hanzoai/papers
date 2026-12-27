@@ -187,7 +187,7 @@ export interface SiteConfig {
 
 export const siteConfig: SiteConfig = {
   name: 'Hanzo AI',
-  fullName: 'Hanzo AI',
+  fullName: 'Hanzo AI, Inc. · San Francisco, CA',
   description: 'Owned, self-hostable AI and post-quantum cryptography — sovereign infrastructure for regulated industries, critical infrastructure, and government. Technical papers, measured case studies, and formal proofs.',
   website: 'https://hanzo.ai',
   github: 'https://github.com/hanzoai',
@@ -1348,7 +1348,7 @@ export const siteConfig: SiteConfig = {
       latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-hmm/hanzo-hmm.tex',
       githubUrl: 'https://github.com/hanzoai/papers',
       date: '2025-09-15',
-      authors: ['Antje Worring', 'David Wei', 'Marcus Chen', 'Hanzo AI Research'],
+      authors: ['Antje Worring', 'Zach Kelling', 'Hanzo AI Research'],
       tags: ['Compute Markets', 'Economics', 'HMM', 'AMM', 'Symplectic Mechanics'],
       relatedLinks: [
         { label: 'Companion: Regime-Aware Pricing Mechanism', url: '/mechanism' },

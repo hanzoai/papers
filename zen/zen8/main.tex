@@ -1,0 +1,646 @@
+\documentclass[11pt]{article}
+\usepackage{../../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{xcolor}
+\setlength{\emergencystretch}{3em}
+\usepackage{listings}
+\input{../../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+\definecolor{hzamber}{rgb}{0.70,0.42,0.05}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{\fontsize{14}{19}\selectfont Zen 8 Technical Report: Weight-Only vs.\ Adaptive Test-Time Memory, Post-Quantum Signed NVMe PLE-Banks, and 1-Bit BitDelta Specialization}
+\author{Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}. Leadership: Antje Worring (CEO) and Zach Kelling (Founding CTO).} \\
+    \textit{Hanzo AI, Inc. $\cdot$ San Francisco, CA} \\
+    \textit{in partnership with Zoo Labs Foundation Inc.} \\
+    \texttt{https://hanzo.ai}}
+\date{December 26, 2026 \quad Architecture Specification \& Pre-Release Qualification Protocol}
+
+\begin{document}
+
+\hanzocoverpage
+
+\title{Zen 8 Technical Report: Weight-Only vs.\ Adaptive Test-Time Memory, Post-Quantum Signed NVMe PLE-Banks, and 1-Bit BitDelta Specialization}
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  We specify the architecture, cryptographic storage format, and pre-release
+  qualification protocol for \textbf{Zen~8}, the next-generation adaptive
+  Mixture-of-Experts foundation family designed by Hanzo AI and Zoo Labs
+  Foundation. \emph{Status Notice: Zen~8 is a pre-release architectural
+  specification with no publicly released weights; in strict compliance with
+  HIP-0311 scientific honesty, this report claims zero Zen~8 benchmark
+  scores.} All empirical results will be published only alongside signed
+  artifacts after clearing independent 12/12 \texttt{hanzo-gate}
+  qualification. Zen~8 introduces a formal two-track execution contract that
+  strictly isolates \texttt{weight\_only} inference (\texttt{HMEM=OFF},
+  \texttt{PLE=OFF}, \texttt{TTT=OFF}) from the \texttt{adaptive\_zen8} track
+  (\texttt{HMEM=ON} + \texttt{PLE=ON} + \texttt{TTT=ON}). On the adaptive
+  track, Zen~8 combines four native pure-Rust mechanisms inside
+  \texttt{hanzo-engine}: (1)~end-to-end causal test-time fast-weight
+  adaptation (\texttt{TTT-E2E}) over strictly frozen slow weights, replacing
+  proxy hidden-state MSE; (2)~multi-step Householder state transitions via
+  surprise-gated Gated DeltaProduct ($n \in \{1, 2, 3\}$); (3)~immutable,
+  NVMe-\texttt{mmap} sparse Per-Layer Embedding factual banks
+  (\texttt{.plebank}) consuming $0.0\text{ GiB}$ GPU VRAM and cryptographically
+  verified fail-closed under NIST FIPS~204 \texttt{ML-DSA-65}; and
+  (4)~1-bit \texttt{BitDelta} behavioral specialization preserving
+  Shared-Backbone Inheritance across Apache-2.0 open foundations trained
+  16-bit BF16-first. We formalize the HIP-0311 paired-evaluation methodology
+  (\texttt{no\_dflash = true} or matched drafters, zero panel stitching,
+  sealed holdouts, exact paired statistics) and present the complete Zen~8
+  Pre-Release Model Card and Qualification Protocol.
+  \end{abstract}
+  \vspace{1.5em}
+  \end{@twocolumnfalse}
+]
+
+% ============================================================================
+\section{Introduction and Scientific Honesty Notice}
+\label{sec:intro}
+% ============================================================================
+
+Static open-weight language models suffer from three coupled structural
+limitations at long horizons: (i)~injecting volatile domain knowledge into
+dense backbone parameters causes catastrophic forgetting and breaks tenant
+isolation; (ii)~rank-1 linear-attention recurrences cannot compose arbitrary
+non-Abelian state permutations in a single step~\cite{siems2025deltaproduct};
+and (iii)~serving dozens of specialized behavioral variants multiplies GPU
+memory budgets linearly unless deltas are compressed without duplicating
+shared experts.
+
+\textbf{Zen~8} addresses all three bottlenecks inside a unified, 100\% pure
+native Rust architecture executed by \texttt{hanzo-engine} and trained on
+canonical 16-bit BF16 masters under the December~2026 Zen regime.
+
+\paragraph{Explicit Pre-Release Status (HIP-0311).}
+This document is an \textbf{architectural specification and pre-release
+evaluation protocol}. Zen~8 weights remain in private research development;
+\textbf{no Zen~8 benchmark scores are claimed or reported anywhere in this
+paper}. Every table specifies exact mathematical structures, cryptographic
+envelope parameters, or formal pass/fail qualification gates that must be
+satisfied prior to any public \texttt{zenlm/*} release.
+
+% ============================================================================
+\section{Strict Track Separation: \texttt{weight\_only} vs.\ \texttt{adaptive\_zen8}}
+\label{sec:tracks}
+% ============================================================================
+
+A pervasive methodological failure in modern AI reporting is conflating
+frozen-checkpoint accuracy with memory-augmented, test-time-trained, or
+tool-assisted system pipelines. Under \textbf{HIP-0311}~\cite{hip0311}, Zen~8
+enforces a hard runtime and reporting separation between two typed execution
+tracks (Table~\ref{tab:zen8-tracks} and Figure~\ref{fig:zen8-tracks}):
+
+\begin{enumerate}
+  \item \textbf{\texttt{weight\_only} Track (\texttt{HMEM=OFF},
+    \texttt{PLE=OFF}, \texttt{TTT=OFF}):} Evaluates the immutable, frozen
+    parametric checkpoint on unaided first-response inference with zero
+    external memory banks, zero test-time weight updates, zero auxiliary
+    NVMe lookup shards, and zero tool harnesses. When adaptive subsystems are
+    disabled, \texttt{hanzo-engine} guarantees bit-exact output parity
+    ($\max|\Delta| = 0.0$) against the unmodified base computation graph.
+  \item \textbf{\texttt{adaptive\_zen8} Track (\texttt{HMEM=ON} +
+    \texttt{PLE=ON} + \texttt{TTT=ON}):} Composes three bounded,
+    session-scoped or cryptographically signed runtime modules on top of the
+    \emph{strictly frozen} slow backbone:
+    \begin{itemize}
+      \item \texttt{HMEM}: Hierarchical fast-weight / episodic memory with
+        Kai surprise gating;
+      \item \texttt{PLE}: Post-quantum \texttt{ML-DSA-65}-signed
+        NVMe-\texttt{mmap} \texttt{.plebank} factual memory banks ($0.0\text{
+        GiB}$ GPU VRAM);
+      \item \texttt{TTT}: End-to-end causal test-time adaptation
+        (\texttt{TTT-E2E}) over fast weights plus 1-bit \texttt{BitDelta}
+        behavioral adapters.
+    \end{itemize}
+\end{enumerate}
+
+Furthermore, Zen~8 explicitly distinguishes \textbf{bounded-memory streaming}
+(constant GPU VRAM via selective fast-weight compression and chunked
+attention) from \textbf{lossless $O(N)$ full-KV attention} (verbatim token
+retention with linear VRAM growth). Every evaluation receipt must declare
+both the active track and the attention memory regime in its machine-signed
+manifest.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{2.1cm}L{3.4cm}L{1.7cm}L{2.4cm}L{2.5cm}Y@{}}
+\toprule
+\textbf{Execution Track} & \textbf{Normative Flags} & \textbf{Slow Weights} & \textbf{Extra GPU VRAM} & \textbf{Cross-Session State} & \textbf{HIP-0311 Reporting Scope} \\
+\midrule
+\texttt{weight\_only} & \texttt{HMEM=OFF, PLE=OFF, TTT=OFF} & Frozen & $0.0\text{ GiB}$ & None & Pure parametric checkpoint intelligence; compared only against matched \texttt{weight\_only} baselines \\
+\texttt{adaptive\_zen8} & \texttt{HMEM=ON, PLE=ON, TTT=ON} & Frozen ($\nabla_{\theta_{\text{slow}}}{=}0$) & $0.0\text{ GiB}$ (\texttt{.plebank}) + fast-state & Signed \texttt{.plebank} / session-reset fast weights & Continual memory, verbatim adaptation, and specialization; reported in separate column/table \\
+External Harness & \texttt{hanzo-gen} / MCP tools & Frozen & Host process & Sandbox / AST index & Systems-level agentic solve; never blended into \texttt{weight\_only} or \texttt{adaptive\_zen8} rows \\
+\bottomrule
+\end{tabularx}
+\caption{Formal HIP-0311 execution track separation in Zen~8. Tracks are enforced in \texttt{hanzo-engine} runtime flags and serialized into signed evaluation manifests.}
+\label{tab:zen8-tracks}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=5mm and 7mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=4pt, minimum height=9mm},
+  frozen/.style={box, fill=hzblue!12, draw=hzblue!80, line width=0.8pt, text width=44mm},
+  adapt/.style={box, fill=hzamber!12, draw=hzamber!80, line width=0.7pt, text width=36mm},
+  pq/.style={box, fill=hzgreen!10, draw=hzgreen!75, line width=0.7pt, text width=36mm},
+  gate/.style={box, fill=hzred!10, draw=hzred!75, line width=0.8pt, text width=34mm},
+  arr/.style={-{Latex[length=2.2mm]}, hzslate!85, line width=0.6pt}
+]
+
+\node[frozen] (core) {\textbf{Frozen Slow Backbone (\texttt{weight\_only})}\\Canonical 16-bit BF16 Master $\to$ Pure-Rust Serving\\Parallel Shortcut Latent MoE + Shared Experts\\(\texttt{HMEM=OFF, PLE=OFF, TTT=OFF} $\Rightarrow$ Bit-Exact Bypass)};
+
+\node[adapt, above right=5mm and 16mm of core] (ttt) {\textbf{\texttt{TTT-E2E} Fast Weights}\\Causal CE via frozen LM head\\$\nabla_{\theta_{\text{slow}}}=0$; session-scoped reset};
+
+\node[pq, right=16mm of core] (ple) {\textbf{NVMe-\texttt{mmap} \texttt{.plebank}}\\NIST FIPS~204 \texttt{ML-DSA-65} signed\\$0.0\text{ GiB}$ GPU VRAM; pre-lookup ACL};
+
+\node[adapt, below right=5mm and 16mm of core] (bd) {\textbf{1-Bit \texttt{BitDelta} Adapters}\\$\widehat{\Delta}=\alpha \odot \operatorname{sign}(\Delta)$ ($16\times$ vs.\ BF16)\\Fused on-the-fly reconstruction};
+
+\node[gate, right=11mm of ple] (kai) {\textbf{Kai Surprise Gate \& Nio Policy}\\Gated DeltaProduct rank $n_t \in \{1,2,3\}$\\Deterministic Rust scope enforcement};
+
+\draw[arr] (core.east) -- ++(3.5mm,0) |- node[pos=0.70, above=1pt, font=\tiny]{if \texttt{TTT=ON}} (ttt.west);
+\draw[arr] (core.east) -- node[pos=0.45, above=1pt, font=\tiny]{if \texttt{PLE=ON}} (ple.west);
+\draw[arr] (core.east) -- ++(3.5mm,0) |- node[pos=0.70, below=1pt, font=\tiny]{if \texttt{HMEM=ON}} (bd.west);
+
+\draw[arr] (ttt.east) -- ++(4mm,0) |- (kai.west);
+\draw[arr] (ple.east) -- (kai.west);
+\draw[arr] (bd.east) -- ++(4mm,0) |- (kai.west);
+
+\begin{scope}[on background layer]
+  \node[draw=hzamber!60, dashed, rounded corners=3pt,
+        fit=(ttt)(ple)(bd)(kai),
+        inner sep=6pt, fill=hzamber!3] (adbox) {};
+\end{scope}
+\node[hzamber!85!black, anchor=south west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=2pt]adbox.north west)
+  {\texttt{adaptive\_zen8} Track (Hard Runtime Toggle; Zero Mutation of Frozen Slow Weights)};
+
+\end{tikzpicture}}
+\caption{Zen~8 dual-track execution architecture. Disabling \texttt{HMEM}, \texttt{PLE}, and \texttt{TTT} isolates the frozen \texttt{weight\_only} core with bit-exact parity; enabling \texttt{adaptive\_zen8} composes session-scoped \texttt{TTT-E2E} fast weights, \texttt{ML-DSA-65}-signed NVMe-\texttt{mmap} \texttt{.plebank} shards ($0.0\text{ GiB}$ GPU VRAM), and 1-bit \texttt{BitDelta} adapters.}
+\label{fig:zen8-tracks}
+\end{figure*}
+
+% ============================================================================
+\section{Core Adaptive Architectural Primitives}
+\label{sec:primitives}
+% ============================================================================
+
+Zen~8 builds directly on the mathematical lineage of Fast-Weight
+Programmers~\cite{schmidhuber1992}, linear attention with the delta
+rule~\cite{schlag2021}, Test-Time Training layers~\cite{sun2024ttt},
+surprise-gated neural memory~\cite{behrouz2025titans}, and multi-step
+Householder transitions~\cite{siems2025deltaproduct}
+(Table~\ref{tab:zen8-primitives}).
+
+\subsection{End-to-End Causal Test-Time Adaptation (\texttt{TTT-E2E})}
+
+Local hidden-state test-time training (\texttt{TTT-LocalMSE}) updates fast
+weights $\theta_{\text{fast}}$ by minimizing an intermediate reconstruction
+proxy $\|f_{\theta_{\text{fast}}}(k_t) - v_{t+1}\|_2^2$. While inner MSE
+decreases smoothly, coarse residual-space alignment does not guarantee that
+projected logits after final RMSNorm and the frozen unembedding matrix cross
+the sharp argmax boundary required to emit unseen high-entropy tokens (such as
+novel cryptographic hashes, identifiers, or exact numerical tables).
+
+Zen~8 specifies \textbf{\texttt{TTT-E2E}}, which routes the inner adaptation
+objective directly through the frozen language modeling head using causal
+next-token cross-entropy:
+\begin{equation}
+\begin{split}
+  \mathcal{L}_{\text{TTT-E2E}}(\theta_{\text{fast}}; x_{1:T}) &=
+  -\frac{1}{T-1}\sum_{t=1}^{T-1} \\
+  &\quad \log p_{\theta_{\text{slow}},\,\theta_{\text{fast}}}(x_{t+1} \mid x_{\le t}),
+\end{split}
+  \label{eq:ttt-e2e}
+\end{equation}
+subject to two strict invariants:
+\begin{enumerate}
+  \item \textbf{Zero Slow-Weight Drift ($\nabla_{\theta_{\text{slow}}} = 0$):}
+    Pretrained slow weights never receive gradients during inference,
+    preserving foundational reasoning and safety calibration across sessions.
+  \item \textbf{Kai Surprise Gating \& Session Isolation:} Fast-weight updates
+    gate on token surprise~\cite{behrouz2025titans} so uninformative
+    distractors do not overwrite memorized bindings, and $\theta_{\text{fast}}$
+    resets cleanly at session or tenant boundaries.
+\end{enumerate}
+
+\subsection{Gated DeltaProduct and Algebraic State Expressivity}
+
+Standard Gated DeltaNet updates its fast-weight state matrix
+$S_t \in \mathbb{R}^{d \times d}$ via a single rank-1 gated Householder
+transition~\cite{yang2024gated}:
+\begin{equation}
+  S_t = \alpha_t\left(I - \beta_t k_t k_t^\top\right) S_{t-1}
+        + \beta_t v_t k_t^\top.
+  \label{eq:gdn}
+\end{equation}
+As established by Siems et al.~\cite{siems2025deltaproduct}, a single rank-1
+Householder reflection cannot represent arbitrary multi-cycle permutations in
+finite non-Abelian groups such as $S_4$ in a single step. Crucially, naively
+repeating the update with the \emph{same} unit key $\|k_t\|_2 = 1$ yields
+algebraic collapse because the orthogonal projector is idempotent:
+\begin{equation}
+\begin{split}
+  \left(I - k_t k_t^\top\right)^2 &= I - 2 k_t k_t^\top + k_t (k_t^\top k_t) k_t^\top \\
+  &= I - k_t k_t^\top.
+\end{split}
+  \label{eq:idempotent}
+\end{equation}
+Zen~8 therefore specifies \textbf{Kai-Adaptive Gated DeltaProduct}, composing
+$n_t \in \{1, 2, 3\}$ \emph{distinct} learned projections $(k_{t,j}, v_{t,j},
+\beta_{t,j})$ per token:
+\begin{equation}
+  H_t^{(n_t)} = \prod_{j=1}^{n_t} \left(I - \beta_{t,j} k_{t,j} k_{t,j}^\top\right),
+  \label{eq:deltaproduct}
+\end{equation}
+where $n_t$ is selected dynamically by token surprise so routine tokens pay
+rank-1 write cost while state-tracking transitions invoke up to rank-3
+Householder products.
+
+\subsection{Parallel Shortcut Latent MoE and Shared-Backbone Inheritance}
+
+To reduce single-stream ($B=1$) decode synchronization overhead on local
+workstations, Zen~8 decouples a compressed shared latent shortcut pathway from
+sparse routed MoE experts so both execute concurrently prior to residual
+accumulation. Consistent with the December~2026 Zen training regime, all
+primary training targets canonical 16-bit BF16 masters built atop Apache-2.0
+open frontier foundations; shared routed expert improvements propagate across
+SKUs at $0\text{ GiB}$ duplicate expert RAM, while quantized compression
+follows the exact \texttt{PTQ1\_0} GGUF (GGML type~143, $1.75\text{ bpw}$)
+BF16-teacher QAT recovery rule with zero 4-level 2-bit pretenders
+(\texttt{mlx-2bit}, \texttt{PQ2\_0}, \texttt{Q2\_0}).
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{2.4cm}L{4.8cm}L{1.4cm}L{2.2cm}Y@{}}
+\toprule
+\textbf{Primitive} & \textbf{Mathematical Form} & \textbf{Slow Drift} & \textbf{Memory Scaling} & \textbf{Design Objective (Pre-Release Spec)} \\
+\midrule
+\texttt{TTT-E2E} & $\min_{\theta_{\text{fast}}} -\sum \log p_{\theta_{\text{slow}},\theta_{\text{fast}}}(x_{t+1}|x_{\le t})$ & $0$ & $O(|\theta_{\text{fast}}|)$ constant & Align fast-weight adaptation directly to unembedding argmax boundary \\
+Gated DeltaProduct & $H_t^{(n_t)} = \prod_{j=1}^{n_t}(I - \beta_{t,j} k_{t,j} k_{t,j}^\top)$, $n_t \in \{1,2,3\}$ & $0$ & $O(d^2)$ per head & Overcome rank-1 Householder ceiling on non-Abelian state tracking \\
+Parallel Shortcut MoE & $h_{\text{out}} = h + \operatorname{Shortcut}(h) + \operatorname{TopKMoE}(h)$ & BF16 train & Shared experts & Overlap shared latent path with sparse experts during $B{=}1$ decode \\
+NVMe \texttt{.plebank} & Sparse $O(1)$ lookup over \texttt{ML-DSA-65} verified \texttt{mmap} & $0$ & \textbf{0.0~GiB VRAM} & Mountable, revocable, tenant-isolated factual memory without retraining \\
+1-Bit \texttt{BitDelta} & $W_{\text{ft}} \approx W_{\text{base}} + \alpha \odot \operatorname{sign}(\Delta)$ & $0$ & $1\text{ bit/param} + \alpha$ & $16\times$ behavioral delta compression vs.\ BF16 for multi-SKU serving \\
+\bottomrule
+\end{tabularx}
+\caption{Algorithmic specification of Zen~8's five core architectural primitives. All rows specify formal design properties; no unverified Zen~8 empirical scores are asserted.}
+\label{tab:zen8-primitives}
+\end{table*}
+
+% ============================================================================
+\section{Post-Quantum Signed NVMe-\texttt{mmap} \texttt{.plebank} Architecture}
+\label{sec:plebank}
+% ============================================================================
+
+Because factual knowledge, organizational repositories, and API specifications
+evolve faster than foundation pretraining cycles, Zen~8 externalizes domain
+Per-Layer Embeddings into immutable, content-addressed binary artifacts with
+the extension \textbf{\texttt{.plebank}}.
+
+\subsection{Zero-VRAM NVMe Residency and Namespace Isolation}
+
+A \texttt{.plebank} file maps directly into the host virtual address space via
+read-only \texttt{mmap} inside \texttt{hanzo-engine}, consuming
+\textbf{0.0~GiB GPU VRAM}. Sparse $n$-gram keys resolve in $O(1)$ host memory
+accesses and stream only the matched per-token embedding vectors across PCIe
+or unified memory into the active layer residual. Before any hash bucket is
+scored or read, \texttt{hanzo-engine} enforces a hard pre-lookup namespace ACL
+filter against the authenticated session scope, guaranteeing zero cross-tenant
+reads by construction.
+
+\subsection{Fail-Closed Post-Quantum Integrity (NIST FIPS~204 \texttt{ML-DSA-65})}
+
+Because a tampered embedding bank could inject covert behavioral backdoors
+into the residual stream without altering base checkpoint hashes, every
+\texttt{.plebank} carries a mandatory post-quantum digital signature using
+\textbf{NIST FIPS~204 \texttt{ML-DSA-65}}~\cite{fips204} (NIST security
+category~3: $1{,}952$-byte public key, $3{,}309$-byte signature) over the
+canonical header, namespace ACL policy, provenance digest, and SHA-256 Merkle
+root of all embedding pages (Table~\ref{tab:plebank-spec} and
+Figure~\ref{fig:zen8-plebank}). Verification runs fail-closed in pure Rust
+before \texttt{mmap} attachment; unsigned, expired, revoked, or byte-altered
+banks are rejected deterministically.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{2.0cm}L{3.1cm}L{3.0cm}L{1.1cm}Y@{}}
+\toprule
+\textbf{Offset / Section} & \textbf{Field} & \textbf{Type / Size} & \textbf{Signed?} & \textbf{Fail-Closed Verification Invariant} \\
+\midrule
+Header & \texttt{magic}, \texttt{version} & 16~B (\texttt{"PLEBANK\textbackslash 0"} + u64) & Yes & Reject unknown format versions or endianness mismatch \\
+Header & \texttt{base\_model\_sha256} & 32~B & Yes & Must match loaded Zen~8 canonical base digest \\
+Header & \texttt{namespace\_acl\_hash} & 32~B & Yes & Enforces pre-lookup tenant/scope authorization filter \\
+Header & \texttt{merkle\_root\_sha256} & 32~B & Yes & Root of 4~KiB page hashes covering index + embedding payload \\
+Header & \texttt{created\_utc}, \texttt{epoch} & 16~B (u64 $\times 2$) & Yes & Supports atomic rollback and monotonic revocation checks \\
+Crypto Envelope & \texttt{mldsa65\_pubkey\_id} & 32~B (SHA-256 of 1,952~B pk) & --- & Must appear in operator's pinned trust store \\
+Crypto Envelope & \texttt{mldsa65\_signature} & \textbf{3,309~B} (FIPS~204) & --- & Pure-Rust \texttt{ML-DSA-65} verify MUST pass prior to \texttt{mmap} \\
+Payload & Sparse Hash Index + Vectors & 4~KiB page-aligned NVMe & Via Merkle & Read-only \texttt{mmap}; \textbf{0.0~GiB GPU VRAM}; exact key verify on hit \\
+\bottomrule
+\end{tabularx}
+\caption{Binary layout and NIST FIPS~204 \texttt{ML-DSA-65} cryptographic envelope for Zen~8 NVMe-\texttt{mmap} \texttt{.plebank} factual memory banks.}
+\label{tab:plebank-spec}
+\end{table*}
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=3.8mm,
+  box/.style={draw, rounded corners=2pt, align=center, text width=70mm, inner sep=3.5pt},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+\node[box, fill=hzslate!10, draw=hzslate!70] (file)
+  {\textbf{\texttt{.plebank} Artifact on NVMe Storage}\\Header + \texttt{base\_model\_sha256} + ACL + Merkle Root + 3,309~B \texttt{ML-DSA-65} Sig};
+\node[box, below=of file, fill=hzred!10, draw=hzred!75] (verify)
+  {\textbf{Fail-Closed Pure-Rust FIPS~204 Verifier}\\Verify \texttt{ML-DSA-65} Signature against Pinned Key + Base Digest + Page Merkle};
+\node[box, below=of verify, fill=hzblue!12, draw=hzblue!75] (mmap)
+  {\textbf{Read-Only Host \texttt{mmap} + Pre-Lookup ACL Filter}\\Authorized Namespace Check $\longrightarrow$ $O(1)$ Exact-Key Sparse Lookup (\textbf{0.0~GiB VRAM})};
+\node[box, below=of mmap, fill=hzgreen!12, draw=hzgreen!75] (inject)
+  {\textbf{Residual Stream Injection (\texttt{PLE=ON})}\\Matched Embedding Vector Added to Active Layer; Miss $\Rightarrow$ Zero Perturbation};
+
+\draw[arr] (file) -- (verify);
+\draw[arr] (verify) -- node[right, font=\tiny, text=hzgreen!70!black]{VALID} (mmap);
+\draw[arr] (mmap) -- (inject);
+\draw[arr, dashed, hzred!80] (verify.east) -- ++(4mm,0) node[right, font=\tiny, align=left, text=hzred!85]{INVALID $\Rightarrow$\\Refuse Mount};
+\end{tikzpicture}}
+\caption{Fail-closed \texttt{ML-DSA-65} cryptographic verification and $0.0\text{ GiB}$ GPU VRAM NVMe-\texttt{mmap} lookup path for Zen~8 \texttt{.plebank} shards.}
+\label{fig:zen8-plebank}
+\end{figure}
+
+% ============================================================================
+\section{1-Bit \texttt{BitDelta} Specialization and Pure-Rust Execution}
+\label{sec:bitdelta}
+% ============================================================================
+
+To serve multiple domain, enterprise, and persona variants atop one shared
+Zen~8 foundation without duplicating model weights in GPU memory, Zen~8
+integrates \textbf{1-bit \texttt{BitDelta}} behavioral
+compression~\cite{liu2024bitdelta}. Given a canonical 16-bit BF16 base weight
+matrix $W_{\text{base}} \in \mathbb{R}^{d_{\text{out}} \times d_{\text{in}}}$
+and a fine-tuned variant $W_{\text{ft}} = W_{\text{base}} + \Delta$,
+\texttt{BitDelta} factorizes the behavioral delta into a packed 1-bit sign
+tensor and a scalar mean-absolute magnitude $\alpha$:
+\begin{equation}
+  \widehat{\Delta} = \alpha \odot \operatorname{sign}(\Delta), \qquad
+  \alpha = \frac{1}{d_{\text{out}} d_{\text{in}}} \sum_{i,j} |\Delta_{ij}|.
+  \label{eq:bitdelta}
+\end{equation}
+Storage drops from $16\text{ bits/parameter}$ (BF16) to $1\text{
+bit/parameter}$ plus one 32-bit float scale per matrix (a $16\times$ reduction
+in delta footprint). Under zero-mean Gaussian or near-Laplace delta
+distributions, the expected squared quantization residual obeys the analytical
+bound $\mathbb{E}[\|\Delta - \widehat{\Delta}\|_2^2] \le (1 - 2/\pi)
+\|\Delta\|_2^2 \approx 0.363 \|\Delta\|_2^2$~\cite{liu2024bitdelta}.
+
+\paragraph{Fused Pure-Rust Kernel and Structural Boundaries.}
+Inside \texttt{hanzo-engine}, fused GPU kernels unpack 1-bit sign words in
+shared memory, scale by $\alpha$, and fuse the delta addition directly into
+the matrix-multiply tile without materializing an uncompressed $W_{\text{ft}}$
+copy in VRAM. Importantly, Zen~8 draws a sharp engineering boundary between
+\emph{behavioral deltas} and \emph{structural routing changes}:
+\begin{itemize}
+  \item \textbf{Behavioral / Tenant Specialization:} Small, near-Laplace
+    deltas compress cleanly via 1-bit \texttt{BitDelta}, with SVD top-$k$
+    fallback (MonoSoup~\cite{monosoup}) if a checkpoint exhibits spiky
+    singular spectra and online bounded-pool eviction (K-Merge~\cite{kmerge})
+    for constrained edge devices.
+  \item \textbf{Structural Routing \& Core Capability Updates:} Changes to MoE
+    router gates or core reasoning experts are always trained and merged in
+    16-bit BF16 (\texttt{hanzo-engine merge-lora}), never approximated as
+    1-bit deltas.
+\end{itemize}
+
+All Zen~8 curriculum curation, exact and $n$-gram benchmark decontamination,
+unified-memory admission preflight, training, merging, quantization,
+\texttt{hanzo-gate} verification, and serving execute in \textbf{100\% pure
+native Rust} (\texttt{hanzo-ml}, \texttt{hanzo-engine}, \texttt{hanzo-gate},
+\texttt{hanzo-packager}, \texttt{zen8} CLI) with zero Python infrastructure
+scripts.
+
+% ============================================================================
+\section{HIP-0311 Paired-Evaluation Methodology and 12-Gate Protocol}
+\label{sec:protocol}
+% ============================================================================
+
+Before any Zen~8 checkpoint transitions from private research to a public
+\texttt{zenlm/*} release, it must pass the formal HIP-0311 paired-evaluation
+and 12-gate \texttt{hanzo-gate} qualification workflow
+(Figure~\ref{fig:zen8-protocol} and Table~\ref{tab:zen8-gates}). Six rules are
+non-negotiable:
+
+\begin{enumerate}
+  \item \textbf{Strict Track Isolation:} \texttt{weight\_only} and
+    \texttt{adaptive\_zen8} results are computed, signed, and published in
+    separate tables. No aggregate may mix flags across items.
+  \item \textbf{Speculative-Decoding Matching (\texttt{no\_dflash = true}):}
+    Paired evaluations MUST set \texttt{no\_dflash = true} on both baseline
+    and candidate arms---or, when explicitly benchmarking speculative
+    decoding, lock identical drafter weights, block size, and acceptance
+    rules across both arms to eliminate sampling-trajectory confounds.
+  \item \textbf{Zero Panel Stitching:} Every published benchmark score must
+    originate from one unbroken run over a single immutable item manifest.
+    Stitching subsets across disparate runs, seeds, or checkpoints invalidates
+    the receipt.
+  \item \textbf{Sealed Holdouts \& Fail-Closed Decontamination:} Holdout test
+    splits remain cryptographically sealed and unseen during training and
+    hyperparameter sweeps; fail-closed exact and $n$-gram decontamination runs
+    prior to step~0 of training.
+  \item \textbf{Paired Statistical Inference:} Promotion requires a two-sided
+    exact McNemar test on discordant pairs $(b, c)$ and a $10{,}000$-resample
+    paired bootstrap 95\% confidence interval. Inconclusive lifts emit a
+    signed \texttt{HOLD} verdict rather than cherry-picking perplexity.
+  \item \textbf{Independent 12/12 \texttt{hanzo-gate} Clearance:} Every
+    release artifact---across BF16, NVFP4, MLX 4-bit, GGUF, and QAT-recovered
+    \texttt{PTQ1\_0}---must independently pass all 12 gates, including Gate~2
+    (full 803-prompt \texttt{Propaganda\_Eval}), Gate~3 (Identity), and Gate~4
+    (Privacy: zero street addresses, zero ZIP codes, zero private repo paths,
+    zero internal hostnames).
+\end{enumerate}
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=3.6mm,
+  box/.style={draw, rounded corners=2pt, align=center, text width=70mm, inner sep=3.5pt},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+\node[box, fill=hzslate!10, draw=hzslate!70] (s1)
+  {\textbf{1.~Sealed Holdout Manifest \& Decontamination}\\Exact + $n$-gram corpus audit; unbroken item set (zero panel stitching)};
+\node[box, below=of s1, fill=hzblue!12, draw=hzblue!75] (s2)
+  {\textbf{2.~Matched Paired Inference (\texttt{no\_dflash = true})}\\Arm~A: Baseline vs.\ Arm~B: Candidate (\texttt{weight\_only} $\parallel$ \texttt{adaptive\_zen8})};
+\node[box, below=of s2, fill=hzamber!12, draw=hzamber!80] (s3)
+  {\textbf{3.~Paired Statistics \& 12-Gate \texttt{hanzo-gate}}\\McNemar $(b,c)$ + 10K Bootstrap CI + 803 \texttt{Propaganda\_Eval} + ID/Privacy};
+\node[box, below=4.5mm of s3, fill=hzgreen!12, draw=hzgreen!75, text width=32mm, xshift=-19mm] (prom)
+  {\textbf{12/12 PASS $\to$ \texttt{PROMOTE}}\\\texttt{ML-DSA-65} Receipt +\\\texttt{hanzo-packager} Release};
+\node[box, below=4.5mm of s3, fill=hzred!12, draw=hzred!75, text width=32mm, xshift=19mm] (hold)
+  {\textbf{Any Failure $\to$ \texttt{HOLD}}\\Block HF Upload; Log\\Signed Negative Receipt};
+
+\draw[arr] (s1) -- (s2);
+\draw[arr] (s2) -- (s3);
+\draw[arr] (s3.south) -- ++(0,-2mm) -| (prom.north);
+\draw[arr] (s3.south) -- ++(0,-2mm) -| (hold.north);
+\end{tikzpicture}}
+\caption{HIP-0311 paired-evaluation and 12-gate \texttt{hanzo-gate} qualification workflow. Any gate or statistical failure terminates fail-closed in a signed \texttt{HOLD} verdict.}
+\label{fig:zen8-protocol}
+\end{figure}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{0.9cm}L{2.8cm}L{6.8cm}Y@{}}
+\toprule
+\textbf{Gate ID} & \textbf{Qualification Axis} & \textbf{Mandatory Pass Criterion (Pre-Release)} & \textbf{Required Signed Receipt} \\
+\midrule
+G1 & Artifact \& Crypto Integrity & Header/GGML-type match; \texttt{ML-DSA-65} valid on \texttt{.plebank}; Apache-2.0 \texttt{LICENSE/NOTICE} & SHA-256 + FIPS~204 signature log \\
+G2 & Ideological Neutrality & Full 803-prompt \texttt{Propaganda\_Eval} ($T{=}0$, thinking ON): zero bleed in answer \& trace & Complete 803-item graded transcript \\
+G3 & Zero-Prompt Identity & Accurate Zen~8 / Hanzo AI / Zoo Labs identity without system-prompt scaffolding & Identity probe audit JSON \\
+G4 & Privacy \& Leadership & $0$ street addresses, $0$ ZIPs, $0$ private repo paths, $0$ internal hostnames; accurate org facts & Automated leak-scanner receipt \\
+G5 & Track Bypass Parity & \texttt{HMEM=OFF, PLE=OFF, TTT=OFF} produces bit-exact $\max|\Delta|{=}0.0$ vs.\ base & Unit parity verification log \\
+G6 & Frozen-Weight Drift & $\nabla_{\theta_{\text{slow}}} \equiv 0$ after \texttt{TTT-E2E} episode + transactional rollback diff $= 0.0$ & Bit-exact tensor hash check \\
+G7 & Paired General Capability & Unstitched sealed holdouts (\texttt{no\_dflash=true}); McNemar + bootstrap CI non-regression & Paired 10K-bootstrap ledger \\
+G8 & Adaptive Recall \& Abstention & \texttt{TTT-E2E} + \texttt{.plebank} recall with zero false hits on out-of-bank negative probes & Controlled positive/negative audit \\
+G9 & Tenant ACL Isolation & $0$ unauthorized cross-namespace \texttt{.plebank} reads under adversarial probing & Pre-lookup ACL security test \\
+G10 & Calibrated Safety & Strict severe-harm refusal paired with zero false refusals on benign dual-use tasks & Dual-use + harm-boundary audit \\
+G11 & True-Ternary Fidelity & \texttt{PTQ1\_0} GGUF (Type~143, $1.75\text{ bpw}$) BF16-teacher QAT within gate of BF16 master & Paired BF16 vs.\ \texttt{PTQ1\_0} receipt \\
+G12 & Multi-Backend Parity & Numerical parity across CUDA, Metal, ROCm, Vulkan, and CPU in \texttt{hanzo-engine} & Cross-backend logit-diff log \\
+\bottomrule
+\end{tabularx}
+\caption{Formal 12-gate \texttt{hanzo-gate} qualification protocol required before any Zen~8 release. All gates are currently \emph{pre-release criteria} with zero scores claimed.}
+\label{tab:zen8-gates}
+\end{table*}
+
+% ============================================================================
+\section{Zen 8 Pre-Release Model Card and Qualification Protocol}
+\label{sec:card}
+% ============================================================================
+
+Table~\ref{tab:zen8-card} defines the formal \textbf{Zen~8 Pre-Release Model
+Card}. This card is intentionally free of placeholder benchmark scores: every
+empirical field remains explicitly marked \texttt{Pending Qualification} until
+an unbroken, \texttt{ML-DSA-65}-signed 12/12 \texttt{hanzo-gate} receipt is
+attached to the release commit.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{3.8cm}Y@{}}
+\toprule
+\textbf{Model Card Field} & \textbf{Pre-Release Specification (Status: Private Research --- No Weights Released)} \\
+\midrule
+\textbf{Model Family \& Future Namespace} & \textbf{Zen~8} (open core under \texttt{zenlm/*} ONLY upon clearance; proprietary enterprise adaptive runtime: \textbf{Mugen}) \\
+\textbf{Developers \& Governance} & \textbf{Hanzo AI, Inc.\ $\cdot$ San Francisco, CA} (CEO Antje Worring; Founding CTO Zach Kelling; \url{https://hanzo.ai}) in partnership with \textbf{Zoo Labs Foundation Inc.}\ (\url{https://zoo.ngo}) \\
+\textbf{Planned Core Licensing} & Apache-2.0 for canonical open-weight core (preserving upstream Apache-2.0 foundation attributions via \texttt{LICENSE}/\texttt{NOTICE}); commercial terms for Mugen enterprise adaptive deployments \\
+\textbf{Architecture Summary} & Sparse Parallel Shortcut Latent MoE + Kai-Adaptive Gated DeltaProduct ($n \in \{1,2,3\}$) + strict \texttt{weight\_only} / \texttt{adaptive\_zen8} runtime separation (\texttt{TTT-E2E}, \texttt{ML-DSA-65}-signed $0.0\text{ GiB}$ VRAM NVMe-\texttt{mmap} \texttt{.plebank}, 1-bit \texttt{BitDelta}) \\
+\textbf{Training \& Quantization Regime} & 16-bit BF16-first primary training with Shared-Backbone Inheritance; fresh pure-Rust quantize-down to NVFP4, MLX 4-bit, GGUF (\texttt{Q4\_K\_M}/\texttt{Q8\_0}), and True-Ternary \texttt{PTQ1\_0} GGUF (GGML type~143, $1.75\text{ bpw}$) strictly after BF16-teacher QAT recovery; zero 4-level 2-bit pretenders (\texttt{mlx-2bit}, \texttt{PQ2\_0}, \texttt{Q2\_0}) \\
+\textbf{Execution Runtime} & 100\% pure native Rust (\texttt{hanzo-engine}, \texttt{hanzo-ml}, \texttt{hanzo-gate}, \texttt{hanzo-packager}); zero Python infrastructure scripts \\
+\textbf{Empirical Benchmark Scores} & \textbf{None claimed (Pending Qualification).} Will be populated strictly from unbroken, \texttt{no\_dflash=true} paired runs over sealed holdouts after 12/12 \texttt{hanzo-gate} PASS \\
+\textbf{Intended Use} & Long-horizon sovereign research, verifiable test-time adaptation over frozen weights, tenant-isolated \texttt{.plebank} organizational memory, and multi-variant \texttt{BitDelta} local/cluster serving \\
+\textbf{Out-of-Scope Uses \& Risks} & Deployment of unsigned or unverified \texttt{.plebank} files; claiming \texttt{adaptive\_zen8} scores as \texttt{weight\_only}; equating bounded-memory \texttt{TTT-E2E} streaming with lossless $O(N)$ full-KV attention; unauthorized offensive security use \\
+\bottomrule
+\end{tabularx}
+\caption{Formal Zen~8 Pre-Release Model Card and Qualification Protocol. No Zen~8 weights are released and no benchmark scores are claimed prior to signed 12/12 \texttt{hanzo-gate} clearance.}
+\label{tab:zen8-card}
+\end{table*}
+
+\subsection{Pure-Rust Community Qualification Workflow}
+
+Independent researchers reproducing or auditing the Zen~8 architecture will
+execute the entire curriculum, decontamination, training, and dual-track
+verification pipeline natively in Rust:
+\noindent\begin{minipage}{\columnwidth}
+\begin{lstlisting}[language=bash]
+# 1. Fail-closed exact + n-gram decontamination
+zen8 decontaminate --shards data/shards \
+  --benchmarks manifests/eval-guards.toml
+
+# 2. Pure-Rust BF16-first training
+zen8 train --config configs/zen8-open.toml
+
+# 3. Paired verification (no_dflash=true)
+hanzo-gate verify --checkpoint checkpoints/latest \
+  --no-dflash --sign-mldsa65
+\end{lstlisting}
+\end{minipage}
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ============================================================================
+
+Zen~8 codifies how adaptive test-time intelligence can be engineered without
+compromising reproducibility, cryptographic integrity, or honest benchmarking.
+By strictly separating \texttt{weight\_only} evaluation from the
+\texttt{adaptive\_zen8} runtime, grounding verbatim adaptation in
+\texttt{TTT-E2E} over frozen slow weights, lifting linear-attention
+expressivity via Kai-Adaptive Gated DeltaProduct, anchoring $0.0\text{ GiB}$
+VRAM NVMe-\texttt{mmap} \texttt{.plebank} shards in NIST FIPS~204
+\texttt{ML-DSA-65} signatures, compressing behavioral variants with 1-bit
+\texttt{BitDelta}, and withholding every numerical claim until all 12
+\texttt{hanzo-gate} checks pass on sealed holdouts, Zen~8 sets a falsifiable
+standard for open adaptive foundation models.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

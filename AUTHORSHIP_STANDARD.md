@@ -2,7 +2,7 @@
 
 ## Overview
 
-All research papers across Hanzo, Lux, Zoo, and Zen should follow consistent authorship attribution. Hanzo Industries Inc is the parent holding company (Techstars '17), with subsidiary organizations as co-authors where appropriate.
+All research papers across Hanzo, Lux, Zoo, and Zen should follow consistent authorship attribution. Canonical organization: **Hanzo AI, Inc. · San Francisco, CA** (`https://hanzo.ai`), with partner organizations (Lux Industries, Inc. and Zoo Labs Foundation Inc., 501(c)(3)) as co-authors where appropriate.
 
 ## Executive & Primary Authors
 
@@ -24,8 +24,8 @@ Standard author line: `Antje Worring, Zach Kelling, Hanzo AI Research` (or `Zach
 ```latex
 \author{
     Hanzo AI Research\thanks{Corresponding author: research@hanzo.ai} \\
-    \textit{Hanzo Industries Inc (Techstars '17)} \\
-    San Francisco, California \\
+    \textit{Hanzo AI, Inc.} \\
+    San Francisco, CA \\
     \texttt{https://hanzo.ai}
 }
 ```
@@ -68,7 +68,7 @@ For papers spanning multiple organizations:
 \author{
     Hanzo AI Research\textsuperscript{1,2,3}\thanks{Corresponding author: research@hanzo.ai} \\
     \\
-    \textsuperscript{1}\textit{Hanzo Industries Inc (Techstars '17), San Francisco, CA} \\
+    \textsuperscript{1}\textit{Hanzo AI, Inc., San Francisco, CA} \\
     \textsuperscript{2}\textit{Lux Industries Inc \texttt{research@lux.network}} \\
     \textsuperscript{3}\textit{Zoo Labs Foundation (501(c)(3)), \texttt{research@zoo.ngo}}
 }

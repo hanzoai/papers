@@ -103,20 +103,43 @@ pdfs/%.pdf: %.tex \
 # \includepdf, so under parallel `make -j` they must finish before it runs.
 pdfs/defense/hanzo-compendium.pdf: $(filter-out pdfs/defense/hanzo-compendium.pdf,$(filter pdfs/defense/%.pdf,$(ALL_PDFS)))
 
-# An arXiv upload is a paper's sources, which arXiv compiles without running
-# bibtex, from one flat directory. So it is the paper directory's tracked TeX,
-# the shared files it names with the ../shared/ prefix dropped, and the .bbl
-# latexmk wrote. The upload is then compiled alone, without bibtex, the way
-# arXiv will; one that needs anything outside itself fails here, not after
-# submission. For a paper in its own directory: make arxiv/attestation/attestation.tar.gz
+# An arXiv upload is a paper's standalone sources, which arXiv compiles without
+# running bibtex, from one flat directory. Per Hanzo papers policy, standalone
+# arXiv tarballs NEVER include shared/hanzocover.sty, review-edition cover
+# letters, or *-review.tex files: \arxivfalse is flipped to \arxivtrue, any
+# direct \usepackage{...hanzocover} is replaced with \usepackage[margin=1in]{geometry}
+# (when geometry is not already loaded), cover macros are stripped, and
+# \pdfoutput=1 is injected at the top of the primary .tex for arXiv pdfLaTeX.
+# For a paper in its own directory: make arxiv/attestation/attestation.tar.gz
 arxiv/%.tar.gz: pdfs/%.pdf
 	@rm -rf arxiv/$* arxiv/$*.check && mkdir -p arxiv/$*
 	@cd $(dir $*) && git ls-files -- '*.tex' '*.sty' '*.cls' '*.bst' '*.pdf' '*.png' '*.jpg' \
+		| grep -v -E '(^|/)cover-|-review\.(tex|pdf)$$|hanzocover\.sty$$' \
 		| tar -cf - -T - | tar -xf - -C $(CURDIR)/arxiv/$*
-	@for n in $$(grep -rhoE '\.\./shared/[A-Za-z0-9_-]+' arxiv/$* | sort -u | sed 's|.*/||'); do \
+	@for n in $$(grep -rhoE '\.\./shared/[A-Za-z0-9_-]+' arxiv/$* | sort -u | sed 's|.*/||' | grep -v '^hanzocover$$'); do \
 		cp shared/$$n.* arxiv/$*/; done
-	@find arxiv/$* -name '*.tex' -exec sed -i.orig 's|\.\./shared/||g' {} + && find arxiv/$* -name '*.orig' -delete
-	@cp pdfs/$*.bbl arxiv/$*/
+	@rm -f arxiv/$*/hanzocover.sty
+	@find arxiv/$* -name '*.tex' | while IFS= read -r tf; do \
+		sed -i.orig \
+			-e 's|\.\./shared/||g' \
+			-e 's|\\arxivfalse|\\arxivtrue|g' \
+			-e 's|\\usepackage\(\[[^]]*\]\)\{0,1\}\{hanzocover\}|\\usepackage[margin=1in]{geometry}|g' \
+			-e '/^[[:space:]]*\\hanzocoverpage[[:space:]]*$$/d' \
+			-e '/^[[:space:]]*\\luxcoverpage[[:space:]]*$$/d' \
+			-e '/^[[:space:]]*\\hanzocover[[:space:]]*$$/d' \
+			-e '/^[[:space:]]*\\hanzosubtitle{.*}[[:space:]]*$$/d' \
+			-e '/^[[:space:]]*\\hanzocoverauthor{.*}[[:space:]]*$$/d' \
+			"$$tf"; \
+		rm -f "$$tf.orig"; \
+	done
+	@primary="arxiv/$*/$(notdir $*).tex"; \
+	if [ -f "$$primary" ] && ! grep -q '\\pdfoutput=1' "$$primary"; then \
+		printf '\\pdfoutput=1\n' | cat - "$$primary" > "$$primary.tmp" && mv "$$primary.tmp" "$$primary"; \
+	fi
+	@if [ -f pdfs/$*.bbl ]; then cp pdfs/$*.bbl arxiv/$*/; fi
+	@if ls arxiv/$*/hanzocover.sty >/dev/null 2>&1 || grep -rq 'hanzocover\|hanzocoverletter' arxiv/$*/; then \
+		echo "  FAIL arxiv/$*: hanzocover/cover-letter leaked into standalone arXiv tarball"; false; \
+	fi
 	@cp -R arxiv/$* arxiv/$*.check && cd arxiv/$*.check \
 		&& latexmk -pdf -bibtex- -halt-on-error -interaction=nonstopmode -quiet $(notdir $*).tex > /dev/null 2>&1 \
 		|| { echo "  FAIL arxiv/$*: the upload does not compile alone"; false; }

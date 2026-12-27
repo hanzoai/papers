@@ -248,7 +248,7 @@ export const wave4bPapers: PaperConfig[] = [
     latexUrl: 'https://github.com/hanzoai/papers/blob/main/hanzo-aci/hanzo-aci.tex',
     githubUrl: 'https://github.com/hanzoai/papers',
     date: '2024-12-01',
-    authors: ['Antje Worring', 'David Wei', 'Marcus Chen'],
+    authors: ['Antje Worring', 'Zach Kelling', 'Hanzo AI Research'],
     tags: ['ACI', 'Proof of AI', 'AIVM', 'Compute Markets', 'Consensus'],
   },
 ]

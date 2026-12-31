@@ -230,6 +230,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `uta` | `uta/main.tex` |
 | `vertical-composition` | `vertical-composition/vertical-composition.tex` |
 | `verus-analytics` | `verus-analytics/verus-analytics.tex` |
+| `witness-carrying-drug-discovery-oncology` | `witness-carrying-drug-discovery-oncology/main.tex` |
 | `zap-binary-transport` | `zap-binary-transport/zap-binary-transport.tex` |
 | `training-without-retention` | `zen/training-without-retention.tex` |
 | `zen_family_overview` | `zen/zen_family_overview.tex` |
@@ -347,4 +348,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 342 papers
+**Total**: 343 papers

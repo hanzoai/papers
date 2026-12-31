@@ -8,6 +8,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `assembly-tax` | `assembly-tax/main.tex` |
 | `astle-reactive-sdk` | `astle-reactive-sdk/astle-reactive-sdk.tex` |
 | `attestation` | `attestation/attestation.tex` |
+| `cayley-dickson-topos-tower-hypergeometric-witnesses` | `cayley-dickson-topos-tower-hypergeometric-witnesses/main.tex` |
 | `cayley-dickson-witness-recovery` | `cayley-dickson-witness-recovery/main.tex` |
 | `clearing` | `clearing/clearing.tex` |
 | `cloud-data-services` | `cloud-data-services/cloud-data-services.tex` |

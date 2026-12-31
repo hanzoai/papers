@@ -4,6 +4,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 
 | Paper | Path |
 |-------|------|
+| `a-witness-is-all-you-need` | `a-witness-is-all-you-need/main.tex` |
 | `assembly-tax` | `assembly-tax/main.tex` |
 | `astle-reactive-sdk` | `astle-reactive-sdk/astle-reactive-sdk.tex` |
 | `attestation` | `attestation/attestation.tex` |
@@ -346,4 +347,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 341 papers
+**Total**: 342 papers

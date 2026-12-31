@@ -40,6 +40,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `enso-1` | `enso-1/main.tex` |
 | `enso-2` | `enso-2/main.tex` |
 | `enso` | `enso/main.tex` |
+| `epistemic-adapters-artificial-society` | `epistemic-adapters-artificial-society/main.tex` |
 | `equality` | `equality/equality.tex` |
 | `evolutionary-schedule-search` | `evolutionary-schedule-search.tex` |
 | `gen-harness` | `gen-harness/main.tex` |
@@ -187,6 +188,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `mugen-rsi-harness` | `mugen-rsi-harness/main.tex` |
 | `native-object-store-vfs` | `native-object-store-vfs.tex` |
 | `hanzo-native-stack-bench` | `native-stack-vs-oss/hanzo-native-stack-bench.tex` |
+| `natural-transformation-network-evolution` | `natural-transformation-network-evolution/main.tex` |
 | `nio-policy-guard` | `nio-policy-guard/nio-policy-guard.tex` |
 | `ntt-transform` | `ntt-transform/ntt-transform.tex` |
 | `open-zt-network` | `open-zt-network/main.tex` |
@@ -212,6 +214,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `search` | `search/search.tex` |
 | `sekai-1` | `sekai-1/main.tex` |
 | `sekai-world-models` | `sekai-world-models/sekai-world-models.tex` |
+| `self-bootstrapping-symbolic-packets` | `self-bootstrapping-symbolic-packets/main.tex` |
 | `settlement` | `settlement/settlement.tex` |
 | `soundness` | `soundness/soundness.tex` |
 | `sovereign-zt-distroless-cloud` | `sovereign-zt-distroless-cloud/main.tex` |
@@ -340,4 +343,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 335 papers
+**Total**: 338 papers

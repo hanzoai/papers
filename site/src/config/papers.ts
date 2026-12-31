@@ -109,6 +109,7 @@ export interface PaperConfig {
 }
 
 export const FEATURED_PAPER_IDS: ReadonlySet<string> = new Set([
+  'hanzo-native-stack-bench',
   'hanzo-zap-fabric-case-study',
   'zen8-open-intelligence-network',
   'zen-seven-generations-retrospective',
@@ -200,6 +201,28 @@ export const siteConfig: SiteConfig = {
     // =========================================================================
     // Flagship Empirical HIP Papers (Wave 3)
     // =========================================================================
+    {
+      id: 'hanzo-native-stack-bench',
+      title: 'Vertically Integrated Post-Quantum Cloud Infrastructure vs. Composed Open-Source Stacks',
+      subtitle: 'Live Cluster Footprint, Pure-PQ Binary ZAP Transport, and CLI Startup Benchmarks',
+      abstract: 'Modern AI and blockchain clouds typically compose ten or more independent open-source subsystems spanning six language runtimes, compounding memory overhead, interpreter startup latency, and per-hop serialization costs when NIST post-quantum cryptography is enabled. We evaluate a vertically integrated Go and Rust production stack spanning Hanzo, Lux, and Zoo infrastructure that consolidates 26 control-plane applications into one binary, runs internal RPC over zero-copy binary ZAP secured by FIPS 203 ML-KEM and FIPS 204 ML-DSA-65, and exposes operator workflows through a single 59.02 MiB static Rust CLI. In production across three high-availability nodes, the Kubernetes working set measures 20.54 GiB across 52 pods (10.95 GiB declared application requests; 32.07 GiB full host-plus-daemon RSS), compared with 140-252 GiB of documented upstream baselines for a six-runtime reference deployment. On the same workstation, the static Rust CLI starts in 11.28 ms median versus 40.41-527.60 ms for reference CLIs and interpreter floors. On steady-state RPCs, post-quantum ZAP sustains 1.39x-2.40x higher 256 B throughput than classical RSA-2048 HTTP/1.1+JSON, reaches 84.7 MiB/s versus 6.8 MiB/s on live encrypted in-cluster 64 KiB S3 reads, signs OIDC JWTs 3.69x faster with ML-DSA-65 than RS256, and amortizes cold 13.0-21.6 KiB handshakes within 36-105 persistent RPCs. We also analyze four production failure modes and regressions: circular self-hosted OCI registry rollouts, PostgreSQL WAL replica catch-up, shared-heap blast radius, and post-quantum token and buffer overheads.',
+      pillar: 'cloud-systems',
+      hips: ['HIP-0106'],
+      series: 'Flagship Empirical',
+      pages: 12,
+      pdfUrl: '/pdfs/hanzo-native-stack-bench.pdf',
+      latexUrl: 'https://git.hanzo.ai/hanzoai/papers/src/branch/main/native-stack-vs-oss/hanzo-native-stack-bench.tex',
+      githubUrl: 'https://git.hanzo.ai/hanzoai/papers',
+      date: '2026-12-31',
+      authors: ['Antje Worring', 'Zach Kelling', 'Hanzo AI Research'],
+      tags: ['Post-Quantum', 'ZAP', 'ML-KEM', 'ML-DSA-65', 'Vertical Integration', 'Benchmarks', 'CLI', 'Kubernetes'],
+      featured: true,
+      relatedLinks: [
+        { label: 'Hanzo Cloud Network Bench', url: '/hanzo-cloud-network-bench' },
+        { label: 'Zero-Copy Pure-PQ ZAP Case Study', url: '/hanzo-zap-fabric-case-study' },
+        { label: 'Vertical Composition', url: '/vertical-composition' },
+      ],
+    },
     {
       id: 'hanzo-zap-fabric-case-study',
       title: 'Zero-Copy Pure-PQ ZAP: Eliminating gRPC, ttrpc, and Serialization Tax Across a Production Cloud, MicroVM Runtime, and Quasar Consensus Fleet',

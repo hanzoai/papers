@@ -173,8 +173,12 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `mechanism` | `mechanism/mechanism.tex` |
 | `mugen-bounded-evolution` | `mugen-bounded-evolution/mugen-bounded-evolution.tex` |
 | `native-object-store-vfs` | `native-object-store-vfs.tex` |
+| `hanzo-native-stack-bench-arxiv` | `native-stack-vs-oss/arxiv/hanzo-native-stack-bench-arxiv.tex` |
+| `hanzo-native-stack-bench` | `native-stack-vs-oss/hanzo-native-stack-bench.tex` |
 | `nio-policy-guard` | `nio-policy-guard/nio-policy-guard.tex` |
 | `ntt-transform` | `ntt-transform/ntt-transform.tex` |
+| `hanzo-perpetual-tokenomics-review` | `perpetual-tokenomics/hanzo-perpetual-tokenomics-review.tex` |
+| `hanzo-perpetual-tokenomics` | `perpetual-tokenomics/hanzo-perpetual-tokenomics.tex` |
 | `pq-native-zap` | `pq-native-zap/main.tex` |
 | `proof-of-inference-emission` | `proofs/proof-of-inference-emission/proof-of-inference-emission.tex` |
 | `proof-of-inference-soundness` | `proofs/proof-of-inference-soundness/proof-of-inference-soundness.tex` |
@@ -258,6 +262,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen-reward-modeling` | `zen/zen-reward-modeling.tex` |
 | `zen-safety-evaluation` | `zen/zen-safety-evaluation.tex` |
 | `zen-scribe_whitepaper` | `zen/zen-scribe_whitepaper.tex` |
+| `zen-seven-generations-retrospective` | `zen/zen-seven-generations-retrospective.tex` |
 | `zen-synthetic-data` | `zen/zen-synthetic-data.tex` |
 | `zen-technical-paper` | `zen/zen-technical-paper.tex` |
 | `zen-training-methodology` | `zen/zen-training-methodology.tex` |
@@ -291,9 +296,17 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen6_whitepaper` | `zen/zen6_whitepaper.tex` |
 | `zen7_whitepaper` | `zen/zen7_whitepaper.tex` |
 | `zenlm-gspo` | `zen/zenlm-gspo/zenlm-gspo.tex` |
+| `zen1-foundation` | `zen1-foundation/zen1-foundation.tex` |
+| `zen2-specialization` | `zen2-specialization/zen2-specialization.tex` |
+| `zen3-multimodal-omni` | `zen3-multimodal-omni/zen3-multimodal-omni.tex` |
+| `zen4-frontier-reasoning` | `zen4-frontier-reasoning/zen4-frontier-reasoning.tex` |
+| `zen5-agentic-coding` | `zen5-agentic-coding/zen5-agentic-coding.tex` |
+| `zen6-hybrid-gdn-ternary` | `zen6-hybrid-gdn-ternary/zen6-hybrid-gdn-ternary.tex` |
 | `zen6-ternary-qat` | `zen6-ternary-qat/zen6-ternary-qat.tex` |
+| `zen7-technical-report` | `zen7-technical-report/zen7-technical-report.tex` |
+| `zen8-adaptive-intelligence` | `zen8-adaptive-intelligence/zen8-adaptive-intelligence.tex` |
 | `zen8-neural-moe_whitepaper` | `zen8-neural-moe/zen8-neural-moe_whitepaper.tex` |
 | `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 291 papers
+**Total**: 304 papers

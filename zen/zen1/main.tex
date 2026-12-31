@@ -1,0 +1,700 @@
+\documentclass[11pt]{article}
+\usepackage{../../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xcolor}
+\usepackage{xurl}
+\usepackage{listings}
+\input{../../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\emergencystretch=2em
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+\definecolor{hzamber}{rgb}{0.72,0.45,0.08}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\newcommand{\code}[1]{\nolinkurl{#1}}
+
+\title{Zen 1 Technical Report: Inaugural 7B Dense Architecture and Model Card}
+\author{Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \textit{Hanzo AI, Inc. $\cdot$ Zoo Labs Foundation} \\
+    San Francisco, CA \\
+    \texttt{https://hanzo.ai} \quad \texttt{https://zenlm.io}}
+\date{HIP-0039 Lineage \quad Generation~1}
+
+\begin{document}
+
+\hanzocoverpage
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  We present the technical report and canonical model card for \textbf{Zen~1}
+  (\code{zenlm/zen1}), the inaugural generation of the Zen open-weight
+  generative model family published by Zoo Labs Foundation (501(c)(3)) in
+  partnership with Hanzo AI, Inc.\ under the Apache-2.0 license. Zen~1
+  establishes the dense 7B decoder-only transformer baseline for the
+  eight-generation Zen lineage (Zen~1 through Zen~8), descending from the
+  Apache-2.0 Qwen2 dense foundation architecture with 32 transformer layers,
+  4{,}096 hidden dimension, 11{,}008 SwiGLU feed-forward width, 32:8
+  Grouped-Query Attention (GQA), RMSNorm pre-normalization, a 151{,}936-token
+  byte-level BPE vocabulary, and Rotary Position Embeddings (RoPE,
+  $\theta = 1{,}000{,}000$) supporting a 32{,}768-token context window. We
+  document the mathematical formulation of the architecture, the
+  3-trillion-token multilingual pretraining and two-stage supervised fine-tuning
+  plus Proximal Policy Optimization (PPO) post-training pipeline recorded in the
+  inaugural Zen whitepaper series, and pure-Rust deployment via
+  \code{hanzo-engine} (HIP-0043). Under the HIP-0311 scientific honesty
+  standard, we strictly separate cryptographically attested \code{weight_only}
+  evaluations signed with NIST FIPS~204 \code{ML-DSA-65} from historical 2025
+  benchmark records: on the 179-item, 25-family Blind SEI~v1.0 panel,
+  \code{zenlm/zen1} establishes the generational baseline at
+  \textbf{9.00/100} (Engineering Design 5.00/20, Numerical Science 4.00/20, and
+  0.00/20 on Mathematics, Physical Science, and Software Systems), alongside
+  verified OpenBench checks of 16/20 on GSM8K and 16/20 on HumanEval. These
+  zero-score reasoning ceilings directly exposed the architectural bottlenecks
+  that motivated domain specialization in Zen~2 and switchable thinking in Zen~3.
+  \end{abstract}
+  \vspace{1.2em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Every generation in the Zen open-weight model family exists to resolve the
+concrete bottleneck exposed by the generation before it~\cite{hip0039}.
+\textbf{Zen~1} (\code{zenlm/zen1}) is the starting point of that lineage: a
+compact, Apache-2.0 licensed, 7B-class dense instruction-following language model
+built to make general-purpose natural language generation locally deployable,
+auditable, and economically viable without proprietary API lock-in.
+
+When the Zen initiative was established jointly by Hanzo AI, Inc.\ and Zoo Labs
+Foundation, frontier language capabilities were concentrated in closed hosted
+endpoints and dense 70B--405B server checkpoints that required multi-GPU
+datacenter infrastructure. Deploying reliable instruction-following assistants on
+a single workstation GPU or unified-memory laptop demanded a disciplined 7B dense
+architecture pairing four well-validated transformer primitives: Grouped-Query
+Attention (GQA)~\cite{ainslie2023gqa} for KV-cache compression, SwiGLU gated
+feed-forward layers~\cite{shazeer2020glu}, Root Mean Square Layer Normalization
+(RMSNorm)~\cite{zhang2019rmsnorm}, and extended-base Rotary Position Embeddings
+(RoPE)~\cite{su2021rope}.
+
+This report consolidates the canonical specification, provenance record,
+evaluation receipts, deployment profile, and formal model
+card~\cite{mitchell2019modelcards} for Zen~1. We make four contributions:
+\begin{enumerate}
+  \item \textbf{Canonical Lineage Grounding (\S\ref{sec:arch}):} We document
+        the exact dense transformer architecture of Zen~1 (7.2B parameters,
+        32 layers, 32:8 GQA, 32K context) and its Apache-2.0 upstream foundation
+        lineage (Qwen2~\cite{yang2024qwen2}) in full compliance with
+        HIP-0039~\cite{hip0039}.
+  \item \textbf{Training and Alignment Record (\S\ref{sec:training}):} We
+        summarize the 3T-token multilingual corpus, 5M-pair supervised
+        fine-tuning (SFT), and 800K-pair PPO reinforcement learning from human
+        feedback (RLHF) methodology documented in the inaugural Zen technical
+        report.
+  \item \textbf{HIP-0311 Attested Baseline (\S\ref{sec:eval}):} We distinguish
+        cryptographically attested \code{weight_only} Blind SEI~v1.0
+        evaluations (NIST FIPS~204 \code{ML-DSA-65}~\cite{nist2024mldsa},
+        composite 9.00/100) and verified OpenBench probes from historical 2025
+        self-reported whitepaper evaluations, documenting both transparently
+        with exact provenance.
+  \item \textbf{Pure-Rust Serving \& Model Card (\S\ref{sec:deploy}--\S\ref{sec:card}):}
+        We specify deterministic local and server deployment using
+        \code{hanzo-engine} (HIP-0043~\cite{hip0043}) and provide the
+        canonical Hugging Face model card for \code{zenlm/zen1}.
+\end{enumerate}
+
+\section{Open-Weight Lineage and HIP-0039 Governance}
+\label{sec:lineage}
+
+Under HIP-0039~\cite{hip0039}, every open-weight release in the canonical
+\code{zenlm} Hugging Face organization adheres to a six-point release contract:
+(1)~explicit upstream \code{base_model} and \code{license} declaration,
+(2)~bundled \code{LICENSE} and \code{NOTICE} files preserving upstream
+attribution under Apache-2.0 \S4(a), (3)~a documented open-weight foundation
+chain, (4)~transparent disclosure of what changed relative to upstream,
+(5)~authoritative precedence of \code{config.json} over prose cards, and
+(6)~receipt-backed evaluation numbers.
+
+Within the eight-generation Zen chronology (Zen~1 through Zen~8), Zen~1 occupies
+the foundational \emph{Language} tier:
+\begin{itemize}
+  \item \textbf{Canonical Repository:} \url{https://huggingface.co/zenlm/zen1}
+  \item \textbf{Core Role:} Inaugural 7B dense general-purpose instruction model
+        (standard generation mode; no switchable thinking tokens).
+  \item \textbf{Upstream Open Foundation:} Apache-2.0 Qwen2 dense transformer
+        lineage~\cite{yang2024qwen2}.
+  \item \textbf{Artifact Separation:} Per HIP-0039 \S2.3, open-weight
+        repositories under \code{zenlm/*} are distinct artifacts from hosted
+        API SKUs on \code{api.hanzo.ai/v1/models}. Zen~1 is distributed as an
+        archival open-weight checkpoint for reproducibility, longitudinal
+        benchmarking, and lightweight local inference.
+\end{itemize}
+
+\section{Model Architecture}
+\label{sec:arch}
+
+Zen~1 is a dense decoder-only transformer~\cite{vaswani2017attention} operating
+in standard autoregressive mode. Table~\ref{tab:zen1-arch} lists the complete
+architectural hyperparameters from the inaugural Zen 7B technical specification,
+and Figure~\ref{fig:zen1-arch} depicts the layer topology.
+
+\begin{table}[t]
+\centering
+\caption{Zen~1 (7B Dense) architectural hyperparameters.}
+\label{tab:zen1-arch}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}lX@{}}
+\toprule
+\textbf{Hyperparameter} & \textbf{Value} \\
+\midrule
+Total / Active Params & 7.2B / 7.2B (100\% dense) \\
+Transformer Layers ($L$) & 32 \\
+Hidden Dim ($d_{\text{model}}$) & 4{,}096 \\
+Query Heads ($n_q$) & 32 \\
+Key-Value Heads ($n_{\text{kv}}$) & 8 (4:1 GQA ratio) \\
+Head Dimension ($d_k$) & 128 \\
+FFN Intermediate ($d_{\text{ff}}$) & 11{,}008 (SwiGLU) \\
+Vocabulary Size ($|V|$) & 151{,}936 (byte-level BPE) \\
+Context Length ($S_{\max}$) & 32{,}768 tokens \\
+Positional Encoding & RoPE ($\theta = 1{,}000{,}000$) \\
+Activation / Norm & SiLU (SwiGLU) / RMSNorm \\
+Tied Embeddings & No \\
+Thinking Mode Switch & None (standard mode) \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4mm and 5.5mm,
+  block/.style={draw, rounded corners=2pt, align=center, minimum height=7mm, inner xsep=4pt, inner ysep=3pt},
+  io/.style={block, fill=hzblue!10, draw=hzblue!70, text width=23mm},
+  op/.style={block, fill=hzslate!8, draw=hzslate!65, text width=21mm},
+  attn/.style={block, fill=hzgreen!10, draw=hzgreen!70, text width=30mm},
+  ffn/.style={block, fill=hzamber!12, draw=hzamber!75, text width=30mm},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.5pt}
+]
+
+\node[io] (tok) {\textbf{Input Tokens}\\Byte-Level BPE\\$|V|=151{,}936$};
+\node[op, right=of tok, text width=23mm] (emb) {\textbf{Token Embed}\\$W_e \in \mathbb{R}^{|V|\times 4096}$\\untied};
+
+\node[op, right=8mm of emb, text width=18mm] (norm1) {\textbf{RMSNorm}\\pre-norm};
+\node[attn, right=of norm1] (gqa) {\textbf{32:8 GQA + RoPE}\\$n_q{=}32,\,n_{\text{kv}}{=}8,\,d_k{=}128$\\$\theta{=}10^6$, 32K ctx};
+\node[op, right=of gqa, text width=18mm] (norm2) {\textbf{RMSNorm}\\pre-norm};
+\node[ffn, right=of norm2] (swiglu) {\textbf{SwiGLU FFN}\\$4096 \rightarrow 11008 \rightarrow 4096$\\SiLU gate $\odot$ up};
+
+\node[op, below=8mm of swiglu, text width=30mm] (fnorm) {\textbf{Final RMSNorm}\\$\mathbb{R}^{4096}$};
+\node[io, left=of fnorm, text width=31mm] (head) {\textbf{LM Head}\\$W_{\text{out}} \in \mathbb{R}^{4096 \times |V|}$\\logits / next token};
+
+\draw[arr] (tok) -- (emb);
+\draw[arr] (emb) -- (norm1);
+\draw[arr] (norm1) -- (gqa);
+\draw[arr] (gqa) -- (norm2);
+\draw[arr] (norm2) -- (swiglu);
+\draw[arr] (swiglu.south) -- (fnorm.north);
+\draw[arr] (fnorm.west) -- (head.east);
+
+% Residual arcs inside the repeated layer
+\draw[arr, dashed, hzblue!75] ([xshift=-2mm]norm1.west) |- ([yshift=4.5mm]gqa.north) -| ([xshift=-1.5mm]norm2.west);
+\draw[arr, dashed, hzblue!75] ([xshift=-1.5mm]norm2.west) |- ([yshift=4.5mm]swiglu.north) -| ([xshift=3mm]swiglu.east) -- ([xshift=3mm,yshift=-3.5mm]swiglu.south east) -- ([yshift=-3.5mm]swiglu.south);
+
+\begin{scope}[on background layer]
+  \node[draw=hzslate!55, dashed, rounded corners=3pt,
+        fit=(norm1)(gqa)(norm2)(swiglu),
+        inner xsep=7pt, inner ysep=10pt, yshift=2mm, fill=hzslate!3] (layerbox) {};
+\end{scope}
+\node[hzslate!80, anchor=south east, font=\scriptsize\bfseries]
+  at ([xshift=-2pt,yshift=1pt]layerbox.north east) {$\times 32$ Dense Decoder Blocks (Residual Stream $d=4{,}096$)};
+
+\end{tikzpicture}}
+\caption{Zen~1 (7.2B dense) decoder-only transformer architecture. Each of the 32
+blocks applies RMSNorm pre-normalization, 32:8 Grouped-Query Attention with
+extended-base RoPE ($\theta=10^6$) for 32K context, and a SwiGLU gated
+feed-forward network ($d_{\text{ff}}=11{,}008$), using untied input and output
+embeddings over a 151{,}936-token byte-level BPE vocabulary.}
+\label{fig:zen1-arch}
+\end{figure*}
+
+\subsection{Grouped-Query Attention and KV-Cache Scaling}
+
+At 7B scale, autoregressive decoding is memory-bandwidth bound, and long-context
+concurrency is limited by KV-cache VRAM consumption. Zen~1 adopts Grouped-Query
+Attention (GQA)~\cite{ainslie2023gqa} with $n_q = 32$ query heads partitioned into
+$n_{\text{kv}} = 8$ key-value groups (4 query heads per KV group, $d_k = 128$):
+\begin{equation}
+  \mathrm{Attn}(Q, K, V) = \mathrm{softmax}\!\left(\frac{Q K^{\top}}{\sqrt{d_k}} + M_{\text{causal}}\right) V
+  \label{eq:attn}
+\end{equation}
+where $M_{\text{causal}}$ enforces autoregressive masking. Relative to standard
+multi-head attention ($n_{\text{kv}} = 32$), 4:1 GQA reduces KV-cache memory by
+exactly $4\times$. For a sequence of length $S$ stored at precision $b$ bytes per
+element (e.g.\ $b=2$ for BF16/FP16), total KV-cache memory is:
+\begin{equation}
+  M_{\text{KV}}(S) = 2 \cdot L \cdot n_{\text{kv}} \cdot d_k \cdot S \cdot b
+  \label{eq:kv}
+\end{equation}
+Evaluating Eq.~\eqref{eq:kv} for Zen~1 ($L=32$, $n_{\text{kv}}=8$, $d_k=128$,
+$b=2$) yields $131{,}072$ bytes ($128\text{ KiB}$) per token, or exactly
+$4.0\text{ GiB}$ at the full 32{,}768-token context limit (versus $16.0\text{ GiB}$
+for MHA). This reduction allows a 32K-context BF16 deployment to fit comfortably
+inside a single 24\,GB workstation GPU alongside the 14.4\,GB model weights.
+
+\subsection{Extended-Base RoPE, RMSNorm, and SwiGLU}
+
+Positional information is injected via Rotary Position Embeddings
+(RoPE)~\cite{su2021rope}, rotating paired query and key coordinates at token
+index $m$ by angle $m \theta_j$ where $\theta_j = \theta^{-2j/d_k}$:
+\begin{equation}
+  \tilde{q}_m = q_m e^{i m \theta}, \qquad \tilde{k}_n = k_n e^{i n \theta}
+  \label{eq:rope}
+\end{equation}
+Extending the base frequency from the classical $10{,}000$ to
+$\theta = 1{,}000{,}000$ decreases rotation angular velocity across low-frequency
+channels, preserving relative positional discrimination across the 32{,}768-token
+training window without requiring dynamic interpolation at inference time.
+
+Pre-normalization uses RMSNorm~\cite{zhang2019rmsnorm}:
+\begin{equation}
+  \mathrm{RMSNorm}(x) = \frac{x}{\sqrt{\frac{1}{d}\sum_{j=1}^{d} x_j^2 + \varepsilon}} \odot \gamma
+  \label{eq:rmsnorm}
+\end{equation}
+avoiding mean-centering statistics and improving numerical stability under BF16
+mixed-precision training and 4-bit post-training quantization. Each feed-forward
+sublayer implements SwiGLU~\cite{shazeer2020glu}:
+\begin{equation}
+  \mathrm{FFN}(x) = \left(\mathrm{SiLU}(x W_{\text{gate}}) \odot x W_{\text{up}}\right) W_{\text{down}}
+  \label{eq:swiglu}
+\end{equation}
+with $d_{\text{ff}} = 11{,}008$ (a multiple of 64 for tensor-core alignment,
+maintaining an expansion factor of $2.69\times$ over $d_{\text{model}}=4{,}096$).
+
+\subsection{Byte-Level BPE Vocabulary}
+
+Zen~1 uses a 151{,}936-token byte-level BPE vocabulary covering 100+ languages,
+technical notation, and source code with dedicated special tokens delimiting
+system, user, and assistant turns. Input and output embedding matrices are untied
+($W_e \neq W_{\text{out}}^{\top}$), dedicating $\approx 1.24\text{B}$ parameters
+to lexical input/output representations to preserve multilingual fidelity across
+non-Latin scripts.
+
+\section{Training and Alignment}
+\label{sec:training}
+
+This section documents the training, supervised fine-tuning, and preference
+alignment pipeline established in the inaugural Zen 7B whitepaper
+specification, illustrated end-to-end in Figure~\ref{fig:zen1-pipeline}.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=3.5mm,
+  stage/.style={draw, rounded corners=2pt, align=center, minimum height=6.5mm, inner xsep=4pt, text width=68mm},
+  s1/.style={stage, fill=hzblue!10, draw=hzblue!70},
+  s2/.style={stage, fill=hzslate!8, draw=hzslate!65},
+  s3/.style={stage, fill=hzamber!12, draw=hzamber!75},
+  s4/.style={stage, fill=hzgreen!12, draw=hzgreen!70},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.5pt}
+]
+\node[s1] (p1) {\textbf{Stage 1: Multilingual Pretraining (3T Tokens)}\\100+ languages, MinHash LSH dedup, BF16, 5\% high-quality cooldown};
+\node[s2, below=of p1] (p2) {\textbf{Stage 2: Multi-Turn SFT (5M Pairs)}\\8K sequence packing, assistant-only loss masking, 3 epochs, LR $2{\times}10^{-5}$};
+\node[s3, below=of p2] (p3) {\textbf{Stage 3: PPO RLHF (800K Preference Pairs)}\\Scalar reward model, clipping $\epsilon{=}0.2$, KL anchor $\beta{=}0.05$};
+\node[s4, below=of p3] (p4) {\textbf{Stage 4: Apache-2.0 Packaging \& HIP-0311 Audit}\\MLX 4-bit / GGUF / SafeTensors $\rightarrow$ \texttt{zenlm/zen1} $\rightarrow$ ML-DSA-65 SEI Receipt};
+
+\draw[arr] (p1) -- (p2);
+\draw[arr] (p2) -- (p3);
+\draw[arr] (p3) -- (p4);
+\end{tikzpicture}}
+\caption{Zen~1 training, alignment, packaging, and cryptographic audit pipeline.
+Each released open-weight checkpoint under \code{zenlm/zen1} is verified on
+the \code{weight_only} Blind SEI~v1.0 panel before publication.}
+\label{fig:zen1-pipeline}
+\end{figure}
+
+\subsection{Pretraining Corpus and Filtering}
+
+The inaugural Zen 7B specification records a 3-trillion-token multilingual corpus
+distributed across six primary domains (Table~\ref{tab:zen1-data}). Quality
+filtering chains language identification, MinHash LSH
+deduplication~\cite{broder1997minwise}, n-gram perplexity thresholding,
+classifier-based toxicity filtering, and syntax/compilation checks on
+source-code subsets.
+
+\begin{table}[t]
+\centering
+\caption{Inaugural Zen 7B pretraining corpus composition (3.0T tokens total).}
+\label{tab:zen1-data}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}Xrr@{}}
+\toprule
+\textbf{Domain} & \textbf{Tokens (B)} & \textbf{Share} \\
+\midrule
+Filtered Web Text & 1{,}800 & 60.0\% \\
+Books and Long-Form Prose & 450 & 15.0\% \\
+Source Code & 300 & 10.0\% \\
+Multilingual Web & 240 & 8.0\% \\
+Scientific Literature & 150 & 5.0\% \\
+Mathematics and STEM & 60 & 2.0\% \\
+\midrule
+\textbf{Total} & \textbf{3{,}000} & \textbf{100.0\%} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Pretraining uses AdamW~\cite{loshchilov2019adamw} ($\text{weight decay}=0.1$,
+gradient clipping $1.0$, peak learning rate $3 \times 10^{-4}$ with 2{,}000-step
+warmup and cosine decay to $3 \times 10^{-5}$, 4M-token dynamically packed
+batches in BF16) with a two-stage cooldown in which the final 5\% of tokens are
+drawn exclusively from curated high-signal sources.
+
+\subsection{SFT and PPO Preference Alignment}
+
+Post-training proceeds in two stages following the InstructGPT
+paradigm~\cite{ouyang2022instructgpt}:
+\begin{enumerate}
+  \item \textbf{Supervised Fine-Tuning (SFT):} 5M instruction-response pairs
+        spanning general QA, multi-turn dialogue, summarization, code
+        generation, step-by-step arithmetic, and 40 high-resource languages,
+        trained for 3 epochs at learning rate $2 \times 10^{-5}$ with 8K-token
+        packing and assistant-turn loss masking.
+  \item \textbf{Reinforcement Learning from Human Feedback (RLHF):} Proximal
+        Policy Optimization (PPO)~\cite{schulman2017ppo} against a 7B scalar
+        reward model trained on 800K human preference comparisons:
+        \begin{align}
+          \mathcal{L}_{\text{PPO}}(\theta) &= \mathbb{E}_t\!\Big[\min\!\big(r_t(\theta)\hat{A}_t, \nonumber \\
+          &\qquad \mathrm{clip}(r_t(\theta),1{-}\epsilon,1{+}\epsilon)\hat{A}_t\big)\Big] \nonumber \\
+          &\quad - \beta \, D_{\mathrm{KL}}(\pi_\theta \,\|\, \pi_{\text{ref}})
+          \label{eq:ppo}
+        \end{align}
+        with $\epsilon = 0.2$ and KL penalty $\beta = 0.05$ to prevent policy
+        collapse away from the SFT reference distribution.
+\end{enumerate}
+
+Notably, Zen~1 did \emph{not} include verifiable-reward reinforcement learning
+(RLVR) or dedicated long-horizon reasoning traces; those advances entered in
+Zen~2 and Zen~3, directly explaining the evaluation profile analyzed next.
+
+\section{Evaluation and Cryptographic Receipts}
+\label{sec:eval}
+
+Under HIP-0311~\cite{hip0311}, we enforce strict separation between
+(a)~cryptographically signed \code{weight_only} evaluations executed on the
+exact published \code{zenlm/zen1} checkpoint and (b)~historical self-reported
+2025 whitepaper evaluations.
+
+\subsection{HIP-0311 Signed Blind SEI v1.0 Baseline}
+
+The \textbf{Blind Science \& Engineering Index (SEI~v1.0)} evaluates frozen
+standalone weights unaided on the first response across 179 items spanning 25
+problem families and 5 balanced 20-point domains (100 points maximum) under
+strictly controlled settings: \code{track=weight_only}, \code{HMEM=OFF},
+\code{PLE-Bank=OFF}, \code{TTT=OFF}, \code{tools=OFF}, \code{T=0.0},
+\code{enable_thinking=false}, and \code{no_dflash=true}.
+
+All runs have \code{broken_grader_count=0} and are attested inside the Zen
+lineage ledger (SHA-256 \code{4fb270ffe3b0a957}) signed with NIST FIPS~204
+\code{ML-DSA-65}~\cite{nist2024mldsa} (public key ID \code{efb94deeb2a57b85},
+verified 2026-12-25). Table~\ref{tab:zen1-sei} and Figure~\ref{fig:zen1-sei}
+report the attested results for \code{zenlm/zen1}.
+
+\begin{table}[t]
+\centering
+\caption{Cryptographically attested HIP-0311 evaluation receipts for
+\code{zenlm/zen1} (MLX 4-bit, digest \code{8fa0c0cf3dee}, receipt SHA-256
+\code{021b0434f0928b8a}).}
+\label{tab:zen1-sei}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\columnwidth}{@{}Xrr@{}}
+\toprule
+\textbf{Evaluation Suite / Domain} & \textbf{Score} & \textbf{Scale} \\
+\midrule
+\textbf{Blind SEI v1.0 Composite} & \textbf{9.00} & \textbf{100.00} \\
+\quad Engineering Design & 5.00 & 20.00 \\
+\quad Numerical Science & 4.00 & 20.00 \\
+\quad Mathematics & 0.00 & 20.00 \\
+\quad Physical Science & 0.00 & 20.00 \\
+\quad Software Systems & 0.00 & 20.00 \\
+\midrule
+OpenBench GSM8K ($n{=}20$) & 16 / 20 & 80.0\% \\
+OpenBench HumanEval ($n{=}20$) & 16 / 20 & 80.0\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize]
+  \draw[hzslate!40, line width=0.4pt] (0,0) -- (5.2,0);
+  \foreach \x/\lbl in {0/0, 1.3/5, 2.6/10, 3.9/15, 5.2/20} {
+    \draw[hzslate!25, dashed] (\x,0) -- (\x,3.1);
+    \node[below, hzslate!80] at (\x,0) {\lbl};
+  }
+  \node[below, hzslate!90] at (2.6,-0.45) {Domain Score (out of 20.00 points)};
+
+  \fill[hzblue!75] (0,2.50) rectangle (1.30,2.90);
+  \node[left, anchor=east] at (-0.1,2.70) {Eng.\ Design};
+  \node[right, hzblue!90] at (1.35,2.70) {\textbf{5.00}};
+
+  \fill[hzgreen!75] (0,1.90) rectangle (1.04,2.30);
+  \node[left, anchor=east] at (-0.1,2.10) {Num.\ Science};
+  \node[right, hzgreen!90] at (1.09,2.10) {\textbf{4.00}};
+
+  \fill[hzred!70] (0,1.30) rectangle (0.06,1.70);
+  \node[left, anchor=east] at (-0.1,1.50) {Mathematics};
+  \node[right, hzred!90] at (0.12,1.50) {\textbf{0.00}};
+
+  \fill[hzred!70] (0,0.70) rectangle (0.06,1.10);
+  \node[left, anchor=east] at (-0.1,0.90) {Phys.\ Science};
+  \node[right, hzred!90] at (0.12,0.90) {\textbf{0.00}};
+
+  \fill[hzred!70] (0,0.10) rectangle (0.06,0.50);
+  \node[left, anchor=east] at (-0.1,0.30) {Software Sys.};
+  \node[right, hzred!90] at (0.12,0.30) {\textbf{0.00}};
+\end{tikzpicture}}
+\caption{Blind SEI~v1.0 per-domain breakdown for \code{zenlm/zen1}
+(composite \textbf{9.00/100}, \code{weight_only}, $T=0.0$). While Zen~1
+handles standard short-horizon benchmarks (16/20 OpenBench GSM8K and HumanEval),
+its zero scores on blind multi-step Mathematics, Physical Science, and Software
+Systems quantified the exact reasoning deficit addressed by Zen~2 and Zen~3.}
+\label{fig:zen1-sei}
+\end{figure}
+
+The contrast between Zen~1's strong performance on standard short-horizon checks
+(16/20 on both GSM8K and HumanEval) and its 9.00/100 Blind SEI~v1.0 score is
+scientifically instructive. On closed-book, blind multi-step derivations without
+internal chain-of-thought deliberation, a standard-mode 7B dense model succeeds on
+structured engineering specification items (5.00/20) and routine numerical
+calculations (4.00/20), but fails to close formal mathematical proofs,
+multi-equation physics derivations, and multi-file software systems tasks.
+
+\subsection{Historical 2025 Whitepaper Evaluation Record}
+
+For completeness and archival continuity, Table~\ref{tab:zen1-hist} preserves the
+standard benchmark and RULER long-context~\cite{hsieh2024ruler} evaluations
+reported in the January~2025 Zen 7B whitepaper. Per HIP-0039 \S3.6 and HIP-0311,
+these historical figures predate the cryptographically signed \code{ML-DSA-65}
+ledger and are reported strictly as legacy reference measurements rather than
+signed receipts.
+
+\begin{table*}[t]
+\centering
+\caption{Historical January~2025 Zen 7B whitepaper evaluation record (archival
+reference; predates HIP-0311 cryptographically signed receipts).}
+\label{tab:zen1-hist}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llllll@{}}
+\toprule
+\textbf{Category} & \textbf{Benchmark / Setting} & \textbf{Reported} & \textbf{Category} & \textbf{Benchmark / Setting} & \textbf{Reported} \\
+\midrule
+General & MMLU (5-shot) & 72.3\% & Long Context~\cite{hsieh2024ruler} & RULER 4K / 8K & 94.1 / 91.7 \\
+Commonsense & HellaSwag (0-shot) & 85.4\% & Long Context~\cite{hsieh2024ruler} & RULER 16K / 32K & 88.3 / 83.2 \\
+Commonsense & ARC-Challenge (0-shot) & 59.4\% & Multilingual & MMLU EN / ZH / FR & 72.3 / 70.8 / 69.1 \\
+Commonsense & WinoGrande (0-shot) & 74.1\% & Multilingual & MMLU DE / AR & 68.4 / 63.7 \\
+Math \& Code & GSM8K (8-shot, CoT) & 78.9\% & Alignment & IFEval~\cite{zhou2023ifeval} (prompt / instr.) & 72.8\% / 80.3\% \\
+Math \& Code & HumanEval / MBPP & 71.2\% / 64.8\% & Safety & TruthfulQA~\cite{lin2022truthfulqa} (truthful) & 58.4\% \\
+QA & TriviaQA (1-shot) / NQ & 68.3\% / 31.4\% & Safety & AdvBench Harmful Refusal & 94.3\% \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+\section{Pure-Rust Inference and Deployment}
+\label{sec:deploy}
+
+All Hanzo production inference runs on \textbf{Hanzo Engine}
+(\code{hanzo-engine}, HIP-0043~\cite{hip0043}), a pure-Rust runtime built on
+Candle that eliminates Python GIL scheduling overhead, garbage-collection VRAM
+spikes, and multi-second cold starts. For 7B dense models such as Zen~1,
+\code{hanzo-engine} combines PagedAttention~\cite{kwon2023pagedattention}
+(16-token blocks with copy-on-write system-prompt prefix sharing),
+FlashAttention~\cite{dao2022flashattention}, continuous batching, and in-situ
+quantization (ISQ) inside a single static binary across CUDA, Metal, and CPU
+targets.
+
+\begin{table*}[t]
+\centering
+\caption{Zen~1 (7B Dense) memory footprint and deployment profiles across
+supported precision formats (HIP-0043 and January~2025 single-A100-80GB reference).}
+\label{tab:zen1-deploy}
+\footnotesize
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lcccc@{}}
+\toprule
+\textbf{Format / Backend} & \textbf{Weight Mem.} & \textbf{32K KV (BF16)} & \textbf{Reference Throughput} & \textbf{Target Hardware} \\
+\midrule
+SafeTensors (BF16) & 14.8 GB & 4.0 GiB & 87 tok/s (b=1) / 2{,}840 (b=32) & 1$\times$ 24--80 GB GPU \\
+GGUF Q8\_0 / ISQ-INT8 & $\sim$7.7 GB & 4.0 GiB & 118 tok/s (b=1) / 3{,}200 (b=32) & 16 GB GPU / Unified \\
+GGUF Q4\_K\_M / INT4 & 4.6 GB & 4.0 GiB & 156 tok/s (b=1) / 4{,}910 (b=32) & 8--12 GB Consumer GPU \\
+MLX 4-bit (\code{zenlm/zen1}) & $\sim$4.3 GB & 4.0 GiB & Native Metal unified memory & Apple Silicon (16 GB+) \\
+\bottomrule
+\end{tabular}}
+\end{table*}
+
+Table~\ref{tab:zen1-deploy} summarizes the memory footprint across precisions.
+In the January~2025 single-A100-80GB measurement, BF16 sustained 87~tok/s at
+batch size 1 (P50 TTFT 42\,ms on 1K prompts), while INT4 achieved 156~tok/s at
+batch 1 (P50 TTFT 24\,ms). In HIP-0043 single-GPU INT8 ISQ benchmarks on
+A100-80GB, a 7B dense Zen checkpoint achieves 12\,ms TTFT, 118~tok/s
+single-stream, 3{,}200~tok/s at batch~32, and up to 512 concurrent sequences.
+
+\begin{lstlisting}[language=YAML, float=t, caption={Minimal \code{hanzo-engine} YAML configuration (HIP-0043) for serving \code{zenlm/zen1}.}]
+server:
+  host: 0.0.0.0
+  port: 8080
+models:
+  - name: zen1
+    source: zenlm/zen1
+    format: safetensors
+    quantization: isq-int8
+    max_seq_len: 32768
+    paged_attention:
+      block_size: 16
+      enable_prefix_caching: true
+gpu:
+  memory_utilization: 0.90
+  dtype: bfloat16
+\end{lstlisting}
+
+Once launched via \texttt{hanzo-engine -{}-config engine.yaml}, Zen~1 exposes an
+OpenAI-compatible \code{/v1/chat/completions} endpoint alongside native Rust
+crate and MCP interfaces (HIP-0043):
+
+\begin{lstlisting}[language=bash, float=t, caption={OpenAI-compatible inference request against local \code{hanzo-engine}.}]
+curl -s http://127.0.0.1:8080/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -d '{"model":"zen1","temperature":0.0,
+       "messages":[{"role":"user",
+         "content":"Explain GQA KV-cache scaling."}]}'
+\end{lstlisting}
+
+\section{Limitations, Safety, and Generational Transition}
+\label{sec:limits}
+
+Zen~1 carries four well-defined technical boundaries that guided subsequent
+generations:
+\begin{enumerate}
+  \item \textbf{Multi-step reasoning ceiling:} Standard-mode 7B inference
+        without test-time deliberation degrades past $\sim$8 reasoning steps,
+        producing 0.00/20 on Blind SEI~v1.0 Mathematics, Physical Science, and
+        Software Systems.
+  \item \textbf{Context window ceiling:} While 32{,}768 tokens covers typical
+        documents and single-file codebases, repository-scale engineering and
+        long scientific synthesis require 128K--1M context windows introduced in
+        later generations.
+  \item \textbf{Open-weight safety boundary:} Per HIP-0039 Security
+        Considerations, open weights carry no runtime refusal guarantee once
+        fine-tuned or sampled adversarially. Production deployments requiring
+        policy enforcement MUST pair \code{zenlm/zen1} with an external
+        classifier such as the \code{zenlm/zen-guard} / \code{zenlm/zen3-guard}
+        safety line.
+  \item \textbf{Factual hallucination:} As a closed-book 7B checkpoint without
+        retrieval augmentation or epistemic abstention, Zen~1 can fabricate
+        low-frequency facts and should not be deployed ungrounded in high-stakes
+        medical, legal, or financial workflows.
+\end{enumerate}
+
+These limitations directly motivated \textbf{Zen~2} (domain specialization,
+100\% verified OpenBench GSM8K, and RLVR/GRPO pipelines) and \textbf{Zen~3}
+(switchable thinking mode jumping Blind SEI~v1.0 to 25.62/100 alongside
+dedicated multimodal, guard, and embedding specialists).
+
+\section{Canonical Model Card: Zen 1}
+\label{sec:card}
+
+Following~\cite{mitchell2019modelcards} and HIP-0039~\cite{hip0039},
+Table~\ref{tab:zen1-card} provides the canonical model card for
+\code{zenlm/zen1}.
+
+\begin{table*}[t]
+\centering
+\caption{Canonical Model Card for Zen~1 (\code{zenlm/zen1}), compliant with HIP-0039 and HIP-0311.}
+\label{tab:zen1-card}
+\scriptsize
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{@{}lX@{}}
+\toprule
+\textbf{Model Card Field} & \textbf{Canonical Specification} \\
+\midrule
+Model Identifier & \code{zenlm/zen1} (Zen~1 7B) \\
+Publisher & Zoo Labs Foundation Inc.\ (501(c)(3)) in partnership with Hanzo AI, Inc.\ (San Francisco, CA) \\
+License & Apache License 2.0 (\code{LICENSE} and \code{NOTICE} preserving upstream attribution) \\
+Upstream Foundation & Apache-2.0 Qwen2 7B dense decoder-only transformer lineage~\cite{yang2024qwen2} \\
+Architecture & Dense Transformer: 7.2B params, 32 layers, $d{=}4096$, $d_{\text{ff}}{=}11008$ (SwiGLU), 32Q:8KV GQA, RMSNorm, RoPE ($\theta{=}10^6$), $|V|{=}151{,}936$ \\
+Context Window & 32{,}768 tokens (native) \\
+Modalities \& Modes & Text-to-text; standard autoregressive generation (no thinking switch) \\
+Release Formats & MLX 4-bit (canonical \code{zenlm/zen1}), SafeTensors (BF16), GGUF (Q4\_K\_M / Q8\_0) \\
+Release Status & Public / Live open-weight archival baseline (not a hosted SKU on \code{api.hanzo.ai/v1/models}) \\
+Attested Receipts & Blind SEI~v1.0 (\code{weight_only}): \textbf{9.00/100} (Eng 5.00, Math 0.00, Num 4.00, Phys 0.00, SW 0.00); OpenBench $n{=}20$: GSM8K 16/20, HumanEval 16/20 \\
+Cryptographic Attestation & HIP-0311 NIST FIPS~204 \code{ML-DSA-65}; PQ key \code{efb94deeb2a57b85}; ledger SHA-256 \code{4fb270ffe3b0a957}; checkpoint digest \code{8fa0c0cf3dee}; receipt SHA-256 \code{021b0434f0928b8a} \\
+Intended Use Cases & Local/edge general instruction following, lightweight chat, multilingual drafting, fine-tuning base, and longitudinal generational benchmarking across Zen~1--8 \\
+Out-of-Scope Uses & Autonomous high-stakes medical/legal/financial decisions, unguarded public-facing moderation without \code{zen-guard}, competition math/formal proof verification \\
+Recommended Runtime & Pure-Rust \code{hanzo-engine} (HIP-0043) over CUDA/Metal/CPU or native Apple Silicon MLX \\
+Contact \& Links & \code{research@hanzo.ai} $\cdot$ \url{https://huggingface.co/zenlm/zen1} $\cdot$ \url{https://zenlm.io} $\cdot$ \url{https://hanzo.ai} \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Zen~1 (\code{zenlm/zen1}) established the architectural, licensing, and
+evaluation bedrock of the Zen open-weight family. By pairing a clean 7.2B dense
+GQA/SwiGLU/RMSNorm/RoPE transformer under Apache-2.0 with deterministic pure-Rust
+serving (\code{hanzo-engine}) and cryptographically attested blind evaluation
+(\code{ML-DSA-65} Blind SEI~v1.0 at 9.00/100), Zen~1 anchored a reproducible
+reference point against which every subsequent Zen generation is measured.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

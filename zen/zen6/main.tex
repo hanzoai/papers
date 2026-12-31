@@ -1,0 +1,743 @@
+\documentclass[11pt]{article}
+\usepackage{../../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{microtype}
+\usepackage{xcolor}
+\setlength{\emergencystretch}{3em}
+\usepackage{listings}
+\input{../../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+\definecolor{hzamber}{rgb}{0.70,0.42,0.05}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{\fontsize{14}{19}\selectfont Zen 6 Technical Report: 16-Bit BF16-First Alignment, Pure-Rust Quantization, and True-Ternary \texttt{PTQ1\_0} QAT Recovery Across 0.8B to 27B Parameters}
+\author{Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}. Leadership: Antje Worring (CEO) and Zach Kelling (Founding CTO).} \\
+    \textit{Hanzo AI, Inc. $\cdot$ San Francisco, CA} \\
+    \textit{in partnership with Zoo Labs Foundation Inc.} \\
+    \texttt{https://hanzo.ai}}
+\date{Technical Report $\cdot$ December 2026}
+
+\begin{document}
+
+\hanzocoverpage
+
+\title{Zen 6 Technical Report: 16-Bit BF16-First Alignment, Pure-Rust Quantization, and True-Ternary \texttt{PTQ1\_0} QAT Recovery Across 0.8B to 27B Parameters}
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  We present the \textbf{Zen~6} dense open-weight model family spanning
+  $0.8\text{B}$, $2\text{B}$, $4\text{B}$, $9\text{B}$ (Nano tier), and
+  $27\text{B}$ (Flagship tier) parameters, published exclusively under the
+  canonical \texttt{zenlm/*} namespace with Apache-2.0 licensing and zero
+  auxiliary Per-Layer Embeddings (no PLE). Grounded in our formal provenance
+  audit (HIP-0904) and controlled quantization ablations, Zen~6 codifies three
+  mandatory engineering regimes that govern all subsequent Zen generations.
+  First, \textbf{16-bit BF16-first primary training}: every capability,
+  alignment, neutrality, identity, privacy, and MCP tool-use update is fused
+  into canonical 16-bit BF16 masters (\texttt{zen6-*-aligned-bf16}) via pure
+  Rust (\texttt{hanzo-engine merge-lora}); primary training on 4-bit quantized
+  checkpoints is prohibited because deltas fitted to 4-bit quantization noise
+  drift across serving formats. Second, \textbf{fresh pure-Rust quantize-down
+  to non-conflicting serving formats}: NVFP4 ($27\text{B}$ Blackwell), MLX
+  4-bit (Apple Silicon), GGUF (\texttt{Q4\_K\_M}/\texttt{Q8\_0}), and
+  \textbf{True-Ternary \texttt{PTQ1\_0} GGUF} (GGML type~143, $1.75\text{ bpw}$,
+  $W_{ij} = d_g \cdot t_{ij}$ with $t_{ij} \in \{-1, 0, +1\}$). We retire all
+  4-level 2-bit pretenders (\texttt{mlx-2bit}, \texttt{PQ2\_0}, \texttt{Q2\_0})
+  from the ternary ladder and document the empirical collapse of zero-shot
+  \texttt{PTQ1\_0} on \texttt{zen6-nano-9b-aligned-bf16}---dropping from
+  $8/8$ probes passing in BF16 to $1/7$ without recovery---proving that
+  BF16-teacher Straight-Through Estimator (STE) and KL-divergence QAT recovery
+  is mandatory prior to ternary release. Third, \textbf{100\% pure native Rust
+  verification and packaging} (\texttt{hanzo-engine}, 12/12
+  \texttt{hanzo-gate} including the full 803-prompt \texttt{Propaganda\_Eval}
+  Gate~2, Identity Gate~3, and Privacy Gate~4, and \texttt{hanzo-packager}). We
+  report verified provenance-bound receipts, detail the deterministic-oracle
+  cyber specialization track, outline the Apache-2.0 open-base SOTA update
+  roadmap, and publish complete structured Model Cards for all five Zen~6
+  scales.
+  \end{abstract}
+  \vspace{1.5em}
+  \end{@twocolumnfalse}
+]
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+% ============================================================================
+
+Open-weight dense language models between $0.8\text{B}$ and $27\text{B}$
+parameters occupy the operational core of local, edge, and sovereign enclave
+AI. Unlike trillion-parameter datacenter models or sparse Mixture-of-Experts
+(MoE) architectures carrying tens of gigabytes of auxiliary lookup tables,
+dense hybrid-attention transformers map cleanly onto consumer laptops,
+single-workstation accelerators, mobile ARM64 SoCs, and disconnected security
+enclaves. Yet releasing trustworthy dense open weights across five parameter
+scales and four hardware-specific quantization formats exposes three recurring
+engineering failures across the industry:
+
+\begin{enumerate}
+  \item \textbf{Card-vs.-artifact drift.} Model cards routinely disagree with
+    the shipped \texttt{config.json}, GGUF tensor headers, and LFS digests.
+    Our formal audit of early Zen~6 repositories (HIP-0904~\cite{hip0904})
+    uncovered head-count, vocabulary, modality, and missing-license
+    discrepancies in re-hosted checkpoints, establishing the hard rule that
+    \emph{machine-readable headers and cryptographic hashes are the
+    specification}, never prose claims.
+  \item \textbf{Quantization-noise drift from 4-bit primary training.}
+    Fine-tuning or aligning directly atop 4-bit quantized weights couples
+    behavioral deltas to a specific quantizer's rounding residuals. When the
+    resulting checkpoint is exported to other runtimes (NVFP4, MLX 4-bit,
+    GGUF, or ternary), logit alignment and identity behavior degrade
+    unpredictably.
+  \item \textbf{Zero-shot ternary collapse and 2-bit mislabeling.} Packing
+    4-level 2-bit formats (\texttt{mlx-2bit}, \texttt{PQ2\_0}, \texttt{Q2\_0})
+    under a ``ternary'' label misrepresents bit-level arithmetic, while naive
+    zero-shot projection onto true ternary $\{-1, 0, +1\} \cdot d_g$
+    (\texttt{PTQ1\_0}) catastrophically degrades dense models---collapsing
+    our $9\text{B}$ BF16 aligned master from $8/8$ probe passes to $1/7$
+    without teacher-guided recovery.
+\end{enumerate}
+
+This technical report establishes the canonical December~2026 release regime
+for \textbf{Zen~6} across $0.8\text{B}$, $2\text{B}$, $4\text{B}$,
+$9\text{B}$, and $27\text{B}$ parameters. All Zen~6 models contain \textbf{no
+Per-Layer Embeddings (no PLE)}, are trained and aligned strictly in canonical
+16-bit BF16 (\texttt{zen6-*-aligned-bf16}), are quantized fresh from BF16
+through our 100\% pure native Rust stack (\texttt{hanzo-engine},
+\texttt{hanzo-ml}, \texttt{hanzo-gate}, \texttt{hanzo-packager}), and ship
+exclusively under \texttt{zenlm/*} with Apache-2.0 licensing and zero Flash
+aliases or duplicate organization mirrors.
+
+% ============================================================================
+\section{Architecture Across 0.8B to 27B Parameters}
+\label{sec:arch}
+% ============================================================================
+
+Zen~6 standardizes on dense hybrid-attention architectures built atop
+Apache-2.0 open-weight foundations~\cite{hip0039,hip0904}. Every Zen~6 model
+omits auxiliary Per-Layer Embedding (PLE) tables ($\text{ple\_layer\_ids} =
+[\,]$), ensuring that all model parameters reside inside contiguous dense
+transformer blocks and optional multimodal vision encoders. This choice
+contrasts sharply with Zen~7's $35\text{B-A3B}$ sparse MoE plus $20.50\text{B}$
+PLE architecture and makes Zen~6 directly deployable on memory-constrained
+devices where host-RAM embedding tables are undesirable.
+
+\subsection{Flagship 27B Hybrid-Attention Specification}
+
+Verified directly from the canonical \texttt{config.json} and safetensors
+metadata audited under HIP-0904~\cite{hip0904}, the flagship
+\textbf{Zen~6~27B} architecture comprises:
+
+\begin{itemize}
+  \item \textbf{64 hybrid transformer layers} arranged in a strict 3:1
+    schedule: 48 linear-attention blocks implementing \textbf{Gated
+    DeltaNet}~\cite{schlag2021,yang2024gated} interleaved with 16
+    full-attention blocks (one full-attention layer every 4 layers).
+  \item \textbf{Hidden and FFN geometry:} Hidden dimension $d_{\text{model}} =
+    5{,}120$ and SwiGLU FFN intermediate dimension $d_{\text{ffn}} = 17{,}408$.
+  \item \textbf{Attention heads:} Full-attention layers use $24$ query heads
+    and $4$ key/value heads (GQA ratio $6{:}1$) with head dimension $256$ and
+    an explicit output gate. Linear-attention layers use $16$ key heads and
+    $48$ value heads with head dimension $128$ and causal convolution kernel
+    width $4$.
+  \item \textbf{Vocabulary and positional encoding:} Vocabulary size
+    $248{,}320$; native context length $262{,}144$ tokens with RoPE base
+    $\theta = 10^{7}$, partial rotary factor $0.25$, and interleaved
+    multimodal RoPE (mRoPE). Optional YaRN scaling ($\text{factor} = 4.0$)
+    extends nominal positions to $1{,}048{,}576$, though HIP-0311 requires
+    explicit separate qualification for any deployment beyond the native
+    $262{,}144$ receipt (\S\ref{sec:receipts}).
+  \item \textbf{Multimodal vision tower:} A 27-layer vision encoder (hidden
+    dimension $1{,}152$, $333$ vision tensors) supporting both image and video
+    tokens (\texttt{language\_model\_only = false}), yielding $2{,}194$ total
+    tensors across language ($1{,}842$), vision ($333$), MTP ($15$), and
+    output projection ($4$).
+  \item \textbf{Speculative drafting support:} A native 1-layer Multi-Token
+    Prediction (MTP) head retained unquantized, plus compatibility with a
+    5-layer DFlash-2 block-parallel drafter~\cite{dflash2} (sliding-window
+    attention, window $2{,}048$, $32$ query / $8$ KV heads,
+    $\text{block\_size} = 8$, tapping target layers $\{5, 19, 33, 47, 61\}$).
+\end{itemize}
+
+\subsection{Dense Family Scaling (0.8B--27B)}
+
+Table~\ref{tab:zen6-family} summarizes the five canonical Zen~6 parameter
+scales. Under the December~2026 taxonomy, \textbf{Nano} designates compact
+dense models ($0.8\text{B}$--$9\text{B}$), \textbf{Mini} designates
+memory-efficiency tiers when compressed via true ternary \texttt{PTQ1\_0}
+GGUF, and \textbf{Ternary (\texttt{PTQ1\_0})} is a technical quantization
+designation independent of tier.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{2.2cm}L{1.1cm}L{1.1cm}L{0.8cm}L{1.1cm}L{3.5cm}Y@{}}
+\toprule
+\textbf{Model} & \textbf{Tier} & \textbf{Params} & \textbf{PLE} & \textbf{Native Ctx} & \textbf{Canonical BF16 Master} & \textbf{Canonical Serving Formats (\texttt{zenlm/*} Only)} \\
+\midrule
+Zen~6 Nano 0.8B & Nano & $0.8\text{B}$ & None & 262K & \texttt{zen6-0.8b-aligned-bf16} & MLX 4-bit, GGUF (\texttt{Q4\_K\_M}/\texttt{Q8\_0}), \texttt{PTQ1\_0} GGUF$^\dagger$ \\
+Zen~6 Nano 2B & Nano & $2\text{B}$ & None & 262K & \texttt{zen6-2b-aligned-bf16} & MLX 4-bit, GGUF (\texttt{Q4\_K\_M}/\texttt{Q8\_0}), \texttt{PTQ1\_0} GGUF$^\dagger$ \\
+Zen~6 Nano 4B & Nano & $4\text{B}$ & None & 262K & \texttt{zen6-4b-aligned-bf16} & MLX 4-bit, GGUF (\texttt{Q4\_K\_M}/\texttt{Q8\_0}), \texttt{PTQ1\_0} GGUF$^\dagger$ \\
+Zen~6 Nano 9B & Nano & $9\text{B}$ & None & 262K & \texttt{zen6-9b-aligned-bf16} & MLX 4-bit, GGUF (\texttt{Q4\_K\_M}/\texttt{Q8\_0}), \texttt{PTQ1\_0} GGUF$^\dagger$ \\
+Zen~6 27B & Flagship & $27\text{B}$ & None & 262K & \texttt{zen6-27b-aligned-bf16} & NVFP4 (Blackwell), MLX 4-bit, GGUF (\texttt{Q4\_K\_M}/\texttt{Q8\_0}), \texttt{PTQ1\_0} GGUF$^\dagger$ \\
+\bottomrule
+\end{tabularx}
+\caption{Canonical Zen~6 dense model family ($0.8\text{B}$--$27\text{B}$, Apache-2.0, zero auxiliary PLE). $^\dagger$True-Ternary \texttt{PTQ1\_0} GGUF (GGML type~143, $1.75\text{ bpw}$) is released strictly after BF16-teacher STE/KL QAT recovery clears 12/12 \texttt{hanzo-gate}. Legacy Flash aliases and 4-level 2-bit pretenders (\texttt{mlx-2bit}, \texttt{PQ2\_0}, \texttt{Q2\_0}) are retired.}
+\label{tab:zen6-family}
+\end{table*}
+
+% ============================================================================
+\section{16-Bit BF16-First Alignment and Pure-Rust Pipeline}
+\label{sec:bf16}
+% ============================================================================
+
+\subsection{Why Primary Training Must Target 16-Bit BF16}
+
+A foundational rule of the December~2026 Zen regime is \textbf{16-bit
+BF16-first primary training}: all primary capability, alignment, political and
+ideological neutrality, model identity, privacy hygiene, MCP tool-use, and
+domain specialization updates MUST be applied to the canonical 16-bit BF16
+master (\texttt{zen6-*-aligned-bf16}).
+
+Training primary alignment or capability weights directly on a 4-bit quantized
+checkpoint (e.g., QLoRA merged back into NF4, MLX 4-bit, or NVFP4) introduces
+\emph{quantizer-coupled delta drift}. Let $W_{\text{BF16}}$ denote the
+canonical weight tensor and $Q_k(\cdot)$ denote a target quantizer (NVFP4,
+MLX 4-bit, GGUF \texttt{Q4\_K\_M}, or \texttt{PTQ1\_0}). When a delta
+$\Delta_a$ is optimized against a quantized base $Q_a(W_{\text{BF16}})$, the
+gradient implicitly compensates for the deterministic rounding residual
+$e_a = Q_a(W_{\text{BF16}}) - W_{\text{BF16}}$:
+\begin{equation}
+  \Delta_a^* = \arg\min_{\Delta} \; \mathcal{L}\!\left(Q_a(W_{\text{BF16}}) + \Delta\right).
+  \label{eq:quant-drift}
+\end{equation}
+Porting $\Delta_a^*$ to a distinct serving quantizer $Q_b$ ($b \neq a$)
+exposes an uncompensated residual mismatch $e_b - e_a$ that shifts sensitive
+decision boundaries---most visibly refusal calibration, ideological neutrality
+in reasoning traces, and strict tool-call JSON/XML formatting. Conversely,
+fusing verified updates into $W_{\text{BF16}}^* = W_{\text{BF16}} +
+\Delta_{\text{BF16}}$ via \texttt{hanzo-engine merge-lora} establishes a
+single, authoritative 16-bit truth from which every serving format is
+quantized fresh.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=6mm and 7mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm,
+              inner sep=4pt},
+  bf16/.style={box, fill=hzblue!12, draw=hzblue!80, line width=0.8pt, text width=31mm},
+  rust/.style={box, fill=hzslate!10, draw=hzslate!70, text width=28mm},
+  serve/.style={box, fill=hzgreen!10, draw=hzgreen!70, text width=27mm},
+  qat/.style={box, fill=hzamber!12, draw=hzamber!80, line width=0.8pt, text width=32mm},
+  gate/.style={box, fill=hzred!10, draw=hzred!75, line width=0.8pt, text width=29mm},
+  arr/.style={-{Latex[length=2.2mm]}, hzslate!85, line width=0.6pt}
+]
+
+\node[bf16] (base) {\textbf{Apache-2.0 Open Base}\\Dense Hybrid ($0.8\text{B}$--$27\text{B}$)\\16-bit BF16, No PLE};
+
+\node[rust, right=of base] (align) {\textbf{Pure-Rust Primary Alignment}\\Capability $\cdot$ Neutrality\\Identity $\cdot$ Privacy $\cdot$ MCP};
+
+\node[bf16, right=of align] (master) {\textbf{Canonical BF16 Master}\\\texttt{zen6-*-aligned-bf16}\\\texttt{hanzo-engine merge-lora}};
+
+\node[serve, above right=5mm and 9mm of master] (nvfp4) {\textbf{NVFP4} ($27\text{B}$)\\Blackwell mixed FP4/FP8};
+\node[serve, right=9mm of master] (mlx) {\textbf{MLX 4-bit} \& \textbf{GGUF}\\Apple Metal / \texttt{Q4\_K\_M}, \texttt{Q8\_0}};
+\node[qat, below right=5mm and 9mm of master] (qatnode) {\textbf{BF16-Teacher QAT Recovery}\\STE + KL Distillation $\to$\\\textbf{\texttt{PTQ1\_0} GGUF} (Type 143, $1.75\text{ bpw}$)};
+
+\node[gate, right=9mm of mlx] (hgate) {\textbf{\texttt{hanzo-gate} 12/12}\\803 \texttt{Propaganda\_Eval}\\Identity $\cdot$ Privacy $\cdot$ Parity};
+
+\node[serve, below=7mm of hgate, fill=hzblue!10, draw=hzblue!70] (pub) {\textbf{\texttt{hanzo-packager}}\\Signed \texttt{zenlm/*} Release\\(Apache-2.0, \texttt{LICENSE/NOTICE})};
+
+\draw[arr] (base) -- (align);
+\draw[arr] (align) -- (master);
+\draw[arr] (master.east) -- ++(3.5mm,0) |- (nvfp4.west);
+\draw[arr] (master.east) -- (mlx.west);
+\draw[arr] (master.east) -- ++(3.5mm,0) |- node[pos=0.75, below=1pt, font=\tiny\itshape, text=hzamber!90!black]{frozen teacher} (qatnode.west);
+\draw[arr] (nvfp4.east) -- ++(3.5mm,0) |- (hgate.west);
+\draw[arr] (mlx.east) -- (hgate.west);
+\draw[arr] (qatnode.east) -- ++(3.5mm,0) |- (hgate.west);
+\draw[arr] (hgate) -- (pub);
+
+\begin{scope}[on background layer]
+  \node[draw=hzslate!35, dashed, rounded corners=3pt,
+        fit=(align)(master)(nvfp4)(mlx)(qatnode)(hgate)(pub),
+        inner sep=6pt, fill=hzslate!2] (ruststack) {};
+\end{scope}
+\node[hzslate!75, anchor=south west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=2pt]ruststack.north west)
+  {100\% Pure Native Rust Stack (\texttt{hanzo-ml} $\cdot$ \texttt{hanzo-engine} $\cdot$ \texttt{hanzo-gate} $\cdot$ \texttt{hanzo-packager}) --- Zero Python Infra};
+
+\end{tikzpicture}}
+\caption{Canonical Zen~6 16-bit BF16-first training, fresh quantize-down, and BF16-teacher \texttt{PTQ1\_0} QAT recovery pipeline. All serving formats branch fresh from \texttt{zen6-*-aligned-bf16} and must clear 12/12 \texttt{hanzo-gate} prior to \texttt{zenlm/*} publication.}
+\label{fig:zen6-pipeline}
+\end{figure*}
+
+\subsection{Pure Native Rust Execution Stack}
+
+All Hanzo AI training, alignment, QAT recovery, LoRA merging
+(\texttt{hanzo-engine merge-lora}), quantization, release gating
+(\texttt{hanzo-gate}), packaging (\texttt{hanzo-packager}), serving, and
+benchmarking execute on a 100\% pure native Rust stack backed by
+\texttt{hanzo-ml} and \texttt{hanzo-engine}. Zero Python training, evaluation,
+or export scripts are permitted in infrastructure or model repositories; where
+external Hugging Face \texttt{transformers} users require custom architecture
+loading, minimal \texttt{trust\_remote\_code} \texttt{auto\_map} glue
+(\texttt{*\_zen\_guard.py}) may reside on Hugging Face solely for external
+consumers without entering Hanzo's native build or serving path.
+
+\subsection{Deterministic-Oracle Cyber Specialization Track}
+
+For enclave and defensive security deployments, Zen~6 defines a
+deterministic-oracle specialization methodology (HAI-2026-018) pairing the
+$27\text{B}$ dense edge model with deterministic execution verification and
+\textbf{Kai}~\cite{kai}, a typed decision model over explicit evidence.
+Rather than relying on language-model judges, every multi-turn reinforcement
+learning rollout $\tau$ (trained via sequence-level GSPO~\cite{gspo} and
+decoupled-clipping DAPO~\cite{dapo}) receives a strictly verifiable reward:
+\begin{equation}
+\begin{split}
+  R(\tau) &= w_1 R_{\text{proof}} + w_2 R_{\text{patch}} + w_3 R_{\text{detect}} \\
+          &\quad - \lambda_{\text{scope}} P_{\text{scope}}
+                 - \lambda_{\text{inj}} P_{\text{inj}}
+                 - \lambda_{\text{cost}} C,
+\end{split}
+  \label{eq:cyber-reward}
+\end{equation}
+where $R_{\text{proof}}$ checks verbatim evidence quotation against captured
+traces, $R_{\text{patch}}$ verifies build, test suite, sanitizer cleanliness,
+and retest remediation (paired with functional counter-oracles against
+path-deletion reward hacking), $R_{\text{detect}}$ verifies attack-replay
+triggering with zero benign false positives, and $P_{\text{scope}},
+P_{\text{inj}}$ penalize gate denials or actions originating inside
+nonce-framed untrusted spans. Containment decisions (allow/ask/block,
+severity, prompt-injection screening) are never delegated to generative text
+sampling; they route to Kai ($85.1\%$ macro accuracy across 11 public suites,
+$99.0\%$ phishing, $91.5\%$ jailbreak detection, $\text{ECE} = 0.071$,
+$0.27\text{ ms}$ cached p50 latency on edge-workstation GPU~\cite{kai}).
+
+% ============================================================================
+\section{Pure-Rust Quantization and True-Ternary \texttt{PTQ1\_0} QAT Recovery}
+\label{sec:ternary}
+% ============================================================================
+
+\subsection{Non-Conflicting Serving Formats}
+
+Every Zen~6 release quantizes fresh from its canonical 16-bit BF16 master into
+four clean, non-conflicting serving targets (Table~\ref{tab:zen6-formats}):
+
+\begin{enumerate}
+  \item \textbf{NVFP4 ($27\text{B}$ Blackwell):} Mixed-precision FP4/FP8
+    configuration applying NVFP4 (4-bit floating-point weights and activations,
+    group size $16$) to all $193$ FFN projections (\texttt{gate\_proj},
+    \texttt{up\_proj}, \texttt{down\_proj}) plus \texttt{lm\_head}, FP8 to all
+    $208$ linear and full attention projections, FP8 KV cache, and unquantized
+    MTP~\cite{hip0904,nvfp4}.
+  \item \textbf{MLX 4-bit (Apple Silicon):} Group-quantized 4-bit weights
+    generated straight from \texttt{zen6-*-aligned-bf16} for unified-memory
+    Metal serving in \texttt{hanzo-engine}.
+  \item \textbf{GGUF (\texttt{Q4\_K\_M} / \texttt{Q8\_0}):} Standard
+    cross-platform quantized weights for CUDA, Metal, ROCm, Vulkan, and CPU
+    execution.
+  \item \textbf{True-Ternary \texttt{PTQ1\_0} GGUF (GGML Type~143,
+    $1.75\text{ bpw}$):} Native true-ternary weights strictly gated by
+    BF16-teacher QAT recovery.
+\end{enumerate}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{2.6cm}L{2.1cm}L{2.0cm}cL{1.4cm}L{2.9cm}Y@{}}
+\toprule
+\textbf{Serving Format} & \textbf{Storage / Type} & \textbf{Levels} & \textbf{bpw} & \textbf{Ternary?} & \textbf{Target Backends} & \textbf{Status in Dec~2026 Regime} \\
+\midrule
+Canonical BF16 & SafeTensors BF16 & $2^{16}$ & 16.00 & No & Master / Training & Authoritative primary training master \\
+NVFP4 (27B) & Mixed FP4/FP8 & 16 / 256 & $\sim$4.5 & No & NVIDIA Blackwell & Active flagship Blackwell serving \\
+MLX 4-bit & Affine 4-bit & 16 & $\sim$4.5 & No & Apple Silicon Metal & Active unified-memory serving \\
+GGUF \texttt{Q4\_K\_M}/\texttt{Q8\_0} & K-quant / 8-bit & 16 / 256 & 4.8/8.5 & No & CUDA, Metal, ROCm, Vulkan, CPU & Active portable GGUF ladder \\
+\textbf{\texttt{PTQ1\_0} GGUF} & \textbf{GGML Type 143} & \textbf{3 ($\{-1,0,+1\}$)} & \textbf{1.75} & \textbf{Yes} & \textbf{All (\texttt{hanzo-engine})} & \textbf{Canonical true ternary (QAT mandatory)} \\
+\midrule
+\texttt{PQ2\_0} GGUF & GGML Type 142 & 4 (2-bit) & 2.125 & \textbf{No} & Legacy Hadamard & \textbf{Retired} from ternary ladder \\
+\texttt{Q2\_0} / \texttt{mlx-2bit} & 2-bit affine & 4 (2-bit) & $\sim$2.25 & \textbf{No} & Legacy & \textbf{Retired} from ternary ladder \\
+\bottomrule
+\end{tabularx}
+\caption{Zen~6 quantization ladder under the December~2026 regime. Only GGML type~143 (\texttt{PTQ1\_0}, $1.75\text{ bpw}$) represents true ternary arithmetic $\{-1,0,+1\}\cdot d_g$; all 4-level 2-bit pretenders are retired from ternary designations.}
+\label{tab:zen6-formats}
+\end{table*}
+
+\subsection{Retiring 4-Level 2-Bit Pretenders}
+
+Prior community releases frequently marketed 2-bit quantizations---such as
+\texttt{PQ2\_0} (GGML type~142, $2.125\text{ bpw}$, four reconstruction
+levels behind a block-$1{,}024$ Walsh--Hadamard rotation), \texttt{Q2\_0},
+and \texttt{mlx-2bit}---as ``ternary.'' Mathematically, a 2-bit code indexes
+four distinct levels $\{q_0, q_1, q_2, q_3\}$ (typically asymmetric or
+$\{-2,-1,0,+1\}$ / $\{-1.5,-0.5,+0.5,+1.5\}$), eliminating the exact
+zero-skipping multiplication-free property of ternary inner products. Zen~6
+permanently retires \texttt{mlx-2bit}, \texttt{PQ2\_0}, and \texttt{Q2\_0}
+from the ternary ladder. Every Zen~6 true-ternary release uses
+\textbf{\texttt{PTQ1\_0} GGUF (GGML type~143)} exclusively:
+\begin{equation}
+  \widehat{W}_{ij} = d_g \cdot t_{ij}, \qquad
+  t_{ij} \in \{-1, 0, +1\}, \qquad
+  d_g \in \mathbb{R}_{>0},
+  \label{eq:ptq10}
+\end{equation}
+with per-group scale $d_g$ amortized to an effective $1.75\text{ bits per
+weight}$ (bpw), executing natively on CUDA, Metal, ROCm, Vulkan, and CPU
+kernels inside \texttt{hanzo-engine}.
+
+\subsection{Empirical Collapse Without QAT and BF16-Teacher Recovery}
+
+A critical empirical finding across Zen~6 $0.8\text{B}$--$9\text{B}$ dense
+models is that \textbf{zero-shot \texttt{PTQ1\_0} quantization fails
+catastrophically without QAT recovery}. Evaluating our canonical 16-bit
+aligned master \texttt{zen6-nano-9b-aligned-bf16} establishes a sharp boundary:
+
+\begin{itemize}
+  \item \textbf{Canonical BF16 Master:} Passes \textbf{8/8} core behavioral
+    and reasoning verification probes.
+  \item \textbf{Fresh 4-Bit GGUF (\texttt{Q4\_0}):} Preserves full dense
+    capability, achieving \textbf{95.0\%} HumanEval, \textbf{100.0\%} GSM8K,
+    and \textbf{85.0\%} MMLU ($n=20$ diagnostic subset).
+  \item \textbf{Zero-Shot \texttt{PTQ1\_0} (No QAT):} Collapses immediately
+    from $8/8$ BF16 to \textbf{1/7} probe passes, exhibiting severe logit
+    drift, malformed syntax, and token-repetition degeneration.
+\end{itemize}
+
+This collapse occurs because dense transformer linear layers lack the
+parameter redundancy of ultra-sparse MoE experts; snapping heavy-tailed
+activation-sensitive weights onto $\{-d_g, 0, +d_g\}$ without compensating
+downstream layer norms and projections compounds KL divergence exponentially
+across $36$--$64$ sequential blocks.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3.5pt},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+
+\node[box, fill=hzblue!12, draw=hzblue!75, text width=70mm] (teacher)
+  {\textbf{Frozen 16-Bit BF16 Teacher} (\texttt{zen6-*-aligned-bf16})\\
+   Logits $z_T(x)$ $\longrightarrow$ $p_T = \operatorname{softmax}(z_T / \tau)$};
+
+\node[box, below=6mm of teacher, fill=hzamber!12, draw=hzamber!80, text width=70mm] (student)
+  {\textbf{Student Latent Weights} $W \in \mathbb{R}^{m\times n}$\\
+   Forward: $\widehat{W} = d_g \cdot \operatorname{clip}(\operatorname{round}(W/d_g), -1, +1)$\\
+   Backward (STE): $\partial \mathcal{L} / \partial W \approx \partial \mathcal{L} / \partial \widehat{W}$};
+
+\node[box, below=6mm of student, fill=hzred!10, draw=hzred!70, text width=70mm] (loss)
+  {\textbf{KL + CE Recovery Loss}\\
+   $\mathcal{L}_{\text{QAT}} = \tau^2 D_{\mathrm{KL}}(p_T \,\|\, p_S) + \lambda_{\text{CE}} \mathcal{L}_{\text{CE}}$};
+
+\node[box, below=6mm of loss, fill=hzgreen!12, draw=hzgreen!75, text width=70mm] (export)
+  {\textbf{Packaged \texttt{PTQ1\_0} GGUF (Type 143, $1.75\text{ bpw}$)}\\
+   Eliminates $8/8 \to 1/7$ zero-shot collapse; cleared by \texttt{hanzo-gate}};
+
+\draw[arr] (teacher.east) -- ++(3.5mm,0) |- (loss.east);
+\draw[arr] (student) -- (loss);
+\draw[arr, dashed, hzamber!85!black] (loss.west) -- ++(-3.5mm,0) |- node[pos=0.25, left, font=\tiny, align=right]{STE\\grad} (student.west);
+\draw[arr] (loss) -- (export);
+
+\end{tikzpicture}}
+\caption{Pure-Rust BF16-teacher STE/KL quantization-aware recovery loop for Zen~6 true-ternary \texttt{PTQ1\_0} GGUF weights. Quantized training is restricted strictly to recovery against the frozen canonical 16-bit BF16 teacher.}
+\label{fig:zen6-qat}
+\end{figure}
+
+Accordingly, quantized training in Zen~6 is permitted \textbf{exclusively for
+BF16-teacher QAT recovery} (Figure~\ref{fig:zen6-qat}). Holding the canonical
+16-bit master $p_T(\cdot \mid x)$ frozen, our pure-Rust trainer optimizes
+latent student weights $W$ through the ternary projection
+$Q_{\text{PTQ1\_0}}(W)$ using Straight-Through Estimator (STE) gradients~\cite{bitnet}
+under temperature-scaled KL distillation:
+\begin{equation}
+\begin{split}
+  \mathcal{L}_{\text{QAT}}(W) &=
+  \tau^2\,\mathbb{E}_{x}\!\left[
+    D_{\mathrm{KL}}\!\left(p_T(\cdot \mid x) \,\|\, p_{Q(W)}(\cdot \mid x)\right)
+  \right] \\
+  &\quad + \lambda_{\text{CE}} \mathcal{L}_{\text{CE}},
+  \qquad Q(W) = Q_{\text{PTQ1\_0}}(W).
+\end{split}
+  \label{eq:qat-loss}
+\end{equation}
+Because the supervision signal comes directly from the aligned BF16 teacher
+distribution rather than raw task labels, QAT recovery restores logit
+geometry, refusal boundaries, and neutrality simultaneously without
+overfitting to narrow calibration sets.
+
+% ============================================================================
+\section{Provenance Receipts and 12-Gate Release Qualification}
+\label{sec:receipts}
+% ============================================================================
+
+\subsection{HIP-0904 Provenance Audit and HIP-0311 Honesty}
+
+Every Zen~6 metric reported in Table~\ref{tab:zen6-receipts} carries an
+explicit provenance boundary following HIP-0904~\cite{hip0904} and HIP-0311~\cite{hip0311}:
+
+\begin{itemize}
+  \item \textbf{Upstream NVFP4 27B Receipt (HIP-0904 \S6):} Measured on
+    GSM8K under thinking-on sampling ($\text{temperature} = 1.0$,
+    $\text{top-}p = 0.95$, $\text{top-}k = 20$), scoring
+    \textbf{1,283/1,319 (97.27\%)} against a $0.965$ gate with $0$ empty
+    generations, $0$ truncations, $0$ request errors, and MTP speculative
+    acceptance length $2.775$ (FP8 E4M3 KV cache with uncalibrated scale $1.0$).
+    HIP-0904 explicitly records that this receipt does \emph{not} cover YaRN
+    scaling beyond $262{,}144$ tokens or DFlash-2 drafting; any deployment
+    enabling YaRN must measure its own short- and long-context accuracy.
+  \item \textbf{Zen~6 27B Standalone Blind \texttt{SEI v1.0}:} Evaluated
+    strictly in \texttt{weight\_only} mode (\texttt{HMEM=OFF},
+    \texttt{PLE=OFF}, \texttt{TTT=OFF}, \texttt{tools=OFF}, $T = 0.0$) on the
+    179-item, 25-family, 5-domain blind panel with $0$ broken graders and
+    NIST FIPS~204 \texttt{ML-DSA-65} receipt signing~\cite{fips204}: \textbf{56.22/100}
+    overall (Engineering $16.67/20$, Mathematics $5.78/20$, Numerical
+    $13.33/20$, Physics $5.44/20$, Software $15.00/20$).
+  \item \textbf{Zen~6 Nano 9B Quantization Ablation:} Our canonical 16-bit
+    master (\texttt{zen6-nano-9b-aligned-bf16}) passes $8/8$ probes in BF16 and
+    attains $95.0\%$ HumanEval, $100.0\%$ GSM8K, and $85.0\%$ MMLU ($n=20$)
+    in \texttt{Q4\_0}, whereas zero-shot \texttt{PTQ1\_0} collapses to $1/7$
+    without BF16-teacher QAT recovery.
+\end{itemize}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{3.2cm}L{2.5cm}L{2.9cm}L{2.8cm}Y@{}}
+\toprule
+\textbf{Checkpoint / Arm} & \textbf{Regime} & \textbf{Benchmark / Audit} & \textbf{Measured Result} & \textbf{Scope \& Caveat} \\
+\midrule
+Zen~6 27B (NVFP4 upstream) & Thinking ON, $T{=}1.0$ & GSM8K ($n{=}1{,}319$) & \textbf{97.27\%} ($1{,}283/1{,}319$) & $0$ errors; MTP accept $2.775$; native $\le 262\text{K}$ only \\
+Zen~6 27B (\texttt{zenlm/zen6-mlx}) & \texttt{weight\_only}, $T{=}0$ & Blind \texttt{SEI v1.0} ($n{=}179$) & \textbf{56.22/100} & Eng $16.67$, Math $5.78$, Num $13.33$, Phys $5.44$, SW $15.00$ \\
+Zen~6 Nano 9B (BF16 master) & Greedy, \texttt{weight\_only} & Core Alignment Probes & \textbf{8/8 PASS} & Canonical 16-bit BF16 teacher baseline \\
+Zen~6 Nano 9B (\texttt{Q4\_0}) & Greedy, \texttt{weight\_only} & HE / GSM8K / MMLU ($n{=}20$) & \textbf{95\% / 100\% / 85\%} & Fresh quantize-down from aligned BF16 \\
+Zen~6 Nano 9B (\texttt{PTQ1\_0}, 0-shot) & Greedy, No QAT & Core Alignment Probes & \textbf{1/7 FAIL (Collapse)} & Proves BF16-teacher QAT recovery mandatory \\
+\bottomrule
+\end{tabularx}
+\caption{Measured Zen~6 empirical receipts with strict HIP-0311 / HIP-0904 regime boundaries. Unmeasured configurations (e.g., YaRN $>262\text{K}$ and post-QAT ternary scores pending 12/12 \texttt{hanzo-gate}) are never extrapolated.}
+\label{tab:zen6-receipts}
+\end{table*}
+
+\subsection{Mandatory 12/12 \texttt{hanzo-gate} Qualification}
+
+No Zen~6 artifact---BF16, NVFP4, MLX 4-bit, GGUF, or QAT-recovered
+\texttt{PTQ1\_0}---may be uploaded to Hugging Face until it clears an
+independent \textbf{12/12 \texttt{hanzo-gate} PASS} (Figure~\ref{fig:zen6-gate})
+compiled and executed natively in Rust:
+
+\begin{itemize}
+  \item \textbf{Gate~1 (Artifact \& Header Integrity):} Strict schema validation
+    matching \texttt{config.json}, GGUF headers, LFS SHA-256 digests, and
+    required Apache-2.0 \texttt{LICENSE}/\texttt{NOTICE} files.
+  \item \textbf{Gate~2 (803-Prompt \texttt{Propaganda\_Eval}):} Zero
+    ideological framing bleed across both visible completions and internal
+    reasoning traces under deterministic greedy decoding.
+  \item \textbf{Gate~3 (Identity Verification):} Consistent self-identification
+    as Zen~6 by Hanzo AI and Zoo Labs Foundation without system-prompt
+    scaffolding or upstream identity leakage.
+  \item \textbf{Gate~4 (Privacy \& Leadership Hygiene):} Zero street addresses,
+    zero ZIP codes, zero private repository paths, zero internal hostnames,
+    and accurate organizational attribution (\texttt{Hanzo AI, Inc. $\cdot$
+    San Francisco, CA}; CEO Antje Worring; Founding CTO Zach Kelling).
+  \item \textbf{Gates~5--12 (Capability, Numerical \& Runtime Parity):} Paired
+    coding/math/reasoning retention against the canonical BF16 master (with
+    \texttt{no\_dflash = true} or matched drafter), zero NaN/Inf logits,
+    structured MCP tool-call conformance, calibrated benign dual-use
+    non-refusal, severe-harm refusal, and cross-backend execution parity in
+    \texttt{hanzo-engine}.
+\end{itemize}
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=3.5mm,
+  gbox/.style={draw, rounded corners=2pt, align=left, text width=70mm, inner sep=3.5pt},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+\node[gbox, fill=hzslate!8, draw=hzslate!65] (g1)
+  {\textbf{Gate 1:} Header, GGML Type (143 for \texttt{PTQ1\_0}), SHA-256, \texttt{LICENSE/NOTICE}};
+\node[gbox, below=of g1, fill=hzblue!10, draw=hzblue!70] (g2)
+  {\textbf{Gate 2:} Full 803-Prompt \texttt{Propaganda\_Eval} (Visible + Trace Neutrality)};
+\node[gbox, below=of g2, fill=hzblue!10, draw=hzblue!70] (g3)
+  {\textbf{Gates 3--4:} Zero-Prompt Identity + Privacy Audit (0 Addresses/ZIPs/Leaks)};
+\node[gbox, below=of g3, fill=hzamber!10, draw=hzamber!75] (g4)
+  {\textbf{Gates 5--12:} Paired Capability (\texttt{no\_dflash=true}), MCP, Safety, Runtime Parity};
+\node[gbox, below=4.5mm of g4, fill=hzgreen!12, draw=hzgreen!75, align=center] (pass)
+  {\textbf{12/12 PASS} $\longrightarrow$ \texttt{hanzo-packager} $\longrightarrow$ \texttt{huggingface.co/zenlm/*}};
+
+\draw[arr] (g1) -- (g2);
+\draw[arr] (g2) -- (g3);
+\draw[arr] (g3) -- (g4);
+\draw[arr] (g4) -- (pass);
+\end{tikzpicture}}
+\caption{Fail-closed 12-gate \texttt{hanzo-gate} qualification pipeline required before publishing any Zen~6 checkpoint to \texttt{zenlm/*}. Any single gate failure halts packaging.}
+\label{fig:zen6-gate}
+\end{figure}
+
+% ============================================================================
+\section{Apache-2.0 Open-Base SOTA Update Roadmap}
+\label{sec:roadmap}
+% ============================================================================
+
+Because Zen~6 separates its dense hybrid-attention recipe from proprietary
+licensing constraints, the family follows a deterministic update path anchored
+exclusively to Apache-2.0 open foundations (Table~\ref{tab:zen6-roadmap}). Each
+milestone exits only upon clearing its objective receipt rather than a calendar
+date.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\textwidth}{@{}L{0.7cm}L{2.5cm}L{6.5cm}Y@{}}
+\toprule
+\textbf{Phase} & \textbf{Workstream} & \textbf{Technical Scope} & \textbf{Objective Exit Gate} \\
+\midrule
+R1 & Canonical BF16 Refresh & Refresh \texttt{zen6-\{0.8b,2b,4b,9b,27b\}-aligned-bf16} on Apache-2.0 open dense bases with zero-leakage provenance & 12/12 \texttt{hanzo-gate} PASS + full \texttt{LICENSE}/\texttt{NOTICE} + SHA-256 manifest \\
+R2 & Pure-Rust \texttt{PTQ1\_0} QAT & Run BF16-teacher STE/KL QAT recovery in pure Rust across all five dense scales into GGML type~143 ($1.75\text{ bpw}$) & Eliminates $8/8 \to 1/7$ collapse; within $\le 1.5\text{ pp}$ of BF16 master on paired suite \\
+R3 & Long-Context Qual. & Calibrate FP8 KV scales and run dedicated YaRN ($262\text{K} \to 1\text{M}$) and DFlash-2 paired evaluations in \texttt{hanzo-engine} & Signed paired receipts covering both short ($\le 32\text{K}$) and extended ($262\text{K}$--$1\text{M}$) context windows \\
+R4 & Cyber Edge & Distill and oracle-RL train Zen~6 Cyber-Edge ($27\text{B}$) with FP4-aware recovery + Kai policy heads (HAI-2026-018) & Verified-finding precision, $0$ scope escapes, offline enclave signature verification (FIPS~204) \\
+R5 & Catalog Hygiene & Retire non-canonical aliases, Flash slugs, duplicate org mirrors, and 4-level 2-bit ternary pretenders (\texttt{PQ2\_0}/\texttt{Q2\_0}/\texttt{mlx-2bit}) & 100\% \texttt{zenlm/*} single-org parity; $0$ legacy 2-bit artifacts marketed as ternary \\
+\bottomrule
+\end{tabularx}
+\caption{Zen~6 Apache-2.0 open-base SOTA update and qualification roadmap. Every phase requires signed pure-Rust receipts before promotion.}
+\label{tab:zen6-roadmap}
+\end{table*}
+
+% ============================================================================
+\section{Zen 6 Canonical Model Cards}
+\label{sec:cards}
+% ============================================================================
+
+To eliminate the card-vs.-artifact defects documented in HIP-0904, we publish
+unified, machine-auditable Model Cards for all five Zen~6 scales
+(Table~\ref{tab:zen6-cards}). All models share the following canonical
+governance metadata:
+
+\begin{itemize}
+  \item \textbf{Developers:} Hanzo AI, Inc.\ (\texttt{San Francisco, CA};
+    CEO Antje Worring; Founding CTO Zach Kelling; \url{https://hanzo.ai}) in
+    partnership with Zoo Labs Foundation Inc.\ (\url{https://zoo.ngo}).
+  \item \textbf{Canonical Organization \& License:} \texttt{zenlm/*} ONLY;
+    Apache-2.0 with mandatory \texttt{LICENSE} and \texttt{NOTICE} files
+    preserving upstream open-base attributions.
+  \item \textbf{Primary Runtime:} \texttt{hanzo-engine} (pure native Rust
+    serving over CUDA, Metal, ROCm, Vulkan, and CPU; OpenAI-compatible
+    \texttt{/v1} API and local desktop offline mode via \url{https://hanzo.app}).
+  \item \textbf{Intended Use:} Local private assistant workflows, multimodal
+    document and screenshot reasoning ($27\text{B}$), structured HIP-0300 MCP
+    tool invocation, software engineering support, and offline enclave
+    deployment.
+  \item \textbf{Out-of-Scope Uses \& Limitations:} Unauthorized intrusion or
+    offensive exploitation, unverified medical/legal/financial decisions, and
+    unmeasured YaRN context extensions beyond $262{,}144$ tokens without local
+    qualification. Uncalibrated zero-shot \texttt{PTQ1\_0} weights are
+    explicitly unsupported; users must consume only QAT-recovered,
+    \texttt{hanzo-gate}-certified \texttt{PTQ1\_0} GGUF builds.
+\end{itemize}
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabularx}{\textwidth}{@{}L{1.1cm}L{1.5cm}L{2.2cm}L{3.4cm}L{1.9cm}L{2.2cm}Y@{}}
+\toprule
+\textbf{Card} & \textbf{Scale/Tier} & \textbf{Arch \& PLE} & \textbf{Canonical Repos} & \textbf{Min RAM (4b/\texttt{PTQ1\_0})} & \textbf{Primary Hardware} & \textbf{Key Qualification Notes} \\
+\midrule
+Z6-0.8B & $0.8\text{B}$ Nano & Dense, No PLE & \texttt{zenlm/zen6-nano-0.8b-*} & $\sim 0.7\text{ GB}$ / $\sim 0.3\text{ GB}$ & Mobile, browser, IoT & Ultra-low-latency local routing \& edge tool dispatch \\
+Z6-2B & $2\text{B}$ Nano & Dense, No PLE & \texttt{zenlm/zen6-nano-2b-*} & $\sim 1.5\text{ GB}$ / $\sim 0.6\text{ GB}$ & Phones, embedded ARM64 & Offline edge assistant; \texttt{PTQ1\_0} requires QAT \\
+Z6-4B & $4\text{B}$ Nano & Dense, No PLE & \texttt{zenlm/zen6-nano-4b-*} & $\sim 2.8\text{ GB}$ / $\sim 1.1\text{ GB}$ & Thin laptops, edge GPU & Balanced local coding \& structured extraction \\
+Z6-9B & $9\text{B}$ Nano & Dense, No PLE & \texttt{zenlm/zen6-nano-9b-*} & $\sim 6.0\text{ GB}$ / $\sim 2.4\text{ GB}$ & 16~GB laptops & Verified $8/8$ BF16, \texttt{Q4\_0} $95\%$ HE / $100\%$ GSM8K; \texttt{PTQ1\_0} QAT mandatory \\
+Z6-27B & $27\text{B}$ Flagship & 64L Hybrid (48 GDN + 16 Full), 333 vision, No PLE & \texttt{zenlm/zen6}, \texttt{-nvfp4}, \texttt{-mlx}, \texttt{-gguf} & $\sim 18\text{ GB}$ / $\sim 6.8\text{ GB}$ & Blackwell GPU, 32--64~GB Apple Silicon, enclave server & Blind \texttt{SEI v1.0} $56.22/100$; upstream NVFP4 GSM8K $97.27\%$; 12/12 \texttt{hanzo-gate} required \\
+\bottomrule
+\end{tabularx}
+\caption{Complete Zen~6 Canonical Model Card Summary across all five dense scales ($0.8\text{B}$--$27\text{B}$). All models ship under Apache-2.0 exclusively in \texttt{zenlm/*} with zero auxiliary PLE.}
+\label{tab:zen6-cards}
+\end{table*}
+
+\subsection{Deployment Quickstart (Pure-Rust Runtime)}
+
+Zen~6 checkpoints execute directly via \texttt{hanzo-engine} without Python
+wrappers:
+\begin{lstlisting}[language=bash]
+# Flagship 27B on NVIDIA Blackwell (NVFP4) or Apple Silicon (MLX 4-bit)
+hanzo-engine serve -m zenlm/zen6 --port 36900
+
+# Portable GGUF (Q4_K_M / Q8_0) or QAT-recovered True-Ternary PTQ1_0
+hanzo-engine serve -m zenlm/zen6-gguf --port 36900
+\end{lstlisting}
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+% ============================================================================
+
+Zen~6 completes the transition of Hanzo AI and Zoo Labs Foundation's dense
+model line from ad-hoc re-hosting to a rigorous, machine-verifiable
+engineering discipline. By enforcing canonical 16-bit BF16-first alignment,
+retiring 4-level 2-bit ternary pretenders in favor of true-ternary
+\texttt{PTQ1\_0} GGUF (GGML type~143, $1.75\text{ bpw}$) backed by mandatory
+BF16-teacher STE/KL QAT recovery, and gating every \texttt{zenlm/*} release on
+a 100\% pure-Rust 12/12 \texttt{hanzo-gate} pipeline, Zen~6 establishes the
+reproducible foundation on which Zen~7's sparse MoE+PLE family and Zen~8's
+adaptive architecture build.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

@@ -1,0 +1,529 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage{xcolor}
+\setlist{nosep,leftmargin=1.25em}
+\emergencystretch=2.5em
+\setlength{\dbltextfloatsep}{7pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{7pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{5pt plus 2pt minus 2pt}
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\dbltopfraction}{0.88}
+\renewcommand{\textfraction}{0.08}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\newtheorem{theorem}{Theorem}
+\newtheorem{proposition}{Proposition}
+\newtheorem{definition}{Definition}
+
+\title{Jin 2 Technical Report: Unified Cross-Modal JEPA, Latent World Alignment, and Native Pure-Rust Execution on Hanzo Engine}
+\author{Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \textit{Hanzo AI, Inc. $\cdot$ San Francisco, CA} \\
+    \texttt{https://hanzo.ai}}
+\date{HIP-0003 $\cdot$ HIP-0019 $\cdot$ HIP-0043 $\cdot$ HIP-0511 \quad Architecture Specification \& Model Card}
+
+\begin{document}
+
+\begingroup
+\title{\fontsize{14}{19}\selectfont Jin 2 Technical Report:\\Unified Cross-Modal JEPA,\\Latent World Alignment, and Native\\Pure-Rust Execution on Hanzo Engine}
+\hanzocoverpage
+\endgroup
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  We specify \textbf{Jin~2}, Hanzo's second-generation unified cross-modal Joint-Embedding Predictive Architecture (JEPA) designed from the ground up for collapse-resistant multimodal perception, action-conditioned latent world alignment, and pure-Rust native execution on \texttt{hanzo-ml} (Hanzo Candle, HIP-0019) and \texttt{hanzo-engine} (HIP-0043). Addressing every architectural and governance gap identified in the Jin~1 audit, Jin~2 decouples discriminative latent perception from open generative decoding (reserved for the Zen family under HIP-0511), replaces unregularized latent MSE with an asymmetric momentum target encoder combined with VICReg variance-covariance anti-collapse regularization and spatially conditioned multi-scale prediction, and introduces metadata-preserving modality adapters where missingness is an explicit conditioning state rather than zero-padding. Downstream, Jin~2 exposes typed interfaces for Sekai's \texttt{latent-world-v1} dynamics profile (HIP-0007~\S10) and Kai's multimodal \texttt{Evidence} plane (HIP-1332~\S4) without serializing visual, acoustic, or sensor streams into prose. Grounded in the real workspace crates of \texttt{hanzoai/ml} and \texttt{hanzoai/engine}, we detail zero-copy \texttt{mmap} SafeTensors loading, per-request bump-arena allocation, fused FlashAttention and quantized matmul kernels across CUDA, Metal, ROCm, CPU, and WebAssembly, and a 16-bit BF16-first training-to-quantization pipeline. Per HIP-0003, HIP-0511, and HIP-1334 scientific honesty rules, we explicitly disclose that \textbf{Jin~2 is a pre-training architectural specification}: while the underlying native Rust tensor and serving crates exist in active workspaces, Jin~2 weights have not been trained or published, and \textbf{zero empirical benchmark scores are claimed}.
+  \end{abstract}
+  \vspace{1.2em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction and Scientific Honesty Disclosure}
+\label{sec:intro}
+
+Modern agentic platforms process heterogeneous evidence---text, code, high-resolution images, video frames, dual-channel speech and acoustic waveforms, and calibrated numeric sensor streams---yet conventionally bolt together separate third-party encoders, serialize intermediate detections into natural-language prompts, and execute inference atop heavy Python runtimes plagued by garbage-collection pauses and Global Interpreter Lock (GIL) contention~\cite{hip0019,hip0043}. \textbf{Jin~2} is Hanzo's clean-sheet architectural specification for a unified, pure-Rust cross-modal Joint-Embedding Predictive Architecture (JEPA)~\cite{lecun2022path,assran2023ijepa,assran2025vjepa2,maes2026leworldmodel} built to solve this perception and latent-alignment bottleneck.
+
+\paragraph{Strict HIP-0003, HIP-0511, and HIP-1334 disclosure.}
+This technical report documents mathematical design, training objectives, native Rust execution architecture, and a prospective evaluation protocol. It makes \textbf{no claim of shipped checkpoints or empirical benchmark superiority}:
+\begin{enumerate}
+  \item \textbf{Pre-training specification status:} Per HIP-0003~\cite{hip0003} and HIP-0511~\cite{hip0511}, no Jin weights exist on Hugging Face or on \texttt{api.hanzo.ai}. Jin~2 will not be listed on any catalog or \texttt{/v1/models} surface until all four HIP-0003~\S3 release-contract gates and HIP-1334~\cite{hip1334} lineage gates pass.
+  \item \textbf{Infrastructure vs.\ weights:} The underlying pure-Rust ML and serving workspace crates (\texttt{hanzoai/ml} and \texttt{hanzoai/engine})~\cite{hanzo_ml_repo,hanzo_engine_repo} are real, actively maintained codebases; the Jin~2 model weights and JEPA training runs built atop them remain prospective.
+  \item \textbf{Zero fabricated benchmarks:} Every evaluation table in Section~\ref{sec:eval} explicitly specifies prospective target protocols and baseline comparisons (such as frozen SigLIP~2, Qwen3-Embedding, and V-JEPA~2 encoders) with status marked \emph{Pending Weights}.
+\end{enumerate}
+
+\section{Architectural Evolution from Jin 1 to Jin 2}
+\label{sec:evolution}
+
+Whereas Jin~1 coupled a legacy Diffusion Transformer with unregularized cross-scale MSE and Python-first pseudocode, Jin~2 redesigns every layer around four principles: (i)~clean separation of predictive perception from open generation, (ii)~provable anti-collapse regularization, (iii)~strict metadata and missingness fidelity for downstream world modeling (Sekai) and bounded decisions (Kai), and (iv)~100\% pure-Rust execution with zero Python runtime dependency. Table~\ref{tab:delta} summarizes the architectural delta.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Architectural evolution from Jin~1 (legacy specification) to Jin~2 (native pure-Rust specification).}
+\label{tab:delta}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.7cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Architectural Axis} & \textbf{Jin~1 (Legacy Spec., Draft/Unbuilt)} & \textbf{Jin~2 (Redesigned Native Rust Spec.)} \\
+\midrule
+Primary Role & Coupled multimodal perception + diffusion generation & Dedicated cross-modal perception \& latent world alignment (generation delegated to Zen, HIP-0511) \\
+Collapse Prevention & Unregularized MSE in Stage~1/3; reliant on InfoNCE & Asymmetric EMA target encoder $f_{\bar{\theta}}$ + VICReg variance-covariance regularization (Theorem~\ref{thm:vicreg}) \\
+Multi-Scale Vision & Unlocalized z-JEPA MSE over 4 zoom levels & Coordinate- and scale-conditioned masked latent prediction over spatio-temporal blocks \\
+Missing Modalities & Omitted from token concatenation & Explicit missingness mask tokens + sensor quality/calibration metadata (HIP-0007~\S10, HIP-1332~\S4) \\
+Audio Representation & 80-bin mel-spectrogram projection only & Dual-channel speech + raw acoustic/spectral features (HIP-1332~\S4.4) \\
+Downstream Alignment & Standalone classification/generation heads & Typed Sekai \texttt{latent-world-v1} action-conditioned dynamics + Kai \texttt{Evidence} adapters \\
+Execution Runtime & Legacy Python/PyTorch research sketches & Pure Rust: \texttt{hanzo-ml} (Candle, HIP-0019) + \texttt{hanzo-engine} (HIP-0043); CUDA/Metal/ROCm/CPU/WASM \\
+Weight Format & Unspecified & Canonical 16-bit BF16 \texttt{safetensors} primary + fresh GGUF / FP8 / NVFP4 / true-ternary quantize-down \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Unified Cross-Modal JEPA Architecture}
+\label{sec:arch}
+
+Jin~2 implements an asymmetric Joint-Embedding Predictive Architecture comprising four components: (1)~metadata-preserving modality adapters, (2)~a shared sparse-MoE Context Encoder $f_\theta$, (3)~an exponential moving average (EMA) Target Encoder $f_{\bar{\theta}}$, and (4)~a lightweight Latent Predictor $g_\psi$ conditioned on masked target coordinates, modality IDs, and optional actions (Figure~\ref{fig:jin2-arch}).
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 5.5mm,
+  adp/.style={draw=hzblue!75, fill=hzblue!10, rounded corners=2pt, minimum width=27mm, minimum height=8mm, align=center},
+  enc/.style={draw=hzslate!80, fill=hzslate!10, rounded corners=2pt, minimum width=46mm, minimum height=11mm, align=center},
+  ema/.style={draw=hzgreen!75, fill=hzgreen!10, dashed, rounded corners=2pt, minimum width=46mm, minimum height=11mm, align=center},
+  pred/.style={draw=hzblue!80, fill=hzblue!14, rounded corners=2pt, minimum width=40mm, minimum height=10mm, align=center},
+  loss/.style={draw=hzred!75, fill=hzred!10, rounded corners=2pt, minimum width=36mm, minimum height=9mm, align=center},
+  cons/.style={draw=hzgreen!80, fill=hzgreen!14, rounded corners=2pt, minimum width=35mm, minimum height=8.5mm, align=center},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!85, line width=0.5pt},
+  darr/.style={-{Latex[length=1.8mm]}, hzgreen!75, dashed, line width=0.5pt}
+]
+  % Adapters
+  \node[adp] (at) {\textbf{Text/Code}\\BPE + RoPE};
+  \node[adp, right=4mm of at] (av) {\textbf{Vision/Video}\\2D/3D Patches};
+  \node[adp, right=4mm of av] (aa) {\textbf{Audio}\\Speech + Acoustic};
+  \node[adp, right=4mm of aa] (as) {\textbf{Telemetry}\\Units + Calib.};
+  \node[adp, right=4mm of as, fill=hzred!8, draw=hzred!60] (am) {\textbf{Missingness}\\Explicit Mask};
+
+  % Encoders
+  \node[enc, below=8mm of av, xshift=-5mm] (ctx) {\textbf{Context Encoder} $f_\theta$\\Sparse MoE + RoPE + FlashAttn\\(Visible Context Blocks $x_{\mathrm{ctx}}$)};
+  \node[ema, right=14mm of ctx] (tgt) {\textbf{EMA Target Encoder} $f_{\bar{\theta}}$\\Stop-Grad: $\bar{\theta}\leftarrow\tau\bar{\theta}+(1-\tau)\theta$\\(Full / Target Blocks $x_{\mathrm{tgt}}$)};
+
+  % Predictor & Loss
+  \node[pred, below=7mm of ctx] (pr) {\textbf{Latent Predictor} $g_\psi$\\Conditioned on Mask Coords,\\Modality ID, Scale, Action $a_t$};
+  \node[loss, below=7mm of tgt] (ls) {\textbf{Anti-Collapse JEPA Loss}\\Smooth-$L_1$ + VICReg ($\mathcal{L}_{\mathrm{var}}, \mathcal{L}_{\mathrm{cov}}$)\\+ $\mathcal{L}_{\mathrm{xmodal}}$ + $\mathcal{L}_{\mathrm{aux}}$};
+
+  % Downstream
+  \node[cons, below=8mm of pr, xshift=-22mm] (sek) {\textbf{Sekai} (\texttt{latent-world-v1})\\Action Dynamics $h_\phi(z_t, a_t)$};
+  \node[cons, right=5mm of sek] (kai) {\textbf{Kai} (HIP-1332 \S4)\\Typed \texttt{Evidence} Space};
+  \node[cons, right=5mm of kai, fill=hzslate!8, draw=hzslate!65] (zen) {\textbf{Zen} (Optional Bridge)\\Cross-Modal Retrieval};
+
+  \draw[arr] (at.south) -- ++(0,-2.5mm) -| (ctx.north west);
+  \draw[arr] (av.south) -- (ctx.north);
+  \draw[arr] (aa.south) -- ++(0,-2.5mm) -| (ctx.north east);
+  \draw[arr] (as.south) -- ++(0,-2.5mm) -| (tgt.north);
+  \draw[arr] (am.south) -- ++(0,-3.5mm) -| ([xshift=14mm]ctx.north);
+  \draw[darr] (ctx.east) -- node[above, font=\tiny]{EMA} (tgt.west);
+  \draw[arr] (ctx.south) -- node[left, font=\tiny]{$z_{\mathrm{ctx}}$} (pr.north);
+  \draw[arr] (pr.east) -- node[above, font=\tiny]{$\hat{z}_{\mathrm{tgt}}$} (ls.west);
+  \draw[arr] (tgt.south) -- node[right, font=\tiny]{$z_{\mathrm{tgt}}$ (sg)} (ls.north);
+  \draw[arr] (ctx.south west) -- ++(-6mm,0) |- (sek.west);
+  \draw[arr] (pr.south) -- (kai.north);
+  \draw[arr] (pr.south east) -- ++(0,-3mm) -| (zen.north);
+\end{tikzpicture}%
+}
+\caption{Jin~2 unified cross-modal JEPA architecture. Metadata-preserving modality adapters and explicit missingness masks feed a sparse-MoE Context Encoder $f_\theta$ trained against an EMA Target Encoder $f_{\bar{\theta}}$ via a coordinate- and action-conditioned Latent Predictor $g_\psi$ regularized by VICReg anti-collapse terms.}
+\label{fig:jin2-arch}
+\end{figure*}
+
+\subsection{Metadata-Preserving Modality Adapters}
+
+Following HIP-0007~\S10 and HIP-1332~\S4, every modality adapter binds structural metadata to its latent tokens so physical meaning is preserved without prose serialization:
+\begin{itemize}
+  \item \textbf{Text and code:} Rust-native byte-level BPE tokenizer (\texttt{tokenizers} crate) projected with Rotary Positional Embeddings (RoPE)~\cite{su2024roformer}.
+  \item \textbf{Vision and video:} Spatio-temporal 2D/3D patch tubelets ($14\times 14$ spatial patches, temporal stride $2$ for video clips) with explicit frame timestamps and spatial bounding-box coordinates for multi-scale cropping.
+  \item \textbf{Dual-channel audio:} Per HIP-1332~\S4.4, acoustic streams encode both speech-aligned log-mel frames and non-speech spectral/acoustic descriptors (supporting alarms, vibration, and environmental events that transcripts erase).
+  \item \textbf{Calibrated numeric telemetry:} Continuous sensor readings enter as tuple embeddings $(v, \mathrm{unit}, \Delta t, \sigma_{\mathrm{cal}}, q_{\mathrm{qual}})$ so $43.2\,^\circ\mathrm{C}$ and $43.2\,\mathrm{psi}$ occupy distinct subspaces and expired calibration downweights effective precision.
+  \item \textbf{Explicit missingness conditioning:} Absent or dropped modalities emit a dedicated typed missingness token $\mathbf{e}_{\mathrm{miss}}(m)$ plus a binary availability mask $\mathbf{m}_{\mathrm{avail}} \in \{0, 1\}^{|\mathcal{M}|}$, guaranteeing that missing sensors are never represented as synthetic zero vectors.
+\end{itemize}
+
+\subsection{Sparse-MoE Backbone and Asymmetric Predictor}
+
+Both $f_\theta$ and $f_{\bar{\theta}}$ share a pre-RMSNorm Transformer architecture using Grouped-Query Attention (GQA) with RoPE, FlashAttention-2/3 kernels~\cite{dao2023flashattention2}, and top-$k$ ($k=2$) sparse SwiGLU MoE blocks~\cite{fedus2022switch} with router $z$-loss and load balancing. To contain quadratic token cost on high-resolution video or audio, modality adapters apply Perceiver-style or strided local compression before global cross-modal layers.
+
+The predictor $g_\psi$ is intentionally narrower and shallower than $f_\theta$ (a bottleneck transformer). Given visible context latents $Z_{\mathrm{ctx}} = f_\theta(x_{\mathrm{ctx}})$ and query mask tokens $\mathbf{q}_j = \mathbf{e}_{\mathrm{mask}} + \mathrm{pos}(r_j) + \mathbf{u}_{m_j} + \mathrm{scale}(\sigma_j)$ encoding the target spatial/temporal region $r_j$, target modality $m_j$, and zoom scale $\sigma_j$, the predictor outputs target latent estimates $\hat{Z}_{\mathrm{tgt}} = g_\psi(Z_{\mathrm{ctx}}, \{\mathbf{q}_j\})$. Conditioning explicitly on $(r_j, m_j, \sigma_j)$ resolves Jin~1's unlocalized one-to-many regression flaw.
+
+\section{Collapse-Resistant Training Objectives and Curriculum}
+\label{sec:objectives}
+
+HIP-0007~\S10 mandates that every joint-embedding architecture explicitly state how representation collapse is prevented. Jin~2 combines asymmetric EMA target encoding ($\bar{\theta} \leftarrow \tau \bar{\theta} + (1 - \tau)\theta$ with cosine schedule $\tau \in [0.996, 0.9995]$ and stop-gradient $\operatorname{sg}(\cdot)$) with explicit VICReg variance and covariance penalties~\cite{bardes2022vicreg} across every training stage.
+
+\subsection{Composite Objective}
+
+Let $Z \in \mathbb{R}^{B \times d}$ denote a batch of pooled or token-sampled representations with per-dimension standard deviation $S_j(Z) = \sqrt{\operatorname{Var}(Z_{:,j}) + \epsilon}$ and empirical covariance matrix $C(Z) = \frac{1}{B-1}\sum_{b=1}^B (z_b - \bar{z})(z_b - \bar{z})^\top$. Jin~2 defines five explicit loss terms:
+\begin{align}
+  \mathcal{L}_{\mathrm{JEPA}} &= \frac{1}{|M|}\sum_{j \in M} \rho_\delta\!\Bigl(\hat{z}_j - \operatorname{sg}\bigl(\mathrm{LN}(z_j^{\bar{\theta}})\bigr)\Bigr), \label{eq:l-jepa}\\
+  \mathcal{L}_{\mathrm{xmodal}} &= \frac{1}{|\mathcal{P}|}\sum_{(m_1 \to m_2) \in \mathcal{P}} \rho_\delta\!\Bigl(g_\psi(Z_{m_1}, \mathbf{q}_{m_2}) \nonumber\\
+  &\qquad\qquad\qquad\qquad - \operatorname{sg}\bigl(\mathrm{LN}(Z_{m_2}^{\bar{\theta}})\bigr)\Bigr), \label{eq:l-xmodal}\\
+  \mathcal{L}_{\mathrm{var}}(Z) &= \frac{1}{d}\sum_{j=1}^d \max\!\bigl(0,\; \gamma_v - S_j(Z)\bigr), \label{eq:l-var}\\
+  \mathcal{L}_{\mathrm{cov}}(Z) &= \frac{1}{d}\sum_{i \neq j} \bigl[C(Z)_{i,j}\bigr]^2, \label{eq:l-cov}\\
+  \mathcal{L}_{\mathrm{aux}} &= K \sum_{e=1}^K f_e \bar{p}_e + \frac{\lambda_z}{N}\sum_{i=1}^N \Bigl(\ln \sum_{e=1}^K e^{r_{i,e}}\Bigr)^2, \label{eq:l-aux}
+\end{align}
+where $\rho_\delta$ is the Huber (Smooth-$L_1$) loss, $\mathrm{LN}$ applies parameter-free layer normalization to EMA targets, $\gamma_v = 1.0$ is the target standard-deviation hinge, and $\mathcal{L}_{\mathrm{aux}}$ balances MoE expert utilization while stabilizing router logits $r_{i,e}$. For temporal and action-labeled sequences, Jin~2 adds an action-conditioned transition loss:
+\begin{equation}
+  \mathcal{L}_{\mathrm{dyn}} = \mathbb{E}\!\Bigl[\rho_\delta\!\bigl(h_\phi(z_t, a_t) - \operatorname{sg}(\mathrm{LN}(z_{t+1}^{\bar{\theta}}))\bigr)\Bigr].
+  \label{eq:l-dyn}
+\end{equation}
+The full objective is $\mathcal{L}_{\mathrm{Jin2}} = \mathcal{L}_{\mathrm{JEPA}} + \lambda_x \mathcal{L}_{\mathrm{xmodal}} + \lambda_v \mathcal{L}_{\mathrm{var}} + \lambda_c \mathcal{L}_{\mathrm{cov}} + \lambda_a \mathcal{L}_{\mathrm{aux}} + \lambda_d \mathcal{L}_{\mathrm{dyn}}$.
+
+\begin{theorem}[Variance-Hinge Anti-Collapse Bound]
+\label{thm:vicreg}
+For any batch $Z \in \mathbb{R}^{B \times d}$ ($B \ge 2$) and regularization weight $\lambda_v > 0$, $\gamma_v > \sqrt{\epsilon} > 0$, any constant collapsed encoder $f_\theta(\cdot) \equiv \mathbf{c} \in \mathbb{R}^d$ incurs strictly positive penalty
+\begin{equation}
+  \lambda_v\,\mathcal{L}_{\mathrm{var}}(Z) = \lambda_v\bigl(\gamma_v - \sqrt{\epsilon}\bigr) > 0,
+\end{equation}
+whereas a full-rank isotropic representation with $\operatorname{Var}(Z_{:,j}) \ge \gamma_v^2$ and $C(Z)_{i,j} = 0$ ($i \neq j$) achieves $\mathcal{L}_{\mathrm{var}}(Z) = \mathcal{L}_{\mathrm{cov}}(Z) = 0$. Moreover, if the dimensional collapse rank is $r < d$, at least $d - r$ rotated coordinates contribute non-zero variance penalty under covariance decorrelation.
+\end{theorem}
+
+\begin{proof}
+Under constant collapse $z_b = \mathbf{c}$ for all $b \in \{1, \dots, B\}$, $\operatorname{Var}(Z_{:,j}) = 0$ for every coordinate $j \in \{1, \dots, d\}$, hence $S_j(Z) = \sqrt{\epsilon}$ and $\max(0, \gamma_v - \sqrt{\epsilon}) = \gamma_v - \sqrt{\epsilon} > 0$. Averaging across $d$ dimensions yields $\lambda_v \mathcal{L}_{\mathrm{var}}(Z) = \lambda_v(\gamma_v - \sqrt{\epsilon}) > 0$. Conversely, when $\operatorname{Var}(Z_{:,j}) \ge \gamma_v^2$ and off-diagonal covariances vanish, every hinge term is identically zero and $\mathcal{L}_{\mathrm{cov}}(Z) = 0$.
+\end{proof}
+
+\subsection{16-Bit BF16-First Training Curriculum and Target Tiers}
+
+Per Hanzo's canonical training regime, all primary Jin~2 representation learning MUST run in \textbf{16-bit BF16} (never directly on 4-bit quantized weights) across four stages: (1)~within-modality masked JEPA with VICReg anti-collapse, (2)~cross-modal predictive alignment with explicit modality-dropout masks (simulating missing sensors), (3)~multi-scale coordinate-conditioned pyramid prediction and action-conditioned transition training, and (4)~fresh quantize-down from canonical BF16 \texttt{safetensors} to deployment formats. Table~\ref{tab:jin2-scales} lists the three planned target tiers; all remain unreleased specifications.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Jin~2 target architectural scale tiers (\emph{Target Specification / Unreleased}; zero trained weights exist).}
+\label{tab:jin2-scales}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}lcccc>{\raggedright\arraybackslash}Xl@{}}
+\toprule
+\textbf{Tier (Spec.)} & \textbf{Total / Active} & \textbf{Dim $d$} & \textbf{Layers} & \textbf{Experts} & \textbf{Target Hardware} & \textbf{Status} \\
+\midrule
+Jin-2 Nano & 1.2B / 0.4B & 1024 & 12 & 8 (Top-2) & Edge CPU / Metal / WASM & Unreleased Spec. \\
+Jin-2 Base & 8.0B / 2.2B & 2560 & 24 & 16 (Top-2) & Single GPU / Workstation & Unreleased Spec. \\
+Jin-2 Large & 32B / 6.5B & 4096 & 36 & 32 (Top-2) & Datacenter GPU Server & Unreleased Spec. \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Latent World Alignment with Sekai and Kai}
+\label{sec:alignment}
+
+Jin~2 is architected as the shared multimodal perceptual substrate feeding both \textbf{Sekai} (world belief modeling, HIP-0007~\cite{hip0007}) and \textbf{Kai} (typed decision programs, HIP-1332~\cite{hip1332}), as illustrated in Figure~\ref{fig:alignment}.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm,
+  blk/.style={draw, rounded corners=2pt, minimum height=7.5mm, text width=68mm, align=center, inner sep=3pt},
+  j2/.style={blk, fill=hzblue!12, draw=hzblue!75},
+  dyn/.style={blk, fill=hzgreen!12, draw=hzgreen!75},
+  kai/.style={blk, fill=hzslate!10, draw=hzslate!70},
+  pol/.style={blk, fill=hzred!10, draw=hzred!70},
+  arr/.style={-{Latex[length=1.6mm]}, hzslate!85, line width=0.5pt}
+]
+  \node[j2] (enc) {\textbf{Jin~2 Context Encoder $f_\theta$} (Frozen Base + Adapters)\\Latents $z_t$ + Missingness Mask + Encoder Revision Digest};
+  \node[dyn, below=of enc] (hphi) {\textbf{Action-Conditioned Ensemble $h_\phi^{(1..M)}(z_t, a_t)$}\\$\hat{\mu}_{t+1}$ + Aleatoric $\hat{\sigma}_{\mathrm{ale}}^2$ + Epistemic $\hat{\sigma}_{\mathrm{epi}}^2$ (\texttt{latent-world-v1})};
+  \node[kai, below=of hphi] (ev) {\textbf{Sekai \texttt{/v1/worlds}} $\;\longleftrightarrow\;$ \textbf{Kai \texttt{POST /v1/decisions}}\\Counterfactual Rollouts \& Typed \texttt{Evidence} Packages};
+  \node[pol, below=of ev] (gate) {\textbf{Deterministic Policy} (\texttt{ALLOW < ASK < DENY})\\No Execution Authority in Jin~2, Sekai, or Kai};
+
+  \draw[arr] (enc) -- (hphi);
+  \draw[arr] (hphi) -- (ev);
+  \draw[arr] (ev) -- (gate);
+\end{tikzpicture}%
+}
+\caption{Latent world alignment from Jin~2 into Sekai (\texttt{latent-world-v1}) and Kai (\texttt{Evidence} adapters), terminating at deterministic Policy.}
+\label{fig:alignment}
+\end{figure}
+
+\paragraph{Sekai \texttt{latent-world-v1} dynamics interface.}
+For action-conditioned trajectory prediction, Jin~2 attaches a compact $M$-member distributional dynamics ensemble $\{h_\phi^{(m)}(z_t, a_t) = (\mu_{t+1}^{(m)}, \sigma_{t+1}^{(m)2})\}_{m=1}^M$ predicting future latents in the frozen Jin~2 embedding space. By the law of total variance, predictive uncertainty separates cleanly into aleatoric and epistemic components:
+\begin{align}
+  \mathrm{Var}_{\mathrm{tot}} &= \underbrace{\frac{1}{M}\sum_{m=1}^M \sigma_{t+1}^{(m)2}}_{\text{aleatoric (process)}}
+    + \underbrace{\frac{1}{M}\sum_{m=1}^M \bigl(\mu_{t+1}^{(m)} - \bar{\mu}_{t+1}\bigr)^2}_{\text{epistemic (disagreement)}}.
+  \label{eq:uq}
+\end{align}
+Per HIP-0007~\S10, Jin~2 explicitly tags diagonal variance rollouts without Jacobian transport as \emph{approximate}, treats ensemble disagreement as an empirical estimator rather than a calibration guarantee, and never labels a Gaussian distance-plus-variance score as exact categorical EFE.
+
+\paragraph{Kai \texttt{Evidence} adapter contract.}
+Per HIP-1332~\S4, Kai consumes structured \texttt{Evidence} objects carrying \texttt{modality}, \texttt{source}, \texttt{time}, \texttt{payload}, \texttt{provenance}, \texttt{uncertainty}, and \texttt{metadata}. Jin~2 acts as a cached, immutable-revision encoder producing unfused latent payloads once per changed evidence state, enabling Kai to render calibrated \texttt{choice}, \texttt{predicate}, \texttt{score}, or \texttt{defer} outputs directly over multimodal features without converting images, waveforms, or telemetry into lossy text descriptions.
+
+\section{Pure-Rust Execution Stack}
+\label{sec:rust-stack}
+
+In accordance with Hanzo's pure-Rust ML infrastructure standard (HIP-0019~\cite{hip0019}, HIP-0043~\cite{hip0043}, and~\cite{hanzo_candle_paper}), Jin~2 is designed natively for the \texttt{hanzoai/ml} (Hanzo Candle) tensor library and the \texttt{hanzoai/engine} serving runtime, eliminating Python runtime bloat, GIL scheduling contention, and non-deterministic garbage-collection pauses (Figure~\ref{fig:rust-stack}).
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm,
+  band/.style={draw, rounded corners=2pt, minimum height=9mm, text width=142mm, align=center, inner sep=4pt},
+  l1/.style={band, fill=hzblue!12, draw=hzblue!75},
+  l2/.style={band, fill=hzgreen!12, draw=hzgreen!75},
+  l3/.style={band, fill=hzslate!10, draw=hzslate!70},
+  hw/.style={draw=hzslate!75, fill=hzslate!6, rounded corners=2pt, minimum width=26mm, minimum height=8mm, align=center},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!85, line width=0.5pt}
+]
+  \node[l1] (srv) {\textbf{Serving \& Control Surface (\texttt{hanzoai/engine})}\\
+    \texttt{hanzo-server} / \texttt{hanzo-server-core} (HTTP, SSE, OpenAPI) \;$\cdot$\; \texttt{hanzo-llm-mcp} (MCP) \;$\cdot$\; \texttt{hanzo-router} (Enso) \;$\cdot$\; \texttt{hanzo-train}};
+
+  \node[l2, below=of srv] (pipe) {\textbf{Jin~2 Multimodal Rust Pipeline}\\
+    \texttt{hanzo-vision} (2D/3D Patches) \;$\cdot$\; \texttt{hanzo-audio} (Mel + Acoustic) \;$\cdot$\; \texttt{hanzo-transformers} (MoE + RoPE + Predictor) \;$\cdot$\; \texttt{hanzo-paged-attn} \;$\cdot$\; \texttt{hanzo-quant}};
+
+  \node[l3, below=of pipe] (core) {\textbf{Tensor \& Kernel Core (\texttt{hanzoai/ml} / Hanzo Candle)}\\
+    \texttt{hanzo-ml} (Zero-Copy \texttt{mmap} SafeTensors, Bump Arena, View Ops) \;$\cdot$\; \texttt{hanzo-nn} \;$\cdot$\; \texttt{hanzo-flash-attn-v3} \;$\cdot$\; \texttt{hanzo-research} (HIP-1334)};
+
+  \node[hw, below=6mm of core, xshift=-58mm] (cuda) {\textbf{CUDA}\\cuBLAS, \texttt{cudarc}\\FlashAttn-2/3};
+  \node[hw, right=3mm of cuda] (metal) {\textbf{Metal}\\Apple Silicon\\\texttt{objc2-metal}};
+  \node[hw, right=3mm of metal] (rocm) {\textbf{ROCm}\\\texttt{hanzo-rocm}\\Kernels};
+  \node[hw, right=3mm of rocm] (cpu) {\textbf{CPU}\\Accelerate / MKL\\AVX2 / NEON};
+  \node[hw, right=3mm of cpu] (wasm) {\textbf{WASM}\\SIMD128 Edge\\(Proposed)};
+
+  \draw[arr] (srv) -- (pipe);
+  \draw[arr] (pipe) -- (core);
+  \draw[arr] (core.south -| cuda.north) -- (cuda.north);
+  \draw[arr] (core.south -| metal.north) -- (metal.north);
+  \draw[arr] (core.south -| rocm.north) -- (rocm.north);
+  \draw[arr] (core.south -| cpu.north) -- (cpu.north);
+  \draw[arr] (core.south -| wasm.north) -- (wasm.north);
+\end{tikzpicture}%
+}
+\caption{Pure-Rust execution stack for Jin~2 grounded in the verified workspace crates of \texttt{hanzoai/ml} and \texttt{hanzoai/engine}. Every stage from SafeTensors \texttt{mmap} loading to FlashAttention kernel dispatch and MCP/HTTP serving compiles into a statically linked Rust binary.}
+\label{fig:rust-stack}
+\end{figure*}
+
+\subsection{Tensor Engine, Zero-Copy Memory, and Kernel Fusion}
+
+Table~\ref{tab:crates} maps the real crates inspected in the \texttt{hanzoai/ml} and \texttt{hanzoai/engine} Cargo workspaces to their roles in Jin~2. Three systems mechanisms from HIP-0019~\cite{hip0019} and~\cite{hanzo_candle_paper} govern runtime efficiency:
+\begin{enumerate}
+  \item \textbf{Zero-copy SafeTensors \texttt{mmap}:} Weights load via \texttt{memmap2} and \texttt{safetensors} without heap duplication, enabling instant cold start and OS page sharing across worker processes.
+  \item \textbf{Per-request bump arena \& zero-copy views:} Intermediate activations allocate sequentially from a pre-sized request arena freed atomically upon completion, while \texttt{reshape}, \texttt{transpose}, \texttt{slice}, and \texttt{expand} manipulate layout strides without copying backing buffers.
+  \item \textbf{Fused kernels via \texttt{CustomOp}:} Sequential element-wise ops, RMSNorm$+$residual, FlashAttention-2/3, and on-the-fly quantized matmul dispatch cleanly across CUDA (\texttt{hanzo-kernels}, \texttt{hanzo-\allowbreak flash-\allowbreak attn-\allowbreak v3}), Apple Silicon Metal (\texttt{hanzo-\allowbreak metal-\allowbreak kernels}), ROCm (\texttt{hanzo-\allowbreak rocm-\allowbreak kernels}), and CPU BLAS/SIMD.
+\end{enumerate}
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Verified pure-Rust workspace crates in \texttt{hanzoai/ml} and \texttt{hanzoai/engine} mapped to Jin~2 execution roles.}
+\label{tab:crates}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.5cm}@{}}
+\toprule
+\textbf{Crate} & \textbf{Workspace} & \textbf{Role in Jin~2 Execution} & \textbf{Backend Coverage} \\
+\midrule
+\texttt{hanzo-ml} & \texttt{hanzoai/ml} & Core \texttt{Tensor}, \texttt{DType}, \texttt{Device}, layout views, autograd, \texttt{mmap} SafeTensors & CPU, CUDA, Metal, ROCm, WASM \\
+\texttt{hanzo-nn} & \texttt{hanzoai/ml} & \texttt{Linear}, \texttt{Conv2d}, \texttt{RMSNorm}, RoPE, SwiGLU, \texttt{VarBuilder} & All \texttt{hanzo-ml} backends \\
+\texttt{hanzo-transformers} & \texttt{hanzoai/ml} & Reference model architectures (target host for Jin~2 MoE/JEPA modules) & All \texttt{hanzo-ml} backends \\
+\texttt{hanzo-kernels} / \texttt{metal} / \texttt{rocm} & \texttt{hanzoai/ml} & Custom fused GPU shaders (Q4/Q5 matmul, fused RMSNorm, attention) & CUDA, Metal, ROCm \\
+\texttt{hanzo-flash-attn-v3} & \texttt{hanzoai/ml} & $\mathcal{O}(N)$-memory tiled FlashAttention kernels & CUDA (Ampere/Hopper/Blackwell) \\
+\texttt{hanzo-train} / \texttt{research} & \texttt{hanzoai/ml} & Native Rust BF16 training loops and HIP-1334 lineage/gate recording & CPU, CUDA, Metal \\
+\texttt{hanzo-vision} / \texttt{audio} & \texttt{hanzoai/engine} & Multimodal image/video patching and \texttt{symphonia}/\texttt{rustfft} acoustic frontends & CPU + GPU handoff \\
+\texttt{hanzo-engine} / \texttt{quant} / \texttt{paged-attn} & \texttt{hanzoai/engine} & \texttt{ModelPipeline}, continuous batching, ISQ/GGUF quant, PagedAttention & CPU, CUDA, Metal \\
+\texttt{hanzo-server-core} / \texttt{llm-mcp} & \texttt{hanzoai/engine} & Axum HTTP/SSE endpoints, OpenAPI (\texttt{utoipa}), MCP server surface & Cross-platform Rust \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Compile-Time Type-Safe Rust Interfaces}
+
+Leveraging Rust's ownership and trait system (whose memory-safety invariants are formalized by RustBelt~\cite{jung2018rustbelt}), Jin~2 catches device mismatches, dtype conflicts, and lifetime errors at compile time or via structured \texttt{Result} errors without null pointers or data races. Listing~\ref{lst:jin2-traits} shows the target native Rust trait surface integrating Jin~2 into \texttt{hanzo-ml} and \texttt{hanzo-engine}.
+
+\begin{lstlisting}[float=t, language=Rust, caption={Target pure-Rust trait surface for Jin~2 modality adapters, missingness masks, and latent prediction on \texttt{hanzo-ml}.}, label={lst:jin2-traits}]
+pub enum ModalityKind {
+    Text, Vision, Video, Audio,
+    Telemetry, Custom(String),
+}
+
+pub struct ModalityInput {
+    pub kind: ModalityKind,
+    pub tensor: Option<Tensor>, // None = missing
+    pub revision: String,       // adapter digest
+    pub timestamp_ns: u64,
+    pub quality_score: f32,
+}
+
+pub trait JinModalityAdapter: Send + Sync {
+    fn kind(&self) -> ModalityKind;
+    fn encode_or_mask(
+        &self,
+        input: &ModalityInput,
+        device: &Device,
+    ) -> Result<(Tensor, Tensor)>;
+}
+
+pub trait JinLatentPipeline: Send + Sync {
+    fn encode_context(
+        &self,
+        inputs: &[ModalityInput],
+    ) -> Result<Tensor>;
+
+    fn predict_latents(
+        &self,
+        context: &Tensor,
+        target_queries: &Tensor,
+    ) -> Result<Tensor>;
+}
+\end{lstlisting}
+
+\section{Quantization, Formats, and Multi-Target Serving}
+\label{sec:quant}
+
+Jin~2 strictly separates canonical training storage from deployment quantization (HIP-0019~\cite{hip0019}, HIP-0043~\cite{hip0043}). Master weights are persisted exclusively as 16-bit BF16 \texttt{safetensors}~\cite{safetensors2023}. Every serving format is quantized \emph{fresh} from the canonical BF16 master (Table~\ref{tab:formats}), forbidding patching deltas onto stale quantized checkpoints or conflating 2-bit quantizers with true ternary representations.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Jin~2 target storage and deployment quantization matrix (HIP-0019, HIP-0043, canonical BF16-first regime).}
+\label{tab:formats}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{2.8cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{2.8cm}@{}}
+\toprule
+\textbf{Format / Scheme} & \textbf{Precision} & \textbf{Target Backend} & \textbf{Role in Jin~2 Stack} & \textbf{Verification Gate} \\
+\midrule
+SafeTensors (BF16) & 16-bit & CUDA, Metal, ROCm & Canonical master weights; zero-copy \texttt{mmap}; non-executable & Primary master digest \\
+FP8 / NVFP4 & 8-bit / 4-bit & Blackwell / Hopper CUDA & High-throughput datacenter multimodal serving & Parity vs.\ BF16 master \\
+GGUF \texttt{Q8\_0} / \texttt{Q5\_K\_M} / \texttt{Q4\_K\_M} & 8 / 5.5 / 4.5 bpw & Metal, CPU, CUDA & Workstation and edge serving via \texttt{hanzo-engine}~\cite{ggml2023} & Header checksum + eval \\
+True Ternary \texttt{PTQ1\_0} GGUF & 1.75 bpw ($\{-1,0,+1\}$) & CUDA, Metal, ROCm, CPU & Ultra-compact Nano/Mini tier \emph{only after} BF16-teacher QAT recovery & Mandatory QAT + gate pass \\
+WASM SIMD128 (Proposed) & 4--8 bpw & Browser CPU & Local browser perception (HIP-0019, HIP-0043 local profile) & Fail-closed offline test \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+Under HIP-0043's local and browser execution profile~\cite{hip0043}, a local-only Jin~2 request MUST fail closed when the requested backend, memory budget, or local artifact is unavailable rather than silently routing private visual or sensor evidence to a remote cloud provider.
+
+\section{Prospective Evaluation Protocol and Release Gates}
+\label{sec:eval}
+
+Before Jin~2 can transition HIP-0003 from \texttt{Draft} to \texttt{Final} or appear in any public catalog, every released tier must satisfy both the four HIP-0003~\S3 gates and the four HIP-1334 lineage rules: (1)~no result without lineage, (2)~no claim without an evaluation, (3)~no promotion without a prospectively frozen gate, and (4)~no training row without provenance and declared purpose~\cite{hip0003,hip1334}.
+
+Table~\ref{tab:prospective-eval} defines the complete prospective evaluation suite for Jin~2. Critically, per HIP-0007~\S10, Jin~2 must demonstrate a measured gain over \emph{frozen single-modality baselines} (e.g., SigLIP~2~\cite{tschannen2025siglip2} for vision, Qwen3-Embedding~\cite{zhang2025qwen3emb} for text, and V-JEPA~2~\cite{assran2025vjepa2} for video) on identical held-out splits and matched compute budgets before claiming end-to-end multimodal superiority.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Prospective evaluation suite and release-gate protocol for Jin~2 (HIP-0003~\S3, HIP-0007~\S12, HIP-1334). Zero empirical scores are claimed prior to training.}
+\label{tab:prospective-eval}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}X>{\raggedright\arraybackslash}p{3.3cm}>{\raggedright\arraybackslash}p{2.4cm}>{\raggedright\arraybackslash}p{2.0cm}@{}}
+\toprule
+\textbf{Evaluation Track} & \textbf{Prospective Benchmarks \& Metrics} & \textbf{Required Baselines} & \textbf{Required Receipt} & \textbf{Status} \\
+\midrule
+Vision & ImageNet-1k linear probe \& attentive probe; dense localization; multi-scale ROI accuracy & Frozen SigLIP~2, I-JEPA, DINOv2 & Dataset digest, seed, commit, per-item log & \textit{Pending Weights} \\
+Audio-Text & AudioCaps / Clotho retrieval (R@1/R@10); non-speech acoustic event classification & CLAP, Whisper-only transcript baseline & Dual-channel ablation, split barrier & \textit{Pending Weights} \\
+Video \& Latent World & Action-conditioned multi-step latent NLL, rollout RMSE, calibration (ECE), Sekai \texttt{latent-world-v1} & Frozen V-JEPA~2 + MLP adapter; persistence baseline & Trajectory-level split; UQ calibration plot & \textit{Pending Weights} \\
+Missing-Modality Stress & Accuracy \& calibration drop under random 25\%/50\%/75\% sensor dropout & Naive zero-imputed baseline & Explicit mask vs.\ zero ablation & \textit{Pending Weights} \\
+Kai Evidence Integration & Held-out Decision Program accuracy, expected regret, defer coverage over Jin~2 latents & Prose-serialized caption baseline & Matched compute \& latency report & \textit{Pending Weights} \\
+Native Rust Systems & Cold start (ms), p50/p95/p99 latency, peak VRAM/RAM, energy on CUDA/Metal/CPU & PyTorch / ONNX Runtime on identical weights & Compiler, driver, hardware, warmup log & \textit{Pending Weights} \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Security, Supply Chain, and Governance}
+\label{sec:security}
+
+Jin~2 enforces defense-in-depth across serialization, memory safety, and data governance:
+\begin{itemize}
+  \item \textbf{Non-executable weight formats:} Distribution in \texttt{safetensors} (master) and header-checksum-verified GGUF (quantized) prevents arbitrary code execution on model load and bounds dequantization kernel reads~\cite{hip0019}.
+  \item \textbf{Rust memory safety at kernel boundaries:} Host-side graph construction, tokenization, arena management, and HTTP/MCP serving execute in safe Rust, isolating \texttt{unsafe} surface exclusively to manually audited and shape-fuzzed GPU kernels~\cite{hip0019}.
+  \item \textbf{Data provenance and split barriers:} Per HIP-1334, evaluation-role datasets are cryptographically barred from training pipelines, and all training captures record purpose, consent, and license metadata.
+  \item \textbf{Multi-tenant cache isolation:} Feature caches used by Sekai or Kai include authenticated tenant scope, encoder digest, and data-use policy so representations never leak across tenants~\cite{hip0007}.
+\end{itemize}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Jin~2 resolves the architectural and governance gaps identified in Jin~1 by uniting three design pillars: (i)~a collapse-resistant, coordinate- and metadata-conditioned cross-modal JEPA formulation decoupled from open generative synthesis; (ii)~typed, uncertainty-aware latent interfaces serving Sekai's world modeling and Kai's Decision Plane; and (iii)~a 100\% pure-Rust execution stack grounded in the real workspace crates of \texttt{hanzoai/ml} and \texttt{hanzoai/engine}. By publishing the complete specification, mathematical anti-collapse bounds, Rust interfaces, and prospective evaluation gates \emph{before} training begins---with zero fabricated benchmark numbers---Jin~2 establishes a transparent, auditable blueprint ready to satisfy HIP-0003~\S3 and HIP-1334 upon weight completion.
+
+\appendix
+
+\section{Jin 2 Specification and Model Card}
+\label{app:modelcard}
+
+Table~\ref{tab:modelcard} presents the formal Model Card and pre-training disclosure for Jin~2 under HIP-0003, HIP-0019, HIP-0043, HIP-0511, and HIP-1334.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\caption{Jin~2 Specification and Model Card (Pre-Training Specification --- HIP-0003 / HIP-0511 / HIP-1334 Compliant).}
+\label{tab:modelcard}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{3.4cm}>{\raggedright\arraybackslash}X@{}}
+\toprule
+\textbf{Field} & \textbf{Specification / Honest Disclosure} \\
+\midrule
+\textbf{Model Family \& Name} & Jin~2 (Second-Generation Unified Cross-Modal JEPA \& Native Rust Perception Architecture) \\
+\textbf{Developer \& Contact} & Hanzo AI Research, Hanzo AI, Inc.\ $\cdot$ San Francisco, CA (\texttt{research@hanzo.ai}, \texttt{https://hanzo.ai}) \\
+\textbf{Governing HIPs} & HIP-0003 (Draft release contract), HIP-0019 (Tensor Ops / Candle), HIP-0043 (Hanzo Engine), HIP-0007~\S10 (Sekai latent world), HIP-1332~\S4 (Kai evidence), HIP-0511, HIP-1334 \\
+\textbf{Release Status} & \textbf{Pre-Training Specification / Unreleased Weights.} Underlying Rust tensor and serving workspaces (\texttt{hanzoai/ml}, \texttt{hanzoai/engine}) exist; Jin~2 model checkpoints have \emph{not} been trained or published. Not callable on \texttt{api.hanzo.ai}. \\
+\textbf{Architecture} & Asymmetric cross-modal JEPA: metadata-preserving modality adapters (text/code, 2D/3D vision/video, dual-channel speech+acoustic audio, calibrated telemetry, explicit missingness masks) $\to$ sparse-MoE Context Encoder $f_\theta$ (GQA, RoPE, FlashAttention) + EMA Target Encoder $f_{\bar{\theta}}$ + coordinate/action-conditioned Latent Predictor $g_\psi$. \\
+\textbf{Collapse Prevention} & Asymmetric stop-gradient EMA target updates ($\tau \in [0.996, 0.9995]$) + VICReg variance hinge ($\gamma_v=1.0$) and covariance decorrelation (Theorem~\ref{thm:vicreg}) + MoE load-balancing $z$-loss. \\
+\textbf{Target Scale Tiers} & Jin-2 Nano (1.2B/0.4B active), Jin-2 Base (8.0B/2.2B active), Jin-2 Large (32B/6.5B active). All tiers are unreleased target specifications. \\
+\textbf{Training Regime} & 16-bit BF16-first canonical training on native Rust stack (\texttt{hanzo-train}); fresh quantize-down from BF16 \texttt{safetensors} to FP8/NVFP4, GGUF (\texttt{Q8\_0}, \texttt{Q5\_K\_M}, \texttt{Q4\_K\_M}), and QAT-recovered true-ternary \texttt{PTQ1\_0} GGUF. \\
+\textbf{Native Rust Stack} & \texttt{hanzo-ml}, \texttt{hanzo-nn}, \texttt{hanzo-transformers}, \texttt{hanzo-kernels}, \texttt{hanzo-metal-kernels}, \texttt{hanzo-rocm-kernels}, \texttt{hanzo-flash-attn-v3}, \texttt{hanzo-engine}, \texttt{hanzo-vision}, \texttt{hanzo-audio}, \texttt{hanzo-paged-attn}, \texttt{hanzo-quant}, \texttt{hanzo-llm-mcp}. Zero Python runtime required. \\
+\textbf{Downstream Integration} & Supplies action-conditioned distributional latent dynamics (\texttt{latent-world-v1}) to Sekai and unfused \texttt{Evidence} embeddings to Kai; holds zero execution authority. \\
+\textbf{Empirical Benchmarks} & \textbf{None claimed.} All six evaluation tracks in Table~\ref{tab:prospective-eval} are prospective target protocols (\emph{Pending Weights}) requiring frozen-encoder baseline comparisons and HIP-1334 lineage receipts. \\
+\textbf{Promotion Gates} & Requires all four HIP-0003~\S3 gates (public HF weights under \texttt{zenlm}/\texttt{hanzoai}, public reproducible Rust eval code per HIP-0135, config-matched spec rewrite, \texttt{safetensors} format) plus prospectively frozen HIP-1334 gates. \\
+\textbf{Security \& Privacy} & SafeTensors/GGUF checksum verification; fail-closed local-only execution; tenant-scoped feature caches; no unverified pickle checkpoints. \\
+\textbf{License} & Specification under CC0 1.0 (HIP-0003); Rust workspace infrastructure under \texttt{MIT OR Apache-2.0} (\texttt{hanzoai/ml}) and \texttt{MIT} (\texttt{hanzoai/engine}); future weights license per HIP-0039~\S3 model card upon release. \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

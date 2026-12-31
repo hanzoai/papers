@@ -4,6 +4,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 
 | Paper | Path |
 |-------|------|
+| `assembly-tax` | `assembly-tax/main.tex` |
 | `astle-reactive-sdk` | `astle-reactive-sdk/astle-reactive-sdk.tex` |
 | `attestation` | `attestation/attestation.tex` |
 | `clearing` | `clearing/clearing.tex` |
@@ -36,9 +37,12 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `hanzo-vs-claude` | `defense/hanzo-vs-claude.tex` |
 | `hanzo-zap-protocol` | `defense/hanzo-zap-protocol.tex` |
 | `earle-genetic-marketing` | `earle-genetic-marketing/earle-genetic-marketing.tex` |
+| `enso-1` | `enso-1/main.tex` |
+| `enso-2` | `enso-2/main.tex` |
 | `enso` | `enso/main.tex` |
 | `equality` | `equality/equality.tex` |
 | `evolutionary-schedule-search` | `evolutionary-schedule-search.tex` |
+| `gen-harness` | `gen-harness/main.tex` |
 | `hanzo-4-0-launch` | `hanzo-4-0-launch/hanzo-4-0-launch.tex` |
 | `hanzo-aci` | `hanzo-aci/hanzo-aci.tex` |
 | `hanzo-adaptive-hotpath` | `hanzo-adaptive-hotpath/hanzo-adaptive-hotpath.tex` |
@@ -163,34 +167,49 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `hip-measured-boot` | `hip-measured-boot/hip-measured-boot.tex` |
 | `hip-node-identity-wallet` | `hip-node-identity-wallet/hip-node-identity-wallet.tex` |
 | `hmem-pq-provenance` | `hmem-pq-provenance/hmem-pq-provenance.tex` |
+| `iro` | `iro/main.tex` |
+| `jin-1` | `jin-1/main.tex` |
+| `jin-2` | `jin-2/main.tex` |
 | `jin` | `jin/jin.tex` |
+| `kai-1` | `kai-1/main.tex` |
+| `kai-2` | `kai-2/main.tex` |
 | `kai-decision-model` | `kai-decision-model/kai-decision-model.tex` |
 | `kai` | `kai/kai.tex` |
 | `kai2` | `kai2/kai2.tex` |
+| `koe` | `koe/main.tex` |
+| `koma` | `koma/main.tex` |
 | `lightspeed-dex` | `lightspeed-dex/lightspeed-dex.tex` |
 | `llm-stream-serving` | `llm-stream-serving/llm-stream-serving.tex` |
 | `locomo-subject-scope` | `locomo-subject-scope/main.tex` |
 | `mechanism` | `mechanism/mechanism.tex` |
+| `mori` | `mori/main.tex` |
 | `mugen-bounded-evolution` | `mugen-bounded-evolution/mugen-bounded-evolution.tex` |
+| `mugen-rsi-harness` | `mugen-rsi-harness/main.tex` |
 | `native-object-store-vfs` | `native-object-store-vfs.tex` |
-| `hanzo-native-stack-bench-arxiv` | `native-stack-vs-oss/arxiv/hanzo-native-stack-bench-arxiv.tex` |
 | `hanzo-native-stack-bench` | `native-stack-vs-oss/hanzo-native-stack-bench.tex` |
 | `nio-policy-guard` | `nio-policy-guard/nio-policy-guard.tex` |
 | `ntt-transform` | `ntt-transform/ntt-transform.tex` |
+| `open-zt-network` | `open-zt-network/main.tex` |
+| `oto` | `oto/main.tex` |
 | `hanzo-perpetual-tokenomics-review` | `perpetual-tokenomics/hanzo-perpetual-tokenomics-review.tex` |
 | `hanzo-perpetual-tokenomics` | `perpetual-tokenomics/hanzo-perpetual-tokenomics.tex` |
+| `pq-hsm-architecture-2026` | `pq-hsm-architecture-2026/main.tex` |
 | `pq-native-zap` | `pq-native-zap/main.tex` |
 | `proof-of-inference-emission` | `proofs/proof-of-inference-emission/proof-of-inference-emission.tex` |
 | `proof-of-inference-soundness` | `proofs/proof-of-inference-soundness/proof-of-inference-soundness.tex` |
 | `thinking-chains-soundness` | `proofs/thinking-chains-soundness/thinking-chains-soundness.tex` |
 | `zoo-dao-governance-soundness` | `proofs/zoo-dao-governance-soundness/zoo-dao-governance-soundness.tex` |
 | `zoo-per-llm-chain-soundness` | `proofs/zoo-per-llm-chain-soundness/zoo-per-llm-chain-soundness.tex` |
+| `pure-pq-zap-production` | `pure-pq-zap-production/main.tex` |
+| `quasar-bft-vs-raft-zk` | `quasar-bft-vs-raft-zk/main.tex` |
+| `quasar-ha-comparison` | `quasar-ha-comparison/main.tex` |
 | `quasar-unified-ha` | `quasar-unified-ha/quasar-unified-ha.tex` |
 | `refutation-driven-perf` | `refutation-driven-perf.tex` |
 | `residency` | `residency/residency.tex` |
 | `retrofit` | `retrofit/retrofit.tex` |
 | `satori1-cognitive-architecture` | `satori1-cognitive-architecture/satori1-cognitive-architecture.tex` |
 | `search` | `search/search.tex` |
+| `sekai-1` | `sekai-1/main.tex` |
 | `sekai-world-models` | `sekai-world-models/sekai-world-models.tex` |
 | `settlement` | `settlement/settlement.tex` |
 | `soundness` | `soundness/soundness.tex` |
@@ -199,6 +218,8 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `PAPER_TEMPLATE` | `templates/PAPER_TEMPLATE.tex` |
 | `training` | `training/training.tex` |
 | `unified-facts-o11y-science` | `unified-facts-o11y-science/main.tex` |
+| `unified-pq-storage` | `unified-pq-storage/main.tex` |
+| `uta` | `uta/main.tex` |
 | `vertical-composition` | `vertical-composition/vertical-composition.tex` |
 | `verus-analytics` | `verus-analytics/verus-analytics.tex` |
 | `zap-binary-transport` | `zap-binary-transport/zap-binary-transport.tex` |
@@ -276,13 +297,16 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen-voyager` | `zen/zen-voyager.tex` |
 | `zen-world` | `zen/zen-world.tex` |
 | `zen1_whitepaper` | `zen/zen1_whitepaper.tex` |
+| `zen1` | `zen/zen1/main.tex` |
 | `zen2_whitepaper` | `zen/zen2_whitepaper.tex` |
+| `zen2` | `zen/zen2/main.tex` |
 | `zen3_whitepaper` | `zen/zen3_whitepaper.tex` |
 | `zen3-embedding_whitepaper` | `zen/zen3-embedding_whitepaper.tex` |
 | `zen3-guard_whitepaper` | `zen/zen3-guard_whitepaper.tex` |
 | `zen3-nano_whitepaper` | `zen/zen3-nano_whitepaper.tex` |
 | `zen3-omni_whitepaper` | `zen/zen3-omni_whitepaper.tex` |
 | `zen3-vl_whitepaper` | `zen/zen3-vl_whitepaper.tex` |
+| `zen3` | `zen/zen3/main.tex` |
 | `zen4_whitepaper` | `zen/zen4_whitepaper.tex` |
 | `zen4-coder_whitepaper` | `zen/zen4-coder_whitepaper.tex` |
 | `zen4-coder-flash_whitepaper` | `zen/zen4-coder-flash_whitepaper.tex` |
@@ -292,9 +316,15 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen4-pro_whitepaper` | `zen/zen4-pro_whitepaper.tex` |
 | `zen4-thinking_whitepaper` | `zen/zen4-thinking_whitepaper.tex` |
 | `zen4-ultra_whitepaper` | `zen/zen4-ultra_whitepaper.tex` |
+| `zen4` | `zen/zen4/main.tex` |
 | `zen5_whitepaper` | `zen/zen5_whitepaper.tex` |
+| `zen5-8` | `zen/zen5-8/main.tex` |
+| `zen5` | `zen/zen5/main.tex` |
 | `zen6_whitepaper` | `zen/zen6_whitepaper.tex` |
+| `zen6` | `zen/zen6/main.tex` |
 | `zen7_whitepaper` | `zen/zen7_whitepaper.tex` |
+| `zen7` | `zen/zen7/main.tex` |
+| `zen8` | `zen/zen8/main.tex` |
 | `zenlm-gspo` | `zen/zenlm-gspo/zenlm-gspo.tex` |
 | `zen1-foundation` | `zen1-foundation/zen1-foundation.tex` |
 | `zen2-specialization` | `zen2-specialization/zen2-specialization.tex` |
@@ -309,4 +339,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 304 papers
+**Total**: 334 papers

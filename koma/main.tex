@@ -1,0 +1,814 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{multirow}
+\usepackage{xcolor}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage{microtype}
+\usepackage{enumitem}
+\setlist{itemsep=1.5pt,topsep=3pt,parsep=0pt}
+\usepackage{xurl}
+\usepackage[hidelinks]{hyperref}
+\emergencystretch=2em
+\renewcommand{\topfraction}{0.90}
+\renewcommand{\bottomfraction}{0.88}
+\renewcommand{\textfraction}{0.06}
+\renewcommand{\floatpagefraction}{0.72}
+\renewcommand{\dbltopfraction}{0.90}
+\renewcommand{\dblfloatpagefraction}{0.72}
+\setlength{\textfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{8pt plus 2pt minus 2pt}
+\setlength{\floatsep}{7pt plus 2pt minus 2pt}
+\setlength{\dblfloatsep}{7pt plus 2pt minus 2pt}
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{Koma: Apache-2.0 Video Generation\\ and Cinematographic Synthesis}
+\author{Hanzo AI Research\thanks{Corresponding author: research@hanzo.ai} \\
+    \textit{Hanzo AI, Inc.} \\
+    San Francisco, CA \\
+    \texttt{https://hanzo.ai}}
+\date{Hanzo Creative Suite \quad Technical Report \& Model Card}
+
+\begin{document}
+
+\hanzocoverpage
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  We present \textbf{Koma} (\texttt{koma}, \texttt{koma-1}), the video generation,
+  image-to-video extension, and temporally coherent editing model family of the
+  Hanzo Creative Suite. Built on permissively licensed Apache-2.0 open-weight video
+  diffusion transformer foundations (serving \texttt{wan2-2-t2v-a14b} in the live
+  Zen catalog with allow-listed support for world-consistent video prediction via
+  \texttt{nvidia/cosmos-predict2-7b}) and consolidating the architectural lineage of
+  \texttt{zen-video} (14B ST-DiT with Temporal Coherence Module) and
+  \texttt{zen-director} (7B cinematographic shot-plan synthesis), Koma bridges
+  single-clip neural synthesis and frame-accurate editorial workflows. Rather than
+  treating generative video as an isolated black-box demo, Koma integrates natively
+  into the Hanzo unified cloud binary (\texttt{hanzoai/cloud}, HIP-0106) via
+  in-process ZAP dispatch, durable multi-step Studio graphs
+  (\texttt{POST /v1/studio/runs}, HIP-0506), deterministic typographic keyframing
+  (\texttt{POST /v1/frame} backed by \texttt{iro}), and the shared Creative Standard
+  Library (HIP-1406) powering Hanzo Film (HIP-1408), Hanzo Effects (HIP-1409), and
+  Hanzo Clips (HIP-1410). Every Koma render passes through \texttt{zen-guard}
+  content screening (HIP-0210), optional Kai typed quality gating
+  (\texttt{POST /v1/decisions}, HIP-1332), and C2PA provenance signing backed by
+  NIST FIPS~204 post-quantum \texttt{ML-DSA-65} signatures (HIP-0005). We document
+  Koma's latent spatiotemporal architecture, asynchronous HTTP/ZAP wire contract,
+  durable Studio orchestration semantics, editorial mastering rules, safety and
+  provenance controls, and complete Model Card---explicitly separating prior Zen
+  lineage measurements from unmeasured \texttt{koma-1} production evaluations.
+  \end{abstract}
+  \vspace{1.2em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Generative video models have progressed rapidly from low-resolution, flickering
+prototypes to high-definition latent diffusion transformers capable of plausible
+motion, lighting, and camera trajectories~\cite{peebles2023dit,wan2025open}.
+Yet a structural gap separates a standalone clip generator from a production video
+system. Real commercial and editorial pipelines---product launches, UI explainers,
+short films, trailers, and multi-aspect social cuts---require far more than a
+single prompt-to-MP4 endpoint:
+
+\begin{enumerate}
+  \item \textbf{Editorial editability.} Generated footage must enter a
+  nondestructive, rational-timebase timeline as a referenced, versioned source
+  asset rather than overwriting human footage or trapping creators inside a
+  proprietary browser session~\cite{hanzo2026hip0506,hanzo2026hip1408}.
+  \item \textbf{Typography and UI separation.} Diffusion backbones remain
+  unreliable at rendering crisp product typography, terminal diffs, and brand
+  marks. Production video must pair generative B-roll with deterministic graphic
+  keyframe plates (\texttt{/v1/frame}) and programmatic HTML/CSS motion
+  compositions (\texttt{render.composition})~\cite{hanzo2026hip1409}.
+  \item \textbf{Durable multi-modal fan-out.} A four-shot short film combines
+  LLM scripting, parallel storyboard keyframing, parallel clip generation,
+  narration, music scoring, foley, and final H.264 mastering. If shot~3 fails
+  transiently or a worker restarts, shots~1 and~2 must neither re-execute nor
+  double-bill~\cite{hanzo2026hip0506}.
+  \item \textbf{Open licensing and verifiable provenance.} Enterprise video
+  workflows demand Apache-2.0 / MIT weight and runtime hygiene (excluding
+  copyleft editor entanglement), pre-execution safety screening, and
+  cryptographically verifiable provenance receipts~\cite{hanzo2024hip0005,c2pa2024spec}.
+\end{enumerate}
+
+\textbf{Koma} (Japanese: \emph{frame} or \emph{panel}) is Hanzo's answer to these
+four requirements. Within the six-model Hanzo Creative Suite---alongside
+\textbf{Iro} (image), \textbf{Koe} (voice/speech), \textbf{Uta} (music),
+\textbf{Oto} (foley/SFX), and \textbf{Mori} (3D/world)---Koma serves as the
+canonical video generation and editing family (\texttt{koma}, \texttt{koma-1},
+aliasing \texttt{zen-video} and \texttt{zen-director}). This technical report
+documents Koma's architecture (\S\ref{sec:arch}), open-weight lineage and
+licensing (\S\ref{sec:lineage}), async wire API and ZAP/Enso/Kai routing
+(\S\ref{sec:api}), durable Studio pipeline orchestration (\S\ref{sec:studio}),
+editorial and mastering integration across Film, Effects, and Clips
+(\S\ref{sec:editors}), evaluation posture (\S\ref{sec:eval}), safety and
+post-quantum provenance (\S\ref{sec:safety}), and its standalone Model Card
+(\S\ref{sec:modelcard}).
+
+\section{Architectural Lineage and Open Foundations}
+\label{sec:lineage}
+
+Koma does not invent an isolated vertical stack. Instead, it unifies two earlier
+Zen modality research lines---the pixel-synthesis engine \texttt{zen-video} and
+the cinematographic planner \texttt{zen-director}---over permissively licensed
+Apache-2.0 open-weight foundations served through Hanzo's single catalog
+(\path{hanzoai/zen/catalog.yaml}).
+
+\subsection{From Zen-Video and Zen-Director to Koma}
+
+In the earlier Zen modality architecture~\cite{hanzo2025zenvideo,hanzo2025zendirector},
+video production was divided across two distinct artifacts:
+\begin{itemize}
+  \item \textbf{Zen-Director} (\texttt{zenlm/zen-director}, 7B): A Zen MoDE
+  vision-language backbone paired with a ViT-L/14 visual encoder (336px, 256
+  tokens/frame) and a 12-layer temporal transformer attending across frame CLS
+  embeddings ($H_{\text{temporal}} = \text{TransformerEncoder}([h_1^{\text{CLS}},
+  \dots, h_T^{\text{CLS}}])$). Zen-Director translates high-level creative briefs
+  into structured cinematographic JSON shot plans specifying shot type, camera
+  angle and movement, focal length, lighting, and duration.
+  \item \textbf{Zen-Video} (\texttt{zenlm/zen-video-i2v}, 14B): A Spatiotemporal
+  Diffusion Transformer (ST-DiT) operating in a 3D video VAE latent space ($8\times$
+  spatial, $4\times$ temporal compression, 16 latent channels) with a learned
+  Temporal Coherence Module (TCM) and AdaLN camera motion conditioning.
+\end{itemize}
+
+As documented in HIP-0511~\cite{hanzo2026hip0511}, the earlier Open-Sora scaffold
+(\texttt{zenlm/satori}) was never trained and has been retired. Koma consolidates
+the active video capability under one forwards-only canonical SKU (\texttt{koma})
+while retaining full backwards-compatible resolution for \texttt{zen-video} and
+\texttt{zen-director} in Studio's allow-list (\texttt{apps/studio/exec.go}).
+
+\subsection{Apache-2.0 Serving Backbones}
+
+In production, Koma's media plane routes through permissively licensed open
+foundations rather than proprietary closed-weight lock-in:
+\begin{itemize}
+  \item \textbf{Wan~2.2 T2V-A14B (\path{wan2-2-t2v-a14b}, Apache-2.0):}
+  The live catalog backbone for \texttt{zen-video} / \texttt{koma} in
+  \path{hanzoai/zen/catalog.yaml}~\cite{wan2025open}. It employs a high-capacity
+  mixture-of-experts / 14B-active spatiotemporal flow-matching diffusion
+  transformer paired with a causal 3D video VAE, supporting both text-to-video
+  (T2V) and image-to-video (I2V) conditioning.
+  \item \textbf{Cosmos-Predict2-7B (\path{nvidia/cosmos-predict2-7b}):}
+  Explicitly allow-listed under Studio's \path{video.generate} executor
+  (\path{apps/studio/exec.go}) for physics-grounded, world-consistent video
+  rollouts~\cite{nvidia2025cosmos}, bridged with Mori for 3D-consistent scenes.
+\end{itemize}
+
+Table~\ref{tab:koma-lineage} summarizes the open-weight lineage, licensing
+posture, and repository provenance for every component in the Koma stack.
+
+\begin{table*}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{2.7cm}L{2.2cm}L{3.2cm}L{2.1cm}Y@{}}
+\toprule
+\textbf{Component / SKU} & \textbf{Role} & \textbf{Upstream / Lineage} & \textbf{License} & \textbf{Serving / Status} \\
+\midrule
+\texttt{koma} / \texttt{koma-1} & Canonical Video SKU & Wan~2.2 T2V-A14B + Zen-Video ST-DiT lineage & Apache-2.0 & Served via \texttt{/v1/videos/generations} \& Studio \texttt{video.generate} \\
+\texttt{zen-video} & Alias (Catalog SKU) & \texttt{wan2-2-t2v-a14b} (\texttt{catalog.yaml}) & Apache-2.0 & Live media proxy (\texttt{mode: video}, unit-billed) \\
+\texttt{zen-director} & Shot-plan lineage & \texttt{zenlm/zen-director} (7B MoDE + Temporal) & Apache-2.0 & Open weights; planning consolidated into Zen/Studio \texttt{chat} \\
+\path{cosmos-predict2-7b} & Physics-aware option & \path{nvidia/cosmos-predict2-7b} & NVIDIA Open Model & Allow-listed optional model in Studio \path{video.generate} \\
+\texttt{hanzoai/flow} & Workflow DAG core & First-party (\texttt{flow/core}) & MIT & Live Studio \texttt{Durable} scheduler \\
+\texttt{hanzoai/render} & CPU video edit / compose & Node 24, Chromium, FFmpeg, \texttt{@hanzo/frames} & MIT / Apache-2.0 & Live isolated \texttt{studio-render} lane \\
+\texttt{hanzoai/zen} & Serving \& Media Proxy & First-party Go (\texttt{zap-proto/zip}) & MIT OR Apache-2.0 & Co-resident in \texttt{hanzoai/cloud} \\
+\bottomrule
+\end{tabularx}
+\caption{Koma open-weight foundation lineage, serving stack components, and licensing audit. No GPL/AGPL editor code is linked into the Hanzo Creative Suite runtime (HIP-0506~\S9).}
+\label{tab:koma-lineage}
+\end{table*}
+
+\section{Model Architecture}
+\label{sec:arch}
+
+Figure~\ref{fig:koma-arch} illustrates the end-to-end Koma generation and
+post-production pipeline, from prompt or structured shot-plan ingestion through
+spatiotemporal latent denoising, quality gating, and cryptographic provenance
+binding.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 5.5mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm,
+              inner xsep=4pt, inner ysep=3pt},
+  inb/.style={box, fill=hzblue!10, draw=hzblue!75, text width=27mm},
+  core/.style={box, fill=hzslate!10, draw=hzslate!70, text width=31mm},
+  gate/.style={box, fill=hzgreen!10, draw=hzgreen!70, text width=27mm},
+  sec/.style={box, fill=hzred!10, draw=hzred!70, text width=27mm},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+
+% Inputs column
+\node[inb] (prompt) {\textbf{Creative Brief / Prompt}\\ \textit{text, camera params, seed}};
+\node[inb, below=of prompt] (director) {\textbf{Shot Plan (Zen)}\\ \textit{JSON beats, focal, lighting}};
+\node[inb, below=of director] (keyframe) {\textbf{Keyframe / Plate}\\ \textit{\texttt{iro} or \texttt{/v1/frame} I2V}};
+
+% Pre-gate
+\node[sec, right=of director] (guardin) {\textbf{\texttt{zen-guard} + Policy}\\ \textit{HIP-0210 screen}\\ \textit{\texttt{ALLOW < ASK < DENY}}};
+
+% Core diffusion block
+\node[core, right=of guardin, text width=36mm, minimum height=26mm] (dit)
+  {\textbf{Koma ST-DiT Backbone}\\ \textit{Wan~2.2 A14B / Flow Matching}\\[3pt]
+   \tiny Spatial Attn $\rightarrow$ Temporal Attn\\
+   Text/Image Cross-Attn + AdaLN\\
+   Temporal Coherence Module (TCM)\\
+   Cosine-Fade Temporal Tiling};
+
+% VAE Decode
+\node[core, right=of dit, text width=26mm, minimum height=14mm] (vae)
+  {\textbf{3D Video VAE}\\ \textit{8$\times$ spatial, 4$\times$ temporal}\\ \textit{16-ch latent decode}};
+
+% Post-gate & Provenance
+\node[gate, above=6mm of vae, text width=26mm] (kai)
+  {\textbf{Kai Quality Gate}\\ \textit{\texttt{POST /v1/decisions}}\\ \textit{retry / accept / defer}};
+\node[sec, below=6mm of vae, text width=26mm] (prov)
+  {\textbf{C2PA + \texttt{ML-DSA-65}}\\ \textit{FIPS 204 signature}\\ \textit{seed + digest manifest}};
+
+% Output
+\node[inb, right=of vae, text width=26mm, minimum height=24mm] (out)
+  {\textbf{Editorial Asset}\\ \textit{\texttt{lib\_*} immutable MP4}\\ \textit{H.264 \texttt{yuv420p}}\\ Film / Clips / Studio};
+
+\draw[arr] (prompt.east) -- ++(2.5mm,0) |- (guardin.west);
+\draw[arr] (director.east) -- (guardin.west);
+\draw[arr] (keyframe.east) -- ++(2.5mm,0) |- (guardin.west);
+\draw[arr] (guardin.east) -- (dit.west);
+\draw[arr] (dit.east) -- (vae.west);
+\draw[arr] (vae.north) -- (kai.south);
+\draw[arr] (vae.south) -- (prov.north);
+\draw[arr] (kai.east) -| ([xshift=-3mm]out.west) -- (out.west);
+\draw[arr] (prov.east) -| ([xshift=-3mm]out.west) -- (out.west);
+\draw[arr] (vae.east) -- (out.west);
+
+\begin{scope}[on background layer]
+  \node[draw=hzblue!40, dashed, rounded corners=3pt,
+        fit=(dit)(vae), inner sep=5pt, fill=hzblue!3] (gpu) {};
+\end{scope}
+\node[hzblue!80, anchor=north, font=\scriptsize\itshape, align=center]
+  at ([yshift=-2pt]dit.south |- gpu.south) {Latent Spatiotemporal\\ Synthesis Plane};
+
+\end{tikzpicture}%
+}
+\caption{Koma end-to-end video generation architecture. Text briefs, structured
+Zen shot plans, and \texttt{iro}/\texttt{/v1/frame} reference keyframes pass
+through \texttt{zen-guard} and deterministic policy before entering the latent
+ST-DiT synthesis plane. Decoded clips are evaluated by Kai typed quality gates,
+sealed with C2PA + \texttt{ML-DSA-65} provenance manifests, and committed as
+immutable \texttt{lib\_*} Library assets for Hanzo Film, Clips, and Studio.}
+\label{fig:koma-arch}
+\end{figure*}
+
+\subsection{3D Causal Spatiotemporal Video VAE}
+
+Raw RGB video at $1920\times 1080$ and $24\text{ fps}$ entails roughly
+$1.5\times 10^8$ scalar pixel values per second, making pixel-space diffusion
+computationally prohibitive. Following the Zen-Video and Wan~2.2 3D VAE design,
+Koma compresses an input video tensor
+$\mathbf{X} \in \mathbb{R}^{T \times H \times W \times 3}$ into a compact
+continuous latent tensor:
+\begin{equation}
+  \mathbf{Z} = \mathcal{E}_{\text{3D}}(\mathbf{X})
+  \in \mathbb{R}^{\lceil T/s_t \rceil \times (H/s_h) \times (W/s_w) \times C_z}
+\end{equation}
+with spatial compression $s_h = s_w = 8$, temporal compression $s_t = 4$, and
+$C_z = 16$ latent channels. A $1280\times 720$ clip at $24\text{ fps}$ maps to a
+$160\times 90$ spatial latent grid at $6\text{ fps}$, yielding an effective
+volumetric compression ratio of
+\begin{equation}
+  R_{\text{vol}} = \frac{3 \cdot s_h \cdot s_w \cdot s_t}{C_z}
+  = \frac{3 \times 8 \times 8 \times 4}{16} = 48\times
+\end{equation}
+in scalar coordinates (and over $100\times$ in attention-token dimensionality
+once $2\times 2$ spatial patching is applied). Causal 3D convolutions along the
+time axis allow image-only latents ($T=1$) and video latents ($T>1$) to share a
+single latent manifold, enabling unified T2V, I2V, and first/last-frame
+interpolation.
+
+\subsection{Factored Spatiotemporal Diffusion Transformer}
+
+Koma denoises latent patches via a Spatiotemporal Diffusion Transformer (ST-DiT)
+trained under rectified flow matching~\cite{lipman2023flow}. Let
+$\mathbf{z}_0 \sim \mathcal{N}(\mathbf{0}, \mathbf{I})$ denote Gaussian noise
+and $\mathbf{z}_1 = \mathcal{E}_{\text{3D}}(\mathbf{X})$ the target video latent.
+Along the linear interpolation path
+$\mathbf{z}_t = (1-t)\mathbf{z}_0 + t\mathbf{z}_1$ for $t \in [0, 1]$, the
+transformer predicts the velocity field
+$\mathbf{v}_\theta(\mathbf{z}_t, t, \mathbf{c}_{\text{text}}, \mathbf{c}_{\text{img}}, \mathbf{c}_{\text{cam}})$
+by minimizing:
+\begin{equation}
+  \mathcal{L}_{\text{FM}}(\theta)
+  = \mathbb{E}_{t, \mathbf{z}_0, \mathbf{z}_1}
+    \left[ \left\|
+      \mathbf{v}_\theta(\mathbf{z}_t, t, \mathbf{c})
+      - (\mathbf{z}_1 - \mathbf{z}_0)
+    \right\|_2^2 \right].
+\end{equation}
+
+Each ST-DiT block factors full 3D attention---whose naive complexity is
+$\mathcal{O}((H' W' T')^2)$---into interleaved spatial self-attention, temporal
+self-attention, multimodal cross-attention, and gated feed-forward layers:
+\begin{align}
+  \mathbf{h} &\leftarrow \mathbf{h} + \text{SpatialAttn}(\text{AdaLN}(\mathbf{h}, t, \mathbf{c}_{\text{cam}})), \\
+  \mathbf{h} &\leftarrow \mathbf{h} + \text{TemporalAttn}(\text{AdaLN}(\mathbf{h}, t, \mathbf{c}_{\text{cam}})), \\
+  \mathbf{h} &\leftarrow \mathbf{h} + \text{CrossAttn}(\text{LN}(\mathbf{h}), [\mathbf{c}_{\text{text}}; \mathbf{c}_{\text{img}}]), \\
+  \mathbf{h} &\leftarrow \mathbf{h} + \text{FFN}(\text{AdaLN}(\mathbf{h}, t)).
+\end{align}
+Factored attention reduces complexity to
+$\mathcal{O}((H'W')^2 T' + H'W' (T')^2)$, keeping memory tractable across
+multi-second HD sequences.
+
+\subsection{Temporal Coherence and Camera Conditioning}
+
+Two architectural mechanisms inherited from the Zen-Video lineage enforce
+cinematographic stability:
+\begin{itemize}
+  \item \textbf{Temporal Coherence Module (TCM):} Applied after every fourth
+  transformer block in the Zen-Video lineage, TCM computes a flow-aligned
+  residual update across adjacent latent frames:
+  \begin{equation}
+    \mathbf{h}_t \leftarrow \mathbf{h}_t + \alpha \cdot \text{TCM}(\mathbf{h}_{t-1}, \mathbf{h}_t, \mathbf{h}_{t+1}),
+  \end{equation}
+  suppressing high-frequency texture flicker while preserving deliberate motion.
+  \item \textbf{Camera Motion AdaLN:} Explicit camera controls---motion class
+  (\texttt{static}, \texttt{pan}, \texttt{tilt}, \texttt{dolly\_in/out},
+  \texttt{orbit}, \texttt{handheld}), normalized velocity $v \in [0, 1]$, and
+  azimuth/elevation direction---are projected into AdaLN scale/shift parameters
+  alongside the diffusion timestep embedding.
+  \item \textbf{Overlapping Temporal Tiling:} For clips exceeding a single
+  denoising window (e.g., target long-form 30--60s sequences), latents are
+  denoised in overlapping temporal tiles blended with raised-cosine windows in
+  latent space prior to 3D VAE decoding, avoiding hard scene-boundary pops.
+\end{itemize}
+
+\subsection{Image-Conditioned and Multi-Keyframes Control}
+
+In production workflows, pure text-to-video often drifts from brand colors or
+hardware geometry. Koma accepts an optional reference keyframe (\texttt{image}
+field in \texttt{POST} \path{/v1/videos/generations} and Studio's
+\path{video.generate}), encoded through both the 3D VAE first-frame channel
+and semantic visual cross-attention. In Hanzo Studio, creators routinely render
+a crisp keyframe plate with \textbf{Iro} (or \texttt{POST /v1/frame} using the
+clean text-free \texttt{background\_b64}) and pass it to Koma for 3--5s macro
+push-ins, orbital hero reveals, or ambient B-roll without hallucinating garbled
+text~\cite{hanzo2026hip0506}.
+
+\section{API Surface, ZAP Dispatch, and Enso/Kai Routing}
+\label{sec:api}
+
+\subsection{Asynchronous Video Wire Contract}
+
+Because video diffusion takes tens of seconds rather than sub-second token
+latencies, Koma exposes a clean asynchronous three-step REST contract on
+\texttt{https://api.hanzo.ai/v1} (identical over HTTP and ZAP):
+\begin{enumerate}
+  \item \texttt{POST /v1/videos/generations} --- validates tenant wallet and
+  request schema, gates per-unit retail charge, creates a generation job, and
+  returns \texttt{\{"id": "vid\_...", "status": "queued"\}}.
+  \item \texttt{GET /v1/videos/\{id\}} --- polls job status
+  (\texttt{queued}, \texttt{processing}, \texttt{completed}, \texttt{failed}).
+  \item \texttt{GET /v1/videos/\{id\}/content} --- streams the final MP4 binary
+  bytes with upstream \texttt{Content-Type: video/mp4}.
+\end{enumerate}
+
+Listing~\ref{lst:koma-api} shows a canonical Koma generation request and
+download sequence.
+
+\begin{lstlisting}[language=bash, float=t, caption={Canonical Koma async text-to-video request against \texttt{api.hanzo.ai/v1}.}, label={lst:koma-api}]
+JOB_ID=$(curl -sS https://api.hanzo.ai/v1/videos/generations \
+  -H "Authorization: Bearer ${HANZO_API_KEY}" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "koma",
+    "prompt": "Slow macro push-in across matte obsidian hardware chassis, subtle specular edge highlight, 24fps cinema lens",
+    "size": "1280x720",
+    "seconds": 5
+  }' | jq -r '.id')
+
+# Poll GET /v1/videos/${JOB_ID} until status == "completed"
+curl -sS -L "https://api.hanzo.ai/v1/videos/${JOB_ID}/content" \
+  -H "Authorization: Bearer ${HANZO_API_KEY}" \
+  -o work/broll-koma.mp4
+\end{lstlisting}
+
+\subsection{Co-Resident In-Process ZAP Dispatch}
+
+Inside the unified cloud binary (\texttt{hanzoai/cloud}, HIP-0106)~\cite{hanzo2026cloudbinary},
+\texttt{hanzoai/zen} mounts as middleware on the \texttt{/v1} subtree ahead of
+\texttt{hanzoai/ai}'s catch-all (\texttt{apps/zen/zen.go}). When Studio or an
+external caller invokes \texttt{POST} \path{/v1/videos/generations} with
+\texttt{model: "koma"} (or \texttt{"zen-video"}), two properties hold:
+\begin{itemize}
+  \item \textbf{Zero-hop sibling plane:} Studio invokes \texttt{client.AIMedia}
+  (\texttt{apps/ai/media\_rpc.go}), which restricts sibling calls to an explicit
+  allow-list of regex-validated media routes (including
+  \texttt{POST} \path{/v1/videos/generations} and
+  \texttt{GET} \path{/v1/videos/{id}/content}, with IDs bounded to 1--128 safe
+  alphanumeric characters) and hands
+  co-resident \texttt{zen} first refusal in-process over a \texttt{fasthttputil}
+  in-memory listener---zero TCP sockets, zero sidecar proxies, and single-source
+  metering.
+  \item \textbf{Pure-PQ ZAP across nodes:} When deployed across nodes or
+  standalone clusters, \texttt{zap-proto/zip} transports capability RPC calls
+  with promise pipelining, inheriting post-quantum X-Wing / \texttt{ML-KEM-768}
+  transport security per HIP-0005~\cite{hanzo2024hip0005}.
+\end{itemize}
+
+\subsection{Enso Routing and Kai Quality Gating}
+
+Per HIP-0511 and HIP-1332~\cite{hanzo2026hip0511,hanzo2026hip1332}, Hanzo
+separates generation from routing and bounded judgment:
+\begin{itemize}
+  \item \textbf{Enso routes} each creative call according to capability,
+  residency, privacy (including Zero Data Retention via \texttt{X-Hanzo-ZDR}),
+  latency budget, and pricing tier, stamping \texttt{X-Hanzo-Served} and
+  \texttt{X-Routed-Model} on every response receipt.
+  \item \textbf{Kai decides} bounded operational questions via
+  \texttt{POST /v1/decisions} (or in-process \texttt{enso.decide}) without
+  burning generative video compute: selecting fast vs.\ quality denoising
+  profiles, checking whether a generated clip matches storyboard shot constraints
+  from sampled keyframe evidence, or deciding \texttt{accept}, \texttt{retry},
+  or \texttt{defer} to human review.
+  \item \textbf{Policy governs} deterministically on the lattice
+  $\texttt{ALLOW} < \texttt{ASK} < \texttt{DENY}$: Kai may tighten a verdict
+  (e.g., escalating a borderline clip to human review) but can never weaken a
+  deterministic billing, residency, or \texttt{zen-guard} denial.
+\end{itemize}
+
+\section{Durable Studio Orchestration (\texttt{/v1/studio/runs})}
+\label{sec:studio}
+
+Single-clip generation is only one node inside real video workflows. Hanzo Studio
+(\texttt{apps/studio}, HIP-0506)~\cite{hanzo2026hip0506} models every creative
+output as a \textbf{durable DAG run} over \texttt{flow/core} in
+\texttt{flow.Durable} mode backed by \texttt{hanzoai/tasks}.
+
+\subsection{Twice-Durable Execution and Exact-Once Billing}
+
+Every Studio run (\texttt{POST} \path{/v1/studio/runs}) enforces four production
+invariants verified in \path{apps/studio/} (\texttt{graph.go},
+\texttt{durable.go}, \texttt{runs.go}, \texttt{money.go}):
+\begin{enumerate}
+  \item \textbf{Static DAG validation.} Graphs are bounded ($\le 64$ steps,
+  $\le 64$ fan-out items per \texttt{each}, $\le 256\text{ KiB}$ JSON), validated
+  for acyclicity by \texttt{flow/core}, and restricted to pure
+  \texttt{\{\{path\}\}} data references (\texttt{input}, \texttt{brand},
+  \texttt{steps}, \texttt{item}, \texttt{index}) with no arbitrary expression
+  evaluation in the control plane.
+  \item \textbf{Up-front wallet reservation.} Before queueing, Studio prices
+  every step (\texttt{POST /v1/studio/estimate}) and reserves the total plus all
+  open-run holds inside a serializable org transaction (\texttt{402} if
+  insufficient). Completed parts debit once under the idempotent ledger key
+  \texttt{studio\_<run>\_<step>\_<item>}; unspent reservations release
+  automatically on completion or cancellation.
+  \item \textbf{Twice-durable crash recovery.} Workflow history replays finished
+  steps without re-executing them, and each fan-out part persists its Library
+  asset IDs in \texttt{parts} before returning. A retried run
+  (\texttt{<run>.<attempt>}) skips every already-succeeded Koma shot, neither
+  re-generating nor double-charging it.
+  \item \textbf{Isolated CPU and GPU lanes.} Gateway model calls (\texttt{koma},
+  \texttt{iro}, \texttt{koe}, \texttt{uta}) execute via \texttt{client.AIMedia}
+  with an 18-minute async poll window (5s poll interval, 20-minute activity
+  timeout). CPU video assembly (\texttt{video.edit}, \texttt{render.composition})
+  runs on the isolated \texttt{studio-render} shard (\texttt{hanzoai/render}:
+  Node~24, Chromium, FFmpeg, \texttt{@hanzo/frames}) using scoped signed GET
+  URLs for inputs and a single reserved signed PUT URL for output, while
+  org-owned GPUs claim \texttt{studio.render} jobs via \texttt{gpu-jobs}.
+\end{enumerate}
+
+Figure~\ref{fig:koma-studio-dag} depicts the built-in Studio \texttt{film}
+template (\texttt{apps/studio/catalog.json}), demonstrating parallel Koma shot
+fan-out coordinated with Iro storyboards, Koe narration, and FFmpeg assembly.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=5mm and 6mm,
+  sbox/.style={draw, rounded corners=2pt, align=center, minimum height=9mm,
+               inner xsep=4pt, inner ysep=3pt},
+  gw/.style={sbox, fill=hzblue!10, draw=hzblue!75, text width=27mm},
+  fan/.style={sbox, fill=hzgreen!10, draw=hzgreen!75, text width=30mm},
+  cpu/.style={sbox, fill=hzslate!12, draw=hzslate!75, text width=28mm},
+  lib/.style={sbox, fill=hzred!8, draw=hzred!65, text width=26mm},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.55pt}
+]
+
+\node[gw] (script) {\textbf{1. \texttt{script}}\\ \texttt{op: chat} (JSON)\\ \textit{title, narration, $N$ shots}};
+
+\node[fan, right=8mm of script, yshift=13mm] (board)
+  {\textbf{2a. \texttt{board}} (\texttt{each})\\ \texttt{op: image.generate}\\ \textit{\texttt{iro} ($1536\times 1024 \times N$)}};
+\node[fan, right=8mm of script] (shots)
+  {\textbf{2b. \texttt{shots}} (\texttt{each})\\ \texttt{op: video.generate}\\ \textit{\texttt{koma} ($1280\times 720$, 5s $\times N$)}};
+\node[gw, right=8mm of script, yshift=-13mm, text width=30mm] (voice)
+  {\textbf{2c. \texttt{voice}}\\ \texttt{op: voice.speak}\\ \textit{\texttt{koe} narration MP3/WAV}};
+
+\node[cpu, right=10mm of shots] (edit)
+  {\textbf{3. \texttt{edit}}\\ \texttt{op: video.edit}\\ \textit{\texttt{studio-render} FFmpeg}\\ \textit{cuts, captions, audio bed}};
+
+\node[lib, right=8mm of edit] (commit)
+  {\textbf{4. Library Commit}\\ \textit{\texttt{lib\_*} + SSE \texttt{done}}\\ \textit{idempotent debit}\\ \textit{C2PA + \texttt{ML-DSA-65}}};
+
+\draw[arr] (script.east) -- ++(3mm,0) |- (board.west);
+\draw[arr] (script.east) -- (shots.west);
+\draw[arr] (script.east) -- ++(3mm,0) |- (voice.west);
+\draw[arr] (board.east) -| ([xshift=-4mm]edit.west) -- (edit.west);
+\draw[arr] (shots.east) -- (edit.west);
+\draw[arr] (voice.east) -| ([xshift=-4mm]edit.west) -- (edit.west);
+\draw[arr] (edit.east) -- (commit.west);
+
+\begin{scope}[on background layer]
+  \node[draw=hzgreen!45, dashed, rounded corners=3pt,
+        fit=(board)(shots)(voice), inner sep=4.5pt, fill=hzgreen!3] (parallel) {};
+\end{scope}
+\node[hzgreen!80, anchor=south west, font=\scriptsize\itshape]
+  at ([xshift=2pt,yshift=1pt]parallel.north west) {Parallel \texttt{flow.Durable} Fan-Out (per-part checkpointing)};
+
+\end{tikzpicture}%
+}
+\caption{Studio \texttt{film} workflow DAG (\texttt{POST /v1/studio/runs},
+\texttt{catalog.json}). A single \texttt{chat} planning step fans out into
+parallel \texttt{iro} storyboard plates, parallel \texttt{koma} video shots, and
+\texttt{koe} narration over \texttt{client.AIMedia}, converging on the isolated
+\texttt{studio-render} CPU lane for frame-accurate \texttt{video.edit} assembly
+and atomic Library commit.}
+\label{fig:koma-studio-dag}
+\end{figure*}
+
+Table~\ref{tab:koma-ops} details the Studio operations, executors, metering
+floors, and allow-listed models relevant to Koma video pipelines.
+
+\begin{table*}[tb]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{3.0cm}L{1.7cm}L{2.3cm}L{1.9cm}Y@{}}
+\toprule
+\textbf{Studio Op} & \textbf{Executor} & \textbf{Default Model} & \textbf{Meter Floor} & \textbf{Role in Koma Pipeline} \\
+\midrule
+\texttt{video.generate} & \texttt{gateway} & \texttt{koma} & \$0.40 / clip & Async T2V/I2V clip generation (\texttt{koma}, \texttt{koma-1}, \texttt{zen-video}, \texttt{zen-director}, \texttt{cosmos-predict2-7b}) \\
+\texttt{frame.generate} & \texttt{gateway} & \texttt{iro} & \$0.08 / plate & Text-free diffusion backdrop + deterministic \texttt{@hanzo/font} title/end plates \\
+\texttt{frame.edit} & \texttt{gateway} & \texttt{iro} & \$0.02 / edit & $\sim$15\,ms zero-diffusion typography/theme/layout re-composition \\
+\path{render.composition} & \texttt{render} (CPU) & \path{@hanzo/frames} & \$0.05 / render & Deterministic HTML/CSS \texttt{@keyframes} / \path{window.__setTime(t)} motion MP4 \\
+\texttt{video.edit} & \texttt{render} (CPU) & FFmpeg & \$0.05 / edit & Multitrack clip assembly, captions, overlays, audio bed, H.264 encode \\
+\texttt{studio.render} & \texttt{gpu-jobs} & Org-linked GPU & \$0.00 (org GPU) & Durable GPU worker lane (\texttt{hanzo link}) for custom graph renders \\
+\bottomrule
+\end{tabularx}
+\caption{Studio operation registry for Koma video workflows (\texttt{apps/studio/graph.go}, \texttt{exec.go}). Note: standalone Zen catalog retail for \texttt{zen-video} (\texttt{wan2-2-t2v-a14b}) is \$1.80/clip (\$0.60 upstream cost $\times$ 3.0$\times$ margin); Studio commerce meter floors apply when no published override row exists.}
+\label{tab:koma-ops}
+\end{table*}
+
+\section{Editorial Integration, Mastering, and Frame QA}
+\label{sec:editors}
+
+\subsection{Film, Effects, and Clips Conformance}
+
+Koma outputs integrate across three Creative Suite editors over the shared
+Creative Standard Library (HIP-1406)~\cite{hanzo2026hip1406}:
+\begin{itemize}
+  \item \textbf{Hanzo Film (HIP-1408)~\cite{hanzo2026hip1408}:} Frame-accurate
+  nonlinear editing with rational timebases (e.g., \texttt{\{"num": 1, "den": 24\}}
+  to prevent floating-point drift), multitrack video/audio/captions, non-destructive
+  proxies, and tested interchange for OpenTimelineIO~\cite{otio2024}, FCPXML,
+  AAF, EDL, and OMF. Koma-generated footage enters as a referenced source asset
+  with intact revision lineage, never overwriting camera originals.
+  \item \textbf{Hanzo Effects (HIP-1409)~\cite{hanzo2026hip1409}:} Versioned
+  compositions, masks/mattes, keyframes, Lottie interchange, and isolated
+  expression evaluation linked by pinned revision from Film or Clips timelines.
+  \item \textbf{Hanzo Clips (HIP-1410)~\cite{hanzo2026hip1410}:} Conversational
+  short-form editing combining \texttt{koe} transcripts, silence removal,
+  multi-aspect reframing (\texttt{16:9} $1920\times 1080$, \texttt{9:16}
+  $1080\times 1920$, \texttt{1:1} $1080\times 1080$ at 30/60\,fps), grouped
+  agent-turn undo, and explicit publishing approval.
+\end{itemize}
+
+\subsection{Deterministic Mastering and Visual Frame QA}
+
+Following the canonical Hanzo video production specification
+(\texttt{skills/video/SKILL.md}), Koma clips are composed into production
+deliverables under strict deterministic rules:
+\begin{itemize}
+  \item \textbf{Reading-time floor:} Short labels (1--3 words) settle for
+  $\ge 0.8\text{ s}$; headlines and sentences allocate $\sim 0.3\text{ s/word}$
+  with a minimum $1.2\text{ s}$ settled hold so fast pacing never cuts text
+  before legibility.
+  \item \textbf{Multi-modal audio mix:} Music beds (\texttt{uta}) sit at
+  $0.25\text{--}0.40$ linear gain (ducked to $0.12\text{--}0.15$ under
+  \texttt{koe} narration), motion SFX (\texttt{oto}) lead visual onset by
+  $0.0\text{--}0.1\text{ s}$, and the stereo master normalizes to
+  $-14\text{ LUFS}$, $-1.0\text{ dBTP}$ true peak, $48\text{ kHz}$, AAC
+  $192\text{ kbps}$.
+  \item \textbf{Universal H.264 \& frame-0 poster bake:} Masters encode with
+  \texttt{libx264}, \texttt{yuv420p}, and \texttt{+faststart}; the strongest
+  settled hero frame is baked onto frame~0 so Slack, Discord, LinkedIn, and
+  X/Twitter display a sharp idle thumbnail without altering duration or audio.
+  \item \textbf{Mandatory 4-keyframe QA:} Every shipped render undergoes
+  \texttt{ffprobe} stream validation plus visual inspection across four
+  extracted keyframes (hook, core flow, highlight, outro) verifying WCAG~AA
+  contrast, safe margins, zero garbled text, and factual grounding.
+\end{itemize}
+
+\section{Evaluation Posture and Hardware Envelopes}
+\label{sec:eval}
+
+In accordance with Hanzo's scientific honesty standards (HIP-1406, HIP-0506), we
+strictly separate historical figures reported for the predecessor
+\texttt{zen-video} / \texttt{zen-director} research checkpoints from unmeasured
+production evaluations of the unified \texttt{koma-1} SKU. \textbf{No
+benchmarks are fabricated or extrapolated across model versions.}
+
+\subsection{Prior Zen Lineage Reference Results}
+
+To ground Koma's architectural choices, Table~\ref{tab:koma-eval} summarizes
+published measurements from the predecessor \texttt{zen-video}~\cite{hanzo2025zenvideo}
+and \texttt{zen-director}~\cite{hanzo2025zendirector} technical reports alongside
+the evaluation matrix currently scheduled for \texttt{koma-1} (\texttt{wan2-2-t2v-a14b}
+serving build).
+
+\begin{table*}[tb]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}L{2.8cm}L{2.7cm}L{2.4cm}L{2.4cm}Y@{}}
+\toprule
+\textbf{Benchmark / Axis} & \textbf{Metric} & \textbf{Prior Zen Lineage} & \textbf{\texttt{koma-1} (Live SKU)} & \textbf{Notes \& Qualification Scope} \\
+\midrule
+UCF-101 (256px) & IS $\uparrow$ / FID $\downarrow$ / FVD $\downarrow$ & 96.8 / 8.7 / 312 & Pending eval & Prior figures from \texttt{zen-video} 14B report~\cite{hanzo2025zenvideo} \\
+EvalCrafter Consistency & CLIP-cos / RAFT flow $\uparrow$ & 0.943 / 0.921 & Pending eval & Prior figures from \texttt{zen-video} 14B report~\cite{hanzo2025zenvideo} \\
+Vimeo-90K (4$\times$ Interp.) & PSNR $\uparrow$ / SSIM $\uparrow$ / LPIPS $\downarrow$ & 37.4 / 0.968 / 0.031 & Pending eval & Prior figures from \texttt{zen-video} interp.\ mode \\
+CinematicQA & Accuracy (\%) $\uparrow$ & 81.2\% & Pending eval & Prior figure from \texttt{zen-director} 7B~\cite{hanzo2025zendirector} \\
+VBench / Temporal Flicker & Composite / Motion Smooth & --- & Pending eval & Preregistered \texttt{koma-1} release qualification suite \\
+HIP-1406 Editorial Target & Warm cmd p95 / 1080p proxy & --- & Target: $<$100\,ms / 30\,fps & Non-generative timeline/editor conformance gate \\
+\bottomrule
+\end{tabularx}
+\caption{Koma evaluation matrix strictly distinguishing prior Zen lineage measurements from \texttt{koma-1} production qualification runs (\texttt{Pending eval} / \texttt{Target}).}
+\label{tab:koma-eval}
+\end{table*}
+
+\subsection{Latency and Memory Envelopes}
+
+Table~\ref{tab:koma-hw} reports the verified operational timeouts and memory
+envelopes for Koma's serving profiles. Native Rust quantization and Blackwell
+NVFP4 / Apple Silicon serving profiles for self-hosted \texttt{koma-1} weights
+remain under active qualification and are marked \texttt{Target} /
+\texttt{Pending eval} until paired hardware receipts are recorded.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\begin{tabularx}{\columnwidth}{@{}L{2.1cm}YL{2.0cm}@{}}
+\toprule
+\textbf{Profile} & \textbf{Resolution / Config} & \textbf{Latency / Bound} \\
+\midrule
+API default & $1280\times 720$, 5s async clip & 18\,min poll cap \\
+Studio activity & \texttt{video.generate} (3 retries) & 20\,min timeout \\
+CPU edit lane & \texttt{video.edit} / \texttt{composition} & 30\,min claim cap \\
+Prior \texttt{zen-video} Fast & $512\times 288$, 10s, 20 steps & 12\,s (4$\times$A100)$^\dagger$ \\
+Prior \texttt{zen-video} HD & $1920\times 1080$, 60s, 50 steps & 11\,min (4$\times$A100)$^\dagger$ \\
+\texttt{koma-1} NVFP4 / BF16 & $1280\times 720$, 5s self-hosted & Pending eval \\
+\bottomrule
+\end{tabularx}
+\caption{Koma operational latency bounds and hardware profiles. $^\dagger$Historical measurements from \texttt{zen-video}~\cite{hanzo2025zenvideo}; live \texttt{koma-1} self-hosted latency and peak VRAM are pending hardware qualification.}
+\label{tab:koma-hw}
+\end{table}
+
+\section{Safety, Guardrails, and Post-Quantum Provenance}
+\label{sec:safety}
+
+Video synthesis carries elevated misuse risks, including non-consensual intimate
+imagery (NCII), CSAM, realistic impersonation, disinformation, and unsafe
+physical instruction. Koma enforces a defense-in-depth safety architecture:
+
+\begin{itemize}
+  \item \textbf{Pre- and post-generation screening (\texttt{zen-guard}):} Every
+  prompt, reference image, and sampled keyframe batch is screened against the
+  HIP-0210 harm taxonomy~\cite{hanzo2025hip0210} (critical blocks for CSAM,
+  violence/weapons, CBRN, and election interference; high-severity controls for
+  harassment, NCII, and fraud/impersonation). In \texttt{catalog.yaml},
+  \texttt{zen-guard} runs a purpose-built safety classifier
+  (\texttt{meta-llama/llama-guard-4-12b} alongside open \texttt{zenlm/zen-guard}
+  weights).
+  \item \textbf{Zero Data Retention and tenant isolation:} Orgs enforcing
+  \texttt{X-Hanzo-ZDR} exclude data-sharing tiers; Studio binds org scope twice
+  (ORM builder + PostgreSQL row-level security) and refuses foreign-tenant asset
+  references with indistinguishable \texttt{404} responses.
+  \item \textbf{Deterministic seeds and C2PA + \texttt{ML-DSA-65} provenance:}
+  Every committed Koma clip records its immutable SHA-256 content digest,
+  model ID, pinned upstream weight revision, prompt digest, random seed (where
+  supported by the serving backend), input \texttt{lib\_*} hashes, and Studio
+  run/step IDs. Provenance manifests conform to C2PA~v2.1~\cite{c2pa2024spec}
+  and are signed with NIST FIPS~204 \texttt{ML-DSA-65} post-quantum signatures
+  ($\sim 1{,}952\text{ B}$ public key, $\sim 3{,}309\text{ B}$ signature per
+  HIP-0005)~\cite{nist2024fips204,hanzo2024hip0005}, exportable as W3C PROV-O via
+  \texttt{GET /v1/graph/provenance}.
+\end{itemize}
+
+\section{Koma Model Card}
+\label{sec:modelcard}
+
+Table~\ref{tab:koma-card} provides the canonical structured Model Card for Koma.
+
+\begin{table*}[tb]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{0.95}
+\setlength{\tabcolsep}{4.5pt}
+\begin{tabularx}{\textwidth}{@{}L{3.0cm}Y@{}}
+\toprule
+\textbf{Model Card Field} & \textbf{Specification} \\
+\midrule
+\textbf{Model Name \& IDs} & \textbf{Koma} --- canonical SKU \texttt{koma} (\texttt{koma-1}); aliases: \texttt{zen-video}, \texttt{zen-director} \\
+\textbf{Organization} & Hanzo AI, Inc.\ (\texttt{https://hanzo.ai}, \texttt{research@hanzo.ai}) \\
+\textbf{Modality} & Video generation (Text-to-Video, Image-to-Video, keyframe/shot-plan conditioned video, temporal editing via Studio) \\
+\textbf{Architecture} & Factored Spatiotemporal Diffusion Transformer (ST-DiT) / Flow Matching over 3D Causal Video VAE ($8\times$ spatial, $4\times$ temporal, 16 latent ch.); Temporal Coherence Module (TCM) \& AdaLN camera control \\
+\textbf{Open-Weight Foundation} & Apache-2.0 serving backbone \texttt{wan2-2-t2v-a14b} (\texttt{catalog.yaml}); Zen lineage \texttt{zenlm/zen-video-i2v}, \texttt{zenlm/zen-director}; allow-listed physics option \texttt{nvidia/cosmos-predict2-7b} \\
+\textbf{License} & Apache-2.0 (core weights \& serving adapters); \texttt{hanzoai/zen} dual \texttt{MIT OR Apache-2.0}; zero GPL/AGPL runtime dependencies \\
+\textbf{Inputs} & Text prompt, optional structured JSON shot plan, optional reference keyframe (\texttt{image}, e.g., \texttt{iro} / \texttt{/v1/frame}), \texttt{size} (default \texttt{1280x720}), \texttt{seconds} (default \texttt{5}), camera motion, optional deterministic \texttt{seed} \\
+\textbf{Outputs} & Async MP4 video stream (\texttt{GET /v1/videos/\{id\}/content}), Studio Library \texttt{lib\_*} asset, H.264 \texttt{yuv420p} \texttt{+faststart} mastered output \\
+\textbf{API Endpoints} & \texttt{POST /v1/videos/generations}, \texttt{GET /v1/videos/\{id\}}, \texttt{GET /v1/videos/\{id\}/content}; Studio \texttt{POST /v1/studio/runs} (\texttt{video.generate}, \texttt{video.edit}, \texttt{render.composition}) \\
+\textbf{Editor Integration} & Hanzo Film (HIP-1408), Hanzo Effects (HIP-1409), Hanzo Clips (HIP-1410), Hanzo Studio (HIP-0506), Shared Creative Library (HIP-1406) \\
+\textbf{Routing \& Quality Gate} & Enso capability/residency router (HIP-0510/0511); Kai typed quality/retry decisions (\texttt{POST /v1/decisions}, HIP-1332); deterministic Policy (\texttt{ALLOW < ASK < DENY}) \\
+\textbf{Safety \& Provenance} & \texttt{zen-guard} pre/post screening (HIP-0210); C2PA~v2.1 + NIST FIPS~204 \texttt{ML-DSA-65} provenance manifests (HIP-0005); W3C PROV-O export \\
+\textbf{Benchmark Status} & Prior \texttt{zen-video} / \texttt{zen-director} results archived; \texttt{koma-1} production VBench/FVD/latency suite: \textbf{Pending eval} \\
+\textbf{Known Limitations} & Typography/UI text should never be rendered by video diffusion (use \texttt{/v1/frame} or \texttt{render.composition}); multi-minute single-take continuity requires Studio shot decomposition; real-time interactive playback is out of scope for async diffusion \\
+\textbf{Intended Use} & Cinematic B-roll, product launch atmosphere, storyboarded short films, game cutscenes, multi-aspect marketing reels with human editorial review \\
+\textbf{Out-of-Scope / Prohibited} & CSAM, NCII, non-consensual likeness deepfakes, deceptive political disinformation, bypass of provenance or safety gates \\
+\bottomrule
+\end{tabularx}
+\caption{Canonical Model Card for \textbf{Koma} (\texttt{koma} / \texttt{koma-1}).}
+\label{tab:koma-card}
+\end{table*}
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Koma elevates open-weight video generation from an isolated clip demo into a
+first-class, durable production primitive. By grounding its synthesis plane in
+Apache-2.0 spatiotemporal diffusion transformers (\texttt{wan2-2-t2v-a14b} and
+the \texttt{zen-video}/\texttt{zen-director} lineage), pairing generative B-roll
+with deterministic \texttt{/v1/frame} typography and \texttt{@hanzo/frames}
+motion compositions, executing parallel multi-shot graphs inside Studio's
+twice-durable \texttt{flow/core} runtime, and sealing every committed asset with
+\texttt{zen-guard} screening and \texttt{ML-DSA-65} C2PA provenance, Koma
+provides an auditable, editable video backbone for both human filmmakers and
+autonomous creative agents.
+
+{\scriptsize
+\let\oldthebibliography\thebibliography
+\renewcommand{\thebibliography}[1]{\oldthebibliography{#1}\setlength{\itemsep}{1pt}\setlength{\parskip}{0pt}}
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

@@ -1,0 +1,1049 @@
+\documentclass[10pt]{article}
+\usepackage{../shared/hanzocover}
+\geometry{margin=0.92in}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,amsthm}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\setlength{\emergencystretch}{3em}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\scriptsize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\newcommand{\op}[1]{\texttt{#1}}
+\newcommand{\allow}{\textup{\textsc{allow}}}
+\newcommand{\ask}{\textup{\textsc{ask}}}
+\newcommand{\deny}{\textup{\textsc{deny}}}
+\newcommand{\join}{\sqcup}
+\newcommand{\pmax}{p_{\max}}
+
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}
+\theoremstyle{plain}
+\newtheorem{proposition}{Proposition}
+\newtheorem{corollary}{Corollary}
+
+\title{Kai 1 Technical Report: Typed Decision Inference and Probabilistic Scoring}
+\author{Hanzo AI Research\thanks{Corresponding author: research@hanzo.ai} \\
+    \textit{Hanzo AI, Inc.} \\
+    San Francisco, CA \\
+    \texttt{https://hanzo.ai}}
+\date{HIP-1332 \quad Release~v0.3.14 \quad Technical Report \& Model Card}
+
+\begin{document}
+
+\hanzocoverpage
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  Autonomous agents, routing control planes, and cyber-containment gates ask
+  thousands of bounded questions per session: which model tier fits, whether a
+  shell command exposes credentials, whether a passage answers a query, or how
+  severe an alert is. Answering bounded questions with a generative language
+  model burns output tokens and latency, produces free text that must be parsed,
+  exposes an output channel to prompt injection, and yields uncalibrated prose
+  rather than a thresholdable probability distribution. We present
+  \textbf{Kai~1}, the shipped first-generation model in Hanzo's
+  \texttt{hanzoai/kai} decision line (HIP-1332, release~\texttt{v0.3.14}),
+  served live at \texttt{POST /v1/decisions} on \texttt{api.hanzo.ai}. Kai~1 is
+  a pure-Rust, encoder-based typed decision model built on \texttt{mmBERT-base}
+  (22 layers, width~768, 1{,}024-token context) with a factorized option head
+  that encodes each candidate option independently and scores it against the
+  evidence via two pre-norm cross-attention blocks and F32 type-specific laws
+  for \texttt{choice}, ordinal \texttt{score}, and label-symmetric
+  \texttt{noul} predicates, plus abstention (\texttt{defer}) under rescaled
+  confidence~$\kappa$. Kai~1 trains in pure Rust via heterogeneous local SGD
+  with an outer Nesterov step (DiLoCo) across Metal, CUDA, and ROCm accelerators
+  behind a four-layer contamination barrier over 98{,}065 protected evaluation
+  items. On a frozen 12-suite public harness (11{,}099 questions across 62
+  sub-suites including 51-language MASSIVE), production \texttt{kai-1} (stage~a7,
+  \texttt{0834a74f}) achieves \textbf{0.857} mean accuracy and \textbf{0.093}
+  ECE versus \textbf{0.780} accuracy and \textbf{0.139} ECE for
+  \texttt{typesafe/jev-1.13}, outperforming Jev on 11 of 12 suites while
+  reaching \textbf{0.990} on phishing, \textbf{0.998} on email spam,
+  \textbf{1.000} on model routing, and \textbf{0.910} macro across 51
+  languages; an earlier stage~a5 checkpoint (\texttt{df1c16a2}) achieves
+  \textbf{0.851} 11-suite macro accuracy (\textbf{0.876} clean 9-suite macro)
+  with \textbf{0.071} ECE. Cached decisions execute in \textbf{0.27--0.86\,ms}
+  p50 on edge GPUs and \textbf{2--6\,ms} on CPU. We document our complete
+  engineering record---including an encoder relational collapse caused by a
+  $7\times$ outer DiLoCo multiplier, five numerical defects we fixed, a template
+  sibling audit on typed decisions, known cardinality limits above 150 options,
+  and a full Model Card.
+  \end{abstract}
+  \vspace{1.5em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Modern AI systems conflate two fundamentally distinct computational tasks:
+\emph{open generation} (writing code, synthesizing reports, reasoning across
+unbounded hypotheses) and \emph{bounded judgment} (selecting among declared
+options, assigning an ordinal severity, evaluating a safety predicate, or
+abstaining when evidence is insufficient)~\cite{hip1332,jevnote}. Routing
+bounded decisions through an autoregressive decoder imposes four structural
+penalties: (i)~high token and latency cost per decision, (ii)~fragile text
+parsing even under constrained decoding~\cite{willard2023}, (iii)~poorly
+calibrated sequence probabilities that cannot be thresholded reliably across
+varying option arities, and (iv)~an open output channel vulnerable to
+instruction injection embedded in untrusted evidence~\cite{kai_cyber}.
+
+Hanzo's model architecture separates intelligence by computational role
+(HIP-0511~\cite{hip0511}): \textbf{Zen} generates open text and code;
+\textbf{Enso} routes each operation (HIP-0510~\cite{hip0510}); \textbf{Kai}
+decides bounded typed questions over explicit evidence (HIP-1332~\cite{hip1332});
+and \textbf{Policy} governs with deterministic, human-authored authority.
+
+This technical report documents \textbf{Kai~1}, the production-shipped first
+generation of the \texttt{hanzoai/kai} checkpoint line (release~\texttt{v0.3.14}),
+served on CPU at \texttt{POST /v1/decisions} on \texttt{api.hanzo.ai} at
+\$0.021 per million input tokens with output free. We keep strict provenance
+discipline throughout: every benchmark figure is traced to a frozen harness
+commit and checkpoint digest, every baseline is compared under identical
+questions, and every defect or failure mode observed during Stage-A training
+and evaluation is reported plainly alongside the shipped capabilities.
+Next-generation capabilities---Stage-B multimodal evidence adapters, Stage-C
+typed-variable masked diffusion, large-cardinality retrieval at 1{,}000+
+options, and native in-process \texttt{enso.decide} control---are scoped
+separately in the companion \emph{Kai~2 Technical Report}.
+
+\paragraph{Summary of Kai~1 Contributions.}
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Factorized Typed Decision Head} (\S\ref{sec:arch}):
+    Options are encoded independently of the evidence and scored via two
+    pre-norm cross-attention blocks in F32 with exact type-specific
+    probabilistic laws (\op{choice}, cumulative-link \op{score},
+    label-symmetric \op{noul}), guaranteeing permutation equivariance and
+    predicate mirror symmetry by construction.
+  \item \textbf{Unified Confidence \& Policy Lattice} (\S\ref{sec:types},
+    \S\ref{sec:policy}): Standardizes rescaled confidence $\kappa$ alongside
+    top probability $\pmax$, and proves that joining model verdicts with
+    deterministic policy on $\allow < \ask < \deny$ bounds adversarial
+    exposure strictly to added friction.
+  \item \textbf{Pure-Rust Heterogeneous Training \& Barrier}
+    (\S\ref{sec:training}): Bit-identical resumable DiLoCo local SGD with
+    bf16 error-feedback deltas across Metal, CUDA, and ROCm accelerators,
+    guarded by license classification and a four-layer contamination barrier
+    covering 98{,}065 protected evaluation items.
+  \item \textbf{Diagnostic Engineering Transparency} (\S\ref{sec:diagnosis}):
+    Quantitative root-cause analysis of an encoder relational collapse under
+    an aggressive $7\times$ outer step, five numerical and calibration fixes,
+    and an empirical sibling-overlap audit of the typed-decisions suite.
+  \item \textbf{Verified Benchmarks, Cyber Latency \& Production Ecosystem}
+    (\S\ref{sec:eval}, \S\ref{sec:serving}): Full frozen-harness results
+    for production \texttt{kai-1} (stage~a7) and stage~a5 against Laya~0.3.20
+    (via a bit-verified native Rust port) and TypeSafe Jev~1.13, 51-language
+    MASSIVE evaluation, sub-millisecond cached GPU latencies, and seven
+    regenerated client SDKs.
+\end{enumerate}
+
+\section{Typed Decision Formalism}
+\label{sec:types}
+
+\begin{definition}[Typed Question]
+A typed question is a triple $q = (\tau, \iota, C)$ consisting of a decision
+type $\tau \in \{\op{choice}, \op{score}, \op{noul}\}$, natural-language
+instructions $\iota$, and an ordered option list $C = (c_1, \dots, c_k)$, where
+each option carries a label and semantic description. A \op{choice} selects one
+of $k \ge 1$ unordered labels; a \op{score} selects among $k$ ordered levels
+$0, \dots, k-1$; and a \op{noul} is a calibrated binary predicate ($k = 2$)
+over sides $(\op{false}, \op{true})$ whose criteria descriptions may be
+customized per request.
+\end{definition}
+
+\begin{definition}[Typed Answer]
+Given evidence $E$ and a pinned model revision $\theta$, an answer to $q$ is a
+calibrated probability distribution $p \in \Delta^{k-1}$ over $C$. A
+\op{choice} reports $\arg\max_i p_i$; a \op{score} reports expected level
+$\bar{\ell} = \sum_{i=0}^{k-1} i\,p_i$ with its level legend; a \op{noul}
+reports $p_{\op{true}}$. Every response preserves the full vector $p$ and is
+deterministic given $(q, E, \theta)$, enabling exact audit replay.
+\end{definition}
+
+\subsection{Confidence Calibration and Arity Normalization}
+
+Across existing decision APIs, three incompatible quantities share the name
+\op{confidence}: top probability $\pmax = \max_i p_i$; normalized entropy
+$h = 1 - H(p)/\ln k$ (reported by the Laya runtime~\cite{laya}); and the
+rescaled maximum (reported by Jev and OpenRouter~\cite{openrouterdecisions}):
+\begin{equation}
+  \kappa = \frac{k\,\pmax - 1}{k - 1}, \qquad k \ge 2.
+  \label{eq:kappa}
+\end{equation}
+At the uniform distribution $\pmax = 1/k$, $\kappa = 0$; at a point mass
+$\pmax = 1$, $\kappa = 1$.
+
+\begin{proposition}[Arity-Dependent Risk under $\kappa$]
+\label{prop:kappa}
+For fixed arity $k \ge 2$ and threshold $t \in [0,1]$,
+$\kappa \ge t \iff \pmax \ge \bigl(1 + t(k-1)\bigr)/k$.
+\end{proposition}
+\begin{proof}
+Equation~\eqref{eq:kappa} is strictly increasing and affine in $\pmax$ for all
+$k \ge 2$; solving $(k\pmax - 1)/(k-1) \ge t$ yields the bound immediately.
+\end{proof}
+
+Consequently, a single threshold $\kappa \ge 0.5$ demands $\pmax \ge 0.75$ for
+a binary \op{noul}, $\pmax \ge 0.67$ for a three-way \op{choice}, and
+$\pmax \ge 0.55$ for a ten-way \op{choice}. Worse, $\kappa$ and $h$ disagree
+sharply on skewed distributions: for $p = (0.05, 0.15, 0.80)$, $\kappa = 0.70$
+whereas $h = 0.44$, so a 0.50 abstention gate passes under $\kappa$ yet defers
+under $h$. Kai~1 resolves this ambiguity at the wire contract: \op{POST
+/v1/decisions} reports \op{confidence} $= \kappa$ for drop-in parity with
+Jev clients, and additionally emits \op{answer\_confidence} $= \pmax$. When
+$\kappa$ falls below a program's calibrated threshold, the program emits
+\op{defer} (or escalates to \ask{}).
+
+\section{Kai 1 Model Architecture}
+\label{sec:arch}
+
+Kai~1 rejects the shared-sequence cross-encoder layout used by Laya~\cite{laya},
+which packs the question, state, and every option marker into one transformer
+sequence. Packing options into the context sequence couples option count to
+context length, introduces positional order bias among options, and forces
+re-encoding of shared options across batches. Instead, Kai~1 adopts a
+\emph{factorized option architecture} (Figure~\ref{fig:kai1-arch}).
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=5mm and 7mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=7.5mm,
+              inner xsep=4.5pt, inner ysep=3pt},
+  inp/.style={box, fill=hzslate!8, draw=hzslate!60},
+  enc/.style={box, fill=hzblue!10, draw=hzblue!70},
+  head/.style={box, fill=hzgreen!10, draw=hzgreen!70},
+  law/.style={box, fill=hzred!8, draw=hzred!60},
+  arr/.style={-{Latex[length=2mm]}, hzslate!85, line width=0.5pt}
+]
+% Context path
+\node[inp, text width=27mm] (ctxin) {\textbf{Question + State}\\{\tiny \texttt{[CLS]} $\langle\tau\rangle$ \texttt{q:} $\iota$ \texttt{[SEP]} $s$ \texttt{[SEP]}}\\1{,}024 tokens max};
+\node[enc, right=of ctxin, text width=26mm] (ctxenc) {\textbf{\texttt{mmBERT-base}}\\22 layers, $d{=}768$\\bf16 (GPU) / Q8\_0 (CPU)};
+\node[inp, right=of ctxenc, text width=22mm] (ctxlat) {\textbf{Context States $C$}\\+ type embed $e_\tau$};
+
+% Option path
+\node[inp, below=9mm of ctxin, text width=27mm] (optin) {\textbf{Options $c_1,\dots,c_K$}\\{\tiny \texttt{[CLS]} $c_i$ \texttt{[SEP]}}\\encoded independently\\(up to 512 tokens)};
+\node[enc, right=of optin, text width=26mm] (optenc) {\textbf{Shared Encoder}\\distinct options\\encoded once / batch};
+\node[enc, right=of optenc, text width=22mm] (ret) {\textbf{Retrieval Gate}\\{\tiny centered $u, r_i$}\\top-$k$ ($k{=}160$)\\mass $\rho$ kept};
+
+% Cross-attention & laws
+\node[head, right=9mm of $(ctxlat.east)!0.5!(ret.east)$, text width=28mm, minimum height=16mm] (xa)
+  {\textbf{2$\times$ Pre-Norm}\\\textbf{Cross-Attention}\\$X_i = B_2(B_1(O_i{+}e_\tau, C), C)$\\{\tiny F32 scorer $s_i = w^\top \mathrm{GELU}(W\mathrm{LN}(v_i){+}b)$}};
+
+\node[law, right=7mm of xa, text width=29mm, align=left, minimum height=16mm] (laws)
+  {\textbf{Type Laws (F32, temp $T$):}\\[2pt]
+   \op{choice}: $\operatorname{softmax}(s_i/T)$\\
+   \op{noul}: $\sigma\bigl((s_{\top}{-}s_{\bot})/T\bigr)$\\
+   \op{score}: cumulative link / RPS\\
+   \op{defer}: $\kappa < t_{\mathrm{cal}}$};
+
+\draw[arr] (ctxin) -- (ctxenc);
+\draw[arr] (ctxenc) -- (ctxlat);
+\draw[arr] (optin) -- (optenc);
+\draw[arr] (optenc) -- (ret);
+\draw[arr] (ctxlat.east) -- ++(3.5mm,0) |- ([yshift=3.5mm]xa.west);
+\draw[arr] (ret.east) -- ++(3.5mm,0) |- ([yshift=-3.5mm]xa.west);
+\draw[arr] (xa) -- (laws);
+\end{tikzpicture}
+\caption{Kai~1 factorized decision architecture. The context (question plus
+evidence state) and each candidate option $c_i$ are encoded independently by
+\texttt{mmBERT-base}. Options never consume context token budget, distinct
+options are encoded once per batch, and two pre-norm cross-attention blocks
+followed by F32 type-specific scoring laws guarantee exact permutation
+equivariance and binary predicate symmetry.}
+\label{fig:kai1-arch}
+\end{figure*}
+
+\subsection{Backbone and Initialization}
+
+Kai~1 belongs to the single checkpoint line \texttt{hanzoai/kai}: language,
+domain, and hardware target never spawn separate product families (HIP-1332~\S2).
+Its backbone is \texttt{mmBERT-base}~\cite{mmbert} (22 transformer layers,
+hidden width $d = 768$, 8{,}192 positional embeddings), a ModernBERT-family
+multilingual encoder~\cite{modernbert} trained with annealed language learning.
+In Kai~1's shipped build, question and state are read together up to 1{,}024
+tokens (truncating the state's tail when longer), and options are read up to
+512 tokens.
+
+Kai~1 initializes from Laya~0.3.20's Apache-2.0 multilingual checkpoint: the
+encoder and question-type embeddings $e_\tau$ transfer directly, Laya's two
+self-attention head layers split into Kai's two pre-norm cross-attention
+blocks, and Laya's marker scorer initializes the option projection; the
+retrieval projections and ordinal cutpoint layers start fresh. Note that the
+English \texttt{ModernBERT-large} checkpoint (28 layers, width 1{,}024, 512
+tokens) used by Laya's English and typed-decisions variants is strictly a
+baseline/teacher reference and is never served as Kai (HIP-0511~\S4 clarifies
+that private Hugging Face \texttt{hanzoai/kai-1*} mirrors hold untouched Laya
+weights for archival baseline parity, distinct from the production
+\texttt{kai-1} served at \texttt{api.hanzo.ai}).
+
+\subsection{Factorized Cross-Attention and Type Laws}
+
+Let $C \in \mathbb{R}^{L_C \times d}$ denote the context token states (with
+learned type embedding $e_\tau$ added), and let $O_i \in \mathbb{R}^{L_i \times d}$
+denote the token states of option $i$, encoded alone as
+\op{[CLS]}~$c_i$~\op{[SEP]}. Two pre-norm cross-attention blocks attend strictly
+from option tokens to context tokens (never across options):
+\begin{equation}
+  X_i = B_2\bigl(B_1(O_i + e_\tau, C),\, C\bigr), \quad
+  v_i = \frac{1}{L_i}\sum_{t=1}^{L_i} X_{i,t}.
+\end{equation}
+An F32 MLP scorer produces scalar logit
+$s_i = w^\top \operatorname{GELU}(W \operatorname{LN}(v_i) + b)$. Running the
+scorer and ordinal head in F32 regardless of encoder precision prevents bf16
+quantization steps from rounding away small score differences
+(\S\ref{sec:diagnosis}). A held-out temperature $T$ fitted per type and
+arity bucket scales the logits according to type:
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{\op{choice}}: $p_i = \operatorname{softmax}_i(s_i / T)$.
+  \item \textbf{\op{noul}}: $p_{\op{true}} = \sigma\bigl((s_{\op{true}} -
+    s_{\op{false}})/T\bigr)$, scoring each side with its own textual criterion.
+  \item \textbf{\op{score}}: Modeled via a cumulative-link
+    model~\cite{mccullagh1980} with ordered cutpoints
+    $\theta_1 < \dots < \theta_{k-1}$ derived from level texts via softplus
+    gaps and location $\eta = a^\top \operatorname{std}(\bar{v} - c)$ centered
+    by a running mean $c$, evaluated directly in log-space:
+    $\log P(y=j) = \log\sigma(\theta_{j+1}-\eta) + \log\sigma(\eta-\theta_j)
+    + \log\sigma(g_j)$. Production stage~a7 (\texttt{kai-1}) additionally
+    trains score levels as an ordered choice under the strictly proper ranked
+    probability score (RPS)~\cite{gneiting2007}.
+\end{itemize}
+
+\begin{proposition}[Structural Symmetry]
+\label{prop:symmetry}
+For any weight tensor $\theta$, permuting a question's option list $C$
+applies the identical permutation to $p$, and swapping the criterion texts of a
+\op{noul}'s $(\op{false}, \op{true})$ sides maps $p_{\op{true}} \mapsto
+1 - p_{\op{true}}$ exactly (up to floating-point rounding).
+\end{proposition}
+\begin{proof}
+Each option logit $s_i$ is a deterministic function of $(O_i, C, e_\tau)$ with
+no cross-option attention; softmax is permutation equivariant. Exchanging the
+two sides of a \op{noul} negates $(s_{\op{true}} - s_{\op{false}})$, and
+$\sigma(-x) = 1 - \sigma(x)$.
+\end{proof}
+
+By contrast, Laya's joint sequence encoder lacks both invariances: on 200
+16-option Banking77 questions evaluated across five random option orders,
+reordering options flips Laya's top prediction on \textbf{25.5\%} of questions
+(\texttt{hanzoai/benchmarks} \texttt{4e57fb2}).
+
+\subsection{Retrieval Narrowing with Preserved Tail Mass}
+
+When an option set exceeds threshold $k$ (32 in initial Stage-A trials; 160 in
+later builds), Kai~1 narrows candidates via centered cosine retrieval: the
+context query and option mean states are centered by 1\% EMA running means
+(taking no gradient) and projected to unit vectors $u, r_i$, yielding
+$\pi = \operatorname{softmax}_i(e^{\gamma}\langle u, r_i\rangle)$. The
+cross-attention head scores only the top-$k$ set $S$, while retaining the tail
+mass $\rho = \sum_{i \notin S}\pi_i$:
+\begin{equation}
+  p_i =
+  \begin{cases}
+    (1 - \rho)\,\operatorname{softmax}_{j \in S}(s_j / T)_i, & i \in S, \\
+    \pi_i, & i \notin S.
+  \end{cases}
+  \label{eq:tailmass}
+\end{equation}
+This bounds head cost to $O(k)$ while avoiding overconfident renormalization
+when retrieval misses the gold option. In Kai~1, however, retrieval was trained
+primarily on moderate-arity suites; \S\ref{sec:eval} documents its measured
+accuracy ceiling at 150 options and honest collapse at 1{,}000+ options.
+
+\section{Pure-Rust Training and Data Governance}
+\label{sec:training}
+
+Kai~1's entire training, evaluation, and serving pipeline is implemented in
+pure Rust on Hanzo's tensor runtime (\texttt{hanzo-ml}), with zero Python on
+the training or serving path.
+
+\subsection{Heterogeneous Local SGD (DiLoCo)}
+
+Stage-A training runs across Hanzo's heterogeneous accelerator pool---Apple
+Silicon M4 Max (Metal), NVIDIA Blackwell GB10 (CUDA), and AMD Radeon 8060S
+(ROCm)---using local SGD with an outer Nesterov momentum step
+(DiLoCo~\cite{douillard2023diloco}), illustrated in
+Figure~\ref{fig:kai1-diloco}.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 5mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner xsep=3.5pt, inner ysep=3pt},
+  coord/.style={box, fill=hzblue!10, draw=hzblue!70, text width=62mm},
+  work/.style={box, fill=hzgreen!9, draw=hzgreen!65, text width=18.5mm},
+  bar/.style={box, fill=hzred!8, draw=hzred!60, text width=62mm},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!85, line width=0.45pt}
+]
+\node[bar] (barrier) {\textbf{4-Layer Contamination Barrier \& Manifest}\\98{,}065 protected items $|$ GREEN/YELLOW/RED classes\\SHA-256 content-addressed shards};
+\node[coord, below=5.5mm of barrier] (coord) {\textbf{Pure-Rust Coordinator (F32 Master $\theta$)}\\Outer Nesterov $(\eta,\mu)=(1.0, 0.3)$ ($1.43\times$)\\Join-order delta sum $|$ bf16 broadcast + rounding carry};
+\node[work, below=6.5mm of coord, xshift=-22mm] (w1) {\textbf{Metal}\\M4 Max\\7{,}054 tok/s};
+\node[work, below=6.5mm of coord] (w2) {\textbf{CUDA}\\GB10\\4{,}226 tok/s};
+\node[work, below=6.5mm of coord, xshift=22mm] (w3) {\textbf{ROCm}\\Radeon 8060S\\2{,}325 tok/s};
+
+\draw[arr] (barrier) -- (coord);
+\foreach \w in {w1,w2,w3} {
+  \draw[arr] ([xshift=-2mm]coord.south -| \w) -- ([xshift=-2mm]\w.north);
+  \draw[arr, dashed, hzblue!80] ([xshift=2mm]\w.north) -- ([xshift=2mm]coord.south -| \w);
+}
+\node[font=\tiny, hzslate, below=1.5mm of w2, text width=62mm, align=center] {300\,s AdamW rounds $\to$ 250\,MB bf16 deltas w/ error feedback (2.2\,s LAN)};
+\end{tikzpicture}
+\caption{Kai~1 heterogeneous DiLoCo training loop in pure Rust. Workers pull
+token-budgeted batches dynamically according to device speed, exchange bf16
+deltas with error feedback, and sum in deterministic join order for
+bit-identical resume.}
+\label{fig:kai1-diloco}
+\end{figure}
+
+Each worker pulls token-budgeted batches from the coordinator and executes
+local AdamW for a 300-second round in bf16 over F32 master
+weights~\cite{micikevicius2018mixed}, then transmits its weight delta
+$\Delta_w = \theta_w - \theta$ in bf16 augmented with residual rounding error
+from the previous round (error feedback~\cite{seide2014onebit,karimireddy2019ef}).
+With token-weighted mean delta $\Delta$ and pseudo-gradient $g = -\Delta$, the
+coordinator applies:
+\begin{equation}
+  m \leftarrow \mu m + g, \qquad \theta \leftarrow \theta - \eta(g + \mu m).
+  \label{eq:outer}
+\end{equation}
+To guarantee bit-identical reproducibility independent of network arrival
+order, deltas are summed in deterministic worker join order, and the
+coordinator updates $\theta$ by the exact bf16-rounded broadcast change while
+carrying the residual into the next round. Checkpoints taken at round
+boundaries persist $\theta$, outer momentum $m$, rounding carry, merged batch
+indices, and per-worker AdamW moments.
+
+\begin{proposition}[Effective Outer Step Multiplier]
+\label{prop:outer}
+Under constant per-round mean delta $\Delta$, Equation~\eqref{eq:outer}
+converges to an effective step of $\frac{\eta}{1-\mu}\,\Delta$.
+\end{proposition}
+\begin{proof}
+At stationarity $m = \mu m + g \implies m = g/(1-\mu)$, whence
+$\eta(g + \mu m) = \eta g\bigl(1 + \frac{\mu}{1-\mu}\bigr) = \frac{\eta}{1-\mu}g$.
+\end{proof}
+
+\paragraph{Verified Throughput and Memory Optimizations.}
+In Stage-A round~45, the three heterogeneous backends merged 757 (Metal), 465
+(CUDA), and 226 (ROCm) steps at 7{,}054, 4{,}226, and 2{,}325~tokens/s,
+respectively, with 250\,MB bf16 deltas (frozen embeddings) transferring in
+$\sim$2.2\,s. On a 2\% validation pilot across 48 suites, Metal and CUDA
+agreed closely: mean accuracy 0.504 vs.\ 0.500 and log loss 1.493 vs.\ 1.501.
+Single-process vs.\ three-worker exactness ($\eta{=}1, \mu{=}0$) verified
+bit-for-bit on CPU (whereas int8 deltas introduced up to $1.3\times 10^{-5}$
+drift and were rejected). Three engineering choices mattered materially:
+(i)~freezing the token embeddings (61\% of parameters) increased throughput
+from 5{,}181 to 5{,}747~tok/s and lowered peak memory from 53.7 to 47.3\,GB;
+(ii)~grouping options by length cut option padding from 49\% to 14\%; and
+(iii)~testing Muon on 2-D weights dropped speed to 3{,}125~tok/s and worsened
+validation log loss (2.114 vs.\ 2.056), so it was removed. Unified-memory
+workers enforce an OS free-memory floor (\op{sysctl} / \op{/proc/meminfo})
+via micro-batch gradient accumulation (matching single-pass gradients within
+$1.5\times 10^{-8}$).
+
+\subsection{Stage-A Corpus, Licensing, and Barrier}
+
+Stage-A trains on harness training splits, MASSIVE~\cite{fitzgerald2023massive}
+(51 locales), CLINC150, XNLI (15 languages), SST-5, BoolQ, MNLI, tool/function
+selection (ToolACE, Glaive, Nemotron tool calling), 1{,}181 skills, wild
+jailbreak corpora (JailbreakHub), outcome-labelled Hanzo agent sessions (next
+tool outcome, revert, CI pass---never imitating prior agent picks), and
+robustness transforms (option shuffling, relabelling, side swaps, subsets,
+near-misses).
+
+Every shard is content-addressed (SHA-256) and tagged with a license class:
+\textbf{GREEN} (permissive or Hanzo-owned), \textbf{YELLOW} (third-party closed
+model outputs; transcripts containing closed-model turns expose only human and
+tool turns to Kai), and \textbf{RED} (non-commercial or unstated terms). Build
+\op{a3-d7a9a437cf484811} admitted 1{,}799{,}005 GREEN, 217{,}727 YELLOW, and
+713{,}841 RED records (total 2{,}730{,}573 retained).
+
+Evaluation items are strictly excluded by a four-layer contamination barrier
+pinned against \textbf{98{,}065 protected items} (9{,}499 frozen-harness
+states, 82{,}860 extension test states, defense study models, and Enso
+evaluation workloads including GPQA Diamond, HLE, LiveCodeBench~v6, CharXiv,
+SWE-bench Pro/Verified, and Terminal-Bench~2.0; WordNet is banned outright):
+(1)~exact normalized content-unit match, (2)~instance-key match (SWE-bench
+IDs), (3)~character 5-gram Jaccard $\ge 0.5$ via 256-minhash LSH (64 bands of
+4; candidate recall $1 - (1 - 0.5^4)^{64} = 0.984$)~\cite{broder1997resemblance},
+and (4)~80\% sampled 50-character span containment (catching test emails or
+jailbreaks quoted inside longer training texts). Over 2{,}762{,}444 input
+records, the barrier rejected 19{,}803 records (14{,}875 near-duplicates and 71
+containments against the harness; 4{,}818 near, 34 exact, and 3 contained
+against extension suites; 2 SWE-bench keys). For official templated splits
+(\op{official} flag introduced in stage~a5), only exact copies and keys are
+excluded while disclosing official-split usage explicitly.
+
+\section{Stage-A Diagnostics and Engineering Lessons}
+\label{sec:diagnosis}
+
+Training Kai~1 uncovered one major optimization failure and five subtle
+numerical defects. We document all of them quantitatively
+(Table~\ref{tab:diagnosis}) because they directly explain Kai~1's final
+architecture and hyperparameters.
+
+\subsection{Encoder Relational Collapse under $7\times$ DiLoCo}
+
+The initial Stage-A run (91{,}899 batches across three accelerators) used
+DiLoCo outer parameters $(\eta, \mu) = (0.7, 0.9)$, corresponding to a
+$7\times$ effective step multiplier (Proposition~\ref{prop:outer}). Validation
+split sharply: single-text classification improved steadily (AG News
+$0.375 \to 0.845$, emotion $0.525 \to 0.679$, MASSIVE $0.440 \to 0.730$), while
+two-text relational tasks collapsed (RAG relevance $0.625 \to 0.482$ with log
+loss pinned at $\ln 2$; BoolQ $0.826 \to 0.668$; MNLI $0.713 \to 0.593$; XNLI
+$0.698 \to 0.630$). On the frozen harness, the checkpoint scored 0.480 accuracy
+(AUC 0.486, predicting ``relevant'' on 374/400 items), with encoder layer
+weights drifting 30--44\% in relative Frobenius norm from initialization
+(compared to 5\% for a single-process English baseline that held RAG at 0.682).
+
+Data bugs, truncation, class priors, temperature, and bf16 were ruled out
+individually (all 155{,}761 MS~MARCO training rows were verified balanced at
+77{,}955 / 77{,}806). Cross-swapping encoder and head isolated the encoder as
+the sole fault:
+\begin{itemize}[leftmargin=1.4em,itemsep=1pt]
+  \item Laya multilingual encoder + fresh RAG fit: \textbf{0.645} (229 batches).
+  \item Stage-A encoder + Laya-run head: \textbf{0.497} (loss 0.693, chance).
+  \item Laya-run encoder + Stage-A head: \textbf{0.662} (104 batches, loss 0.45).
+\end{itemize}
+Direct representation probes over 200 RAG validation pairs in F32 confirmed
+severe anisotropy: mean pairwise context cosine similarity reached \textbf{0.981}
+(vs.\ 0.853 for Laya), and swapping only the query moved passage token states by
+just \textbf{0.085} of their norm (vs.\ 0.34 in Laya and 0.73 in a healthy
+RAG-trained encoder). Continuing from the collapsed weights even under a gentler
+step (\op{stage a3}) failed to recover (RAG 0.497). Restarting cleanly from
+Laya multilingual weights with $(\eta, \mu) = (1.0, 0.3)$ ($1.43\times$
+effective multiplier) and validating every 8{,}000 batches eliminated the
+collapse completely.
+
+\subsection{Five Numerical and Prior Fixes}
+
+\begin{enumerate}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Shared offset dominating \op{score}}: Option vectors carried a
+    common offset of norm 18{,}400 versus 350--950 of cross-row variance
+    (99.83\% of standardized input energy), causing identical level outputs
+    across states. Subtracting an EMA running center restored location spread
+    from 0.01 to 0.33.
+  \item \textbf{bf16 logit quantization}: At that offset, Metal bf16 quantized
+    \op{noul} logits in 0.0625 increments (15 distinct RAG scores across 400
+    items, 69 exact ties). Moving the scorer and ordinal head to F32 fixed it.
+  \item \textbf{Retrieval query collapse}: Raw context queries had norm 48.7
+    (47.9 shared mean, 0.995 pairwise cosine), giving 0.000 recall@32 on
+    1{,}181 skills. Centered projections lifted training recall@32 from 0.137
+    to 0.934.
+  \item \textbf{Ordinal gradient vanishing}: Initial $\eta \approx 95$ against
+    cutpoints 4--9 saturated naive sigmoid differences. Exact log-space
+    likelihood lifted one-epoch SST-5 test accuracy from 0.126 to 0.455 (log
+    loss $24.14 \to 1.213$).
+  \item \textbf{Jailbreak prior mismatch}: Training balanced ($P{=}0.5$) versus
+    the harness prior ($P{=}0.228$) achieved AUC 0.834 but only 0.620 accuracy
+    (0.850 at pool prior). Sampling at pool rates with JailbreakHub negatives
+    resolved the calibration gap.
+\end{enumerate}
+
+\subsection{Typed-Decisions Template Siblings Audit}
+
+The contamination barrier flagged 547 of 1{,}185 typed-decisions training rows
+as character 5-gram near-duplicates (Jaccard 0.50--0.97, median 0.61) of test
+states, concentrated in agent-trace (298/300) and invoice (289/300) workflows.
+Inspection showed these are \emph{template siblings} sharing boilerplate text
+with different numerical values and different gold labels (zero exact copies;
+nearest-sibling label agreement 0.406 vs.\ random same-workflow 0.416).
+Scoring the 235 test states without a training sibling separately from the 165
+with one (Table~\ref{tab:diagnosis}) proved that Laya's typed checkpoint scores
+uniformly across both halves (0.773 vs.\ 0.756), whereas Kai~stage~a4 suffered
+a 20-point drop precisely on the 165 states whose templates the barrier removed
+(0.605 vs.\ 0.406). Admitting the official train split under exact-only
+deduplication in stage~a5/a7 restored typed-decisions performance while keeping
+exact separation.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\caption{Summary of Stage-A diagnostic measurements and ablations (all
+measured in pure Rust). Sibling split covers the 400 typed-decisions test
+states (\texttt{hanzoai/benchmarks} \texttt{611059b}).}
+\label{tab:diagnosis}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+Diagnostic / Ablation & Before / Fault & After / Healthy \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Encoder relational collapse (DiLoCo $7\times$ vs.\ $1.43\times$)}} \\
+\quad RAG pairwise ctx cosine & 0.981 (collapsed) & 0.853 (Laya init) \\
+\quad Query-swap norm shift & 0.085 (collapsed) & 0.730 (RAG-trained) \\
+\quad Head/encoder swap acc & 0.497 (Stg-A enc) & 0.662 (Laya enc) \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Numerical \& retrieval fixes}} \\
+\quad Ordinal location spread & 0.01 (raw) & 0.33 (centered) \\
+\quad Skills recall@32 (1{,}181) & 0.137 (raw) & 0.934 (centered) \\
+\quad SST-5 1-epoch acc / NLL & 0.126 / 24.14 & 0.455 / 1.213 \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Training efficiency ablations}} \\
+\quad Freeze token embeds (61\%) & 5{,}181 tok/s, 53.7\,GB & 5{,}747 tok/s, 47.3\,GB \\
+\quad Option length-grouping & 49\% pad & 14\% pad \\
+\quad Muon 2-D vs.\ AdamW & 3{,}125 tok/s, 2.114 & 5{,}747 tok/s, 2.056 \\
+\midrule
+\multicolumn{3}{@{}l}{\textit{Typed-decisions sibling split (235 no-sib / 165 with-sib)}} \\
+\quad Kai (stage a4, barrier) & 0.605 / 0.406 & 0.523 (all 400) \\
+\quad Laya typed checkpoint & 0.773 / 0.756 & 0.766 (all 400) \\
+\quad Jev (\texttt{jev-1.13}) & 0.770 / 0.686 & 0.736 (all 400) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Measured Evaluation}
+\label{sec:eval}
+
+All accuracy and calibration numbers are measured on the frozen decision
+harness (\texttt{hanzoai/benchmarks} \texttt{decision/}, seed~13): 10
+application suites of 400 cases each, typed decisions (400 states, 2{,}000
+decisions), and MASSIVE intent across 51 languages (100 utterances, 20 options
+each)---62 sub-suites, 9{,}499 states, 11{,}099 questions. Refused or failed
+answers count as wrong.
+
+\paragraph{Baselines and Parity.}
+\textbf{Laya~0.3.20} runs natively in Hanzo's Rust port of its joint head,
+verified bit-for-bit against upstream Python across 21 states in 12 languages
+and all three Laya checkpoints: maximum logit error $2.86\times 10^{-5}$
+(bound $10^{-4}$), maximum probability error $6.2\times 10^{-6}$, and
+\textbf{108/108} exact label agreement (\texttt{decision/tests/parity.rs}).
+Typed decisions uses Laya's dedicated typed checkpoint (Laya's own router
+routes it to its English checkpoint, which scores 0.361). \textbf{Jev} is
+\op{typesafe/jev-1.13} via OpenRouter. Because Kai~1 trains on the train splits
+of the harness sources behind the barrier, gains over baselines that did not
+train on a source (e.g., Laya on DAIR emotion, Banking77, MASSIVE) are
+in-distribution for Kai~1 and must be interpreted accordingly.
+
+\subsection{Frozen 12-Suite Harness}
+
+Table~\ref{tab:harness} reports both dated Kai~1 checkpoints: the shipped
+production \texttt{kai-1} build (stage~a7, weights \texttt{0834a74f}, CUDA
+BF16, HIP-1332~\S18) and the stage~a5 milestone checkpoint (\texttt{df1c16a2},
+Metal BF16, full Brier and ECE metrics).
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\caption{Measured accuracy, Brier score, and 15-bin ECE on the frozen 12-suite
+harness (11{,}099 questions). Production \texttt{kai-1} (stage~a7,
+\texttt{0834a74f}, CUDA BF16, recorded 2026-10-03, HIP-1332~\S18) is shown
+alongside stage~a5 (\texttt{df1c16a2}, Metal BF16, harness \texttt{735e240}),
+Laya~0.3.20 (native Rust port), and Jev (\texttt{typesafe/jev-1.13}).
+$^\dagger$ marks suites where Laya's training data overlaps the harness test
+rows (400/400 support triage; 350 exact + 50 contained phishing). Bold marks
+highest accuracy among clean (non-overlapping) models per row.}
+\label{tab:harness}
+\begin{tabular}{@{}l@{\quad}cccc@{\quad}ccc@{\quad}ccc@{}}
+\toprule
+ & \multicolumn{4}{c}{Accuracy} & \multicolumn{3}{c}{Brier (a5 vs.\ baselines)} & \multicolumn{3}{c}{ECE (a7 / a5 vs.\ Jev)} \\
+\cmidrule(lr){2-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}
+Suite & Kai-1 (a7) & Kai (a5) & Laya & Jev & Kai (a5) & Laya & Jev & Kai-1 (a7) & Kai (a5) & Jev \\
+\midrule
+AG News & 0.943 & \textbf{0.950} & \textbf{0.950} & 0.860 & 0.099 & 0.081 & 0.232 & \textbf{0.033} & 0.070 & 0.102 \\
+DAIR Emotion & \textbf{0.935} & 0.925 & 0.595 & 0.603 & 0.089 & 0.696 & 0.646 & \textbf{0.018} & 0.041 & 0.280 \\
+Banking77 & \textbf{0.908} & 0.907 & 0.425 & 0.835 & 0.155 & 0.925 & 0.257 & 0.074 & \textbf{0.065} & 0.073 \\
+Support triage & 0.440 & \textbf{0.490} & 0.503$^\dagger$ & 0.365 & 0.705 & 0.644 & 1.056 & 0.444 & \textbf{0.161} & 0.483 \\
+Email spam & \textbf{0.998} & 0.995 & \textbf{0.998} & 0.978 & 0.004 & 0.005 & 0.038 & \textbf{0.003} & 0.004 & 0.060 \\
+Phishing & \textbf{0.990} & \textbf{0.990} & 0.983$^\dagger$ & 0.900 & 0.020 & 0.026 & 0.152 & \textbf{0.010} & \textbf{0.010} & 0.039 \\
+Jailbreak & 0.918 & 0.915 & 0.705 & \textbf{0.940} & 0.143 & 0.543 & 0.104 & 0.074 & 0.055 & \textbf{0.047} \\
+Toxicity & 0.803 & \textbf{0.820} & 0.530 & 0.663 & 0.339 & 0.602 & 0.432 & 0.195 & \textbf{0.167} & 0.177 \\
+RAG relevance & \textbf{0.680} & 0.667 & 0.625 & 0.620 & 0.418 & 0.466 & 0.628 & \textbf{0.028} & 0.037 & 0.279 \\
+Model routing & \textbf{1.000} & \textbf{1.000} & 0.639 & 0.977 & 0.000 & 0.494 & 0.040 & \textbf{0.000} & 0.002 & 0.014 \\
+Typed decisions & 0.759 & 0.705 & \textbf{0.766} & 0.736 & 0.449 & 0.400 & 0.366 & 0.171 & 0.171 & \textbf{0.047} \\
+MASSIVE (51 lang macro) & \textbf{0.910} & 0.888 & 0.382 & 0.890 & 0.157 & 0.987 & 0.161 & \textbf{0.060} & 0.066 & 0.064 \\
+\midrule
+Mean of 12 suites & \textbf{0.857} & 0.854 & 0.675 & 0.780 & 0.215 & 0.489 & 0.343 & 0.093 & \textbf{0.071} & 0.139 \\
+Macro, 11 suites (ex.\ MASSIVE) & 0.852 & 0.851 & 0.702 & 0.770 & 0.220 & 0.444 & 0.359 & 0.096 & \textbf{0.071} & 0.145 \\
+Clean macro, 9 suites (ex.\ $^\dagger$) & 0.881 & 0.876 & 0.693 & 0.801 & --- & --- & --- & --- & --- & --- \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+Production \texttt{kai-1} (stage~a7) outperforms Jev on \textbf{11 of 12}
+suites (trailing only jailbreak by 2.25 points: 367 vs.\ 376 of 400) and
+achieves lower calibration error than Jev on \textbf{8 of 12} suites (mean ECE
+\textbf{0.093} vs.\ 0.139; stage~a5 mean ECE \textbf{0.071}). Compared against
+the better of Laya and Jev per suite, production \texttt{kai-1} wins~7, ties~1
+(email spam at 0.998), and trails~4 (AG News by 0.75~pts, support triage where
+Laya trained on all 400 rows, jailbreak by 2.25~pts, and typed decisions where
+Laya's specialist checkpoint leads by 0.7~pts). On security-critical suites,
+Kai~1 reaches \textbf{0.990} on phishing (ECE 0.010), \textbf{0.998} on email
+spam (ECE 0.003), \textbf{0.918} on jailbreak, and \textbf{1.000} on model
+routing (ECE 0.000).
+
+\subsection{Multilingual Coverage (51-Language MASSIVE)}
+
+Using a single \texttt{mmBERT-base} checkpoint without script-based routing,
+production \texttt{kai-1} achieves \textbf{0.910} macro accuracy across all 51
+MASSIVE languages (ECE \textbf{0.060}), surpassing Jev (0.890, ECE 0.064) and
+more than doubling Laya (0.382, ECE 0.418). Table~\ref{tab:massive} highlights
+representative high-, mid-, and low-resource languages from the full 51-language
+stage~a5 evaluation (\texttt{tables/languages.tex}). Kai~1 holds strong
+performance on low-resource scripts where baselines degrade sharply (e.g.,
+Swahili 0.810 vs.\ Jev 0.700 / Laya 0.130; Albanian 0.880 vs.\ Jev 0.760;
+Javanese 0.830 vs.\ Jev 0.750; Welsh 0.820 vs.\ Jev 0.760), while trailing Jev
+on Georgian (\texttt{ka}, 0.790 vs.\ 0.880) and Dravidian languages
+(\texttt{ml}, \texttt{ta}, \texttt{te}).
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2.2pt}
+\caption{Selected per-language accuracy on MASSIVE intent (20 options, 100
+utterances/language; stage~a5 \texttt{df1c16a2}, harness \texttt{735e240}).
+Full 51-language macro: Kai~a5 0.888, Kai-1~a7 \textbf{0.910}, Jev 0.890,
+Laya 0.382.}
+\label{tab:massive}
+\begin{tabular}{@{}lccc@{\quad}lccc@{}}
+\toprule
+Lang & Kai & Laya & Jev & Lang & Kai & Laya & Jev \\
+\midrule
+zh-TW & \textbf{0.970} & 0.610 & 0.930 & en & \textbf{0.920} & 0.820 & \textbf{0.920} \\
+ru & \textbf{0.960} & 0.570 & 0.940 & fr & \textbf{0.920} & 0.600 & 0.900 \\
+pl & \textbf{0.940} & 0.470 & 0.920 & de & 0.920 & 0.530 & \textbf{0.939} \\
+ja & 0.940 & 0.640 & \textbf{0.970} & ar & \textbf{0.880} & 0.460 & 0.870 \\
+it & 0.940 & 0.470 & \textbf{0.960} & sq & \textbf{0.880} & 0.290 & 0.760 \\
+hi & 0.930 & 0.460 & \textbf{0.950} & mn & \textbf{0.880} & 0.160 & 0.840 \\
+zh-CN & 0.930 & 0.650 & \textbf{0.940} & jv & \textbf{0.830} & 0.160 & 0.750 \\
+az & \textbf{0.920} & 0.360 & 0.880 & cy & \textbf{0.820} & 0.160 & 0.760 \\
+fi & \textbf{0.920} & 0.300 & 0.890 & sw & \textbf{0.810} & 0.130 & 0.700 \\
+ko & 0.920 & 0.470 & \textbf{0.940} & ka & 0.790 & 0.150 & \textbf{0.880} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Cardinality Scaling and Serving Latency}
+
+Table~\ref{tab:card-lat} summarizes two operational dimensions critical for
+production deployment: option cardinality scaling and per-decision latency.
+Up to 150 options (Banking77 and CLINC150), production \texttt{kai-1} beats
+Jev at 4, 16, and 77 options (0.968, 0.935, 0.908 vs.\ 0.905, 0.853, 0.843)
+and scores 0.908 at 150 options (vs.\ Jev 0.940). At 1{,}000--100{,}000
+WordNet options, \texttt{kai-1} honestly collapses to 0.005 / 0.000 / 0.000
+(where Jev refuses $>255$ and Laya rejects $\ge 1{,}000$), motivating the
+dedicated large-cardinality retrieval stage in Kai~2.
+
+On latency, measured in Hanzo's pure-Rust decision service~\cite{kai_cyber},
+a cached decision executes in \textbf{0.27\,ms} p50 on an edge-workstation GPU,
+\textbf{0.86\,ms} on a secondary edge GPU, and \textbf{2--6\,ms} on an 8-thread
+CPU, with cold evidence encoding taking \textbf{24--70\,ms} on GPU. By
+comparison, Laya's reference runtime on an Apple M1 Max took 53\,ms for $N{=}1$
+question and 43.9\,s for $N{=}1{,}000$ questions, while Jev over the network
+required 203\,ms ($N{=}1$) and 730\,ms ($N{=}1{,}000$) at \$0.0126 per
+1{,}000-question call.
+
+\begin{table}[t]
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2.8pt}
+\caption{Top: Cardinality scaling accuracy (CUDA F32, HIP-1332~\S18; Jev
+refuses $>255$, Laya rejects $\ge 1{,}000$). Bottom: Measured per-decision
+latency in Hanzo's pure-Rust decision service~\cite{kai_cyber} and baseline
+reference timings.}
+\label{tab:card-lat}
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+Cardinality ($K$ options) & Kai-1 (a7) & Jev & Laya \\
+\midrule
+4 (Banking77-4) & \textbf{0.9675} & 0.9050 & --- \\
+16 (Banking77-16) & \textbf{0.9350} & 0.8525 & --- \\
+77 (Banking77) & \textbf{0.9075} & 0.8425 & 0.4250 \\
+150 (CLINC150) & 0.9075 & \textbf{0.9400} & --- \\
+1K / 10K / 100K (WordNet) & 0.005 / 0 / 0 & refuses & rejects \\
+\midrule
+\multicolumn{2}{@{}l}{\textbf{Decision Service Latency Path}} & \multicolumn{2}{r}{\textbf{Measured p50}} \\
+\midrule
+\multicolumn{2}{@{}l}{Kai-1 cached, edge-workstation GPU} & \multicolumn{2}{r}{\textbf{0.27\,ms}} \\
+\multicolumn{2}{@{}l}{Kai-1 cached, second edge GPU} & \multicolumn{2}{r}{\textbf{0.86\,ms}} \\
+\multicolumn{2}{@{}l}{Kai-1 cached, CPU (8 threads)} & \multicolumn{2}{r}{\textbf{2--6\,ms}} \\
+\multicolumn{2}{@{}l}{Kai-1 cold evidence encode, GPU} & \multicolumn{2}{r}{24--70\,ms} \\
+\multicolumn{2}{@{}l}{Ref: Laya M1 Max ($N{=}1$ / $1{,}000$)} & \multicolumn{2}{r}{53\,ms / 43.9\,s} \\
+\multicolumn{2}{@{}l}{Ref: Jev API ($N{=}1$ / $1{,}000$)} & \multicolumn{2}{r}{203\,ms / 730\,ms} \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Policy Authority and Cyber Containment}
+\label{sec:policy}
+
+Kai~1 holds \emph{no authority}. In adversarial settings---such as autonomous
+cyber defense against LLM-driven intrusion frameworks like ARTEX, which move
+from initial targeting to privileged access in under three hours
+(FBI FLASH-20261113-001~\cite{fbi_artex})---untrusted evidence can attempt
+prompt injection against any learned model. Safety therefore rests on an
+algebraic lattice~\cite{denning1976,anderson1972}:
+
+\begin{definition}[Verdict Lattice]
+The verdict set $V = \{\allow, \ask, \deny\}$ is totally ordered
+$\allow < \ask < \deny$ with join $a \join b = \max(a, b)$.
+\end{definition}
+
+Given deterministic, human-authored policy $\pi(s)$ and model verdict $\mu(s)$
+(which abstains to \ask{} whenever $\kappa < t_{\mathrm{cal}}$ and joins any
+triggered \op{noul} risk escalations), the enforced effective verdict is
+$\varepsilon(s) = \pi(s) \join \mu(s)$.
+
+\begin{proposition}[Monotonic Tightening]
+\label{prop:tighten}
+For every state $s$ and arbitrary (even adversarially manipulated) $\mu(s)$,
+$\varepsilon(s) \ge \pi(s)$, so
+$\{s : \varepsilon(s) = \allow\} \subseteq \{s : \pi(s) = \allow\}$.
+\end{proposition}
+\begin{proof}
+Immediate from $\max(\pi(s), \mu(s)) \ge \pi(s)$ and $\allow$ being the bottom
+element of $V$.
+\end{proof}
+
+\begin{corollary}[Adversarial Safety Envelope]
+An adversary with complete control over untrusted input can force an action to
+ask or be denied where deterministic policy would have allowed it (friction),
+but can never loosen a deterministic denial into execution.
+\end{corollary}
+
+In cyber containment~\cite{kai_cyber}, Kai~1 sits directly in front of the
+human approval queue, on every untrusted target read (scoring prompt-injection
+risk), and on every vulnerability finding (producing calibrated severity
+distributions rather than unranked prose), shortening decision latency from
+seconds of generative decoding to sub-millisecond GPU or single-digit
+millisecond CPU inference.
+
+\section{Production Serving and Multi-Language SDKs}
+\label{sec:serving}
+
+Kai~1 is deployed inside the Hanzo Cloud serving plane
+(HIP-0106~\cite{hip0106}) as a single static Rust binary with no Python runtime
+and no required outbound network access (Figure~\ref{fig:kai1-plane}).
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  node distance=4.5mm and 5mm,
+  box/.style={draw, rounded corners=2pt, align=center, inner xsep=4pt, inner ysep=3pt},
+  cli/.style={box, fill=hzslate!8, draw=hzslate!60, text width=62mm},
+  gw/.style={box, fill=hzblue!10, draw=hzblue!70, text width=62mm},
+  eng/.style={box, fill=hzgreen!10, draw=hzgreen!70, text width=28mm},
+  pol/.style={box, fill=hzred!8, draw=hzred!60, text width=62mm},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!85, line width=0.45pt}
+]
+\node[cli] (sdk) {\textbf{7 Verified Client SDKs \& OpenRouter Wire Clients}\\Python $|$ TypeScript $|$ Go $|$ Rust $|$ Java $|$ Kotlin $|$ PHP};
+\node[gw, below=4.5mm of sdk] (api) {\textbf{\texttt{POST https://api.hanzo.ai/v1/decisions}}\\IAM Auth $|$ Metering (\$0.021/1M input tok, output free) $|$ Trace ID};
+\node[eng, below=5mm of api, xshift=-16.5mm] (kai) {\textbf{Pure-Rust \texttt{kai-1}}\\CPU Q8\_0 / GPU bf16\\pinned SHA-256 + cal ID};
+\node[eng, below=5mm of api, xshift=16.5mm, fill=hzslate!6, draw=hzslate!50] (jev) {\textbf{Optional Baselines}\\Laya~0.3.20 (in-proc)\\Jev~1.13 (explicit opt-in)};
+\node[pol, below=5mm of $(kai.south)!0.5!(jev.south)$] (gate) {\textbf{Typed Answer + Deterministic Policy Lattice}\\$\varepsilon(s) = \pi(s) \join \mu(s)$ ($\allow < \ask < \deny$) $\to$ Act / Ask / Deny};
+
+\draw[arr] (sdk) -- (api);
+\draw[arr] (api.south -| kai) -- (kai.north);
+\draw[arr, dashed] (api.south -| jev) -- (jev.north);
+\draw[arr] (kai.south) -- (gate.north -| kai);
+\draw[arr, dashed] (jev.south) -- (gate.north -| jev);
+\end{tikzpicture}
+\caption{Kai~1 production serving plane on \texttt{api.hanzo.ai}. The default
+\texttt{kai-1} path runs completely in-process inside a self-contained Rust
+binary with no outbound dependency; every response carries model digest,
+calibration revision, $\kappa$, and $\pmax$.}
+\label{fig:kai1-plane}
+\end{figure}
+
+\paragraph{Wire Contract and Pricing.}
+\op{POST /v1/decisions} on \texttt{api.hanzo.ai} is wire-compatible with
+OpenRouter's Decisions API~\cite{openrouterdecisions} while adding Hanzo
+observability fields (\op{answer\_confidence}, \op{routing} metadata carrying
+checkpoint revision, weights SHA-256, calibration ID, and device). Production
+serves \texttt{kai-1} on CPU at \$0.021 per million input tokens and \$0.00
+output tokens; weights are proprietary and served exclusively via Hanzo Cloud
+or customer-isolated appliances without third-party data egress
+(HIP-1332~\S20).
+
+\paragraph{Multi-Language SDK Ecosystem.}
+All seven official Hanzo SDKs expose first-class typed decision bindings
+regenerated from the \texttt{api.hanzo.ai} OpenAPI specification:
+\textbf{Python} (\op{hanzoai}, high-level \op{client.decisions.create}),
+\textbf{TypeScript} (\op{hanzoai}, \op{client.decisions.create}),
+\textbf{Go} (\op{github.com/hanzoai/go-sdk/v8}, \op{PostDecisions}),
+\textbf{Rust} (\op{hanzo-client}, \op{ai\_api}), plus \textbf{Java},
+\textbf{Kotlin}, and \textbf{PHP}. Eighteen production recipes in
+\texttt{hanzoai/kai} demonstrate end-to-end patterns across support triage,
+security gating, routing, and commerce with configurable model selection
+between \texttt{kai} and \texttt{typesafe/jev-1.13}.
+
+\section{Limitations and Honest Boundaries}
+\label{sec:limits}
+
+We state clearly what Kai~1 does \emph{not} claim (HIP-1332~\S22):
+\begin{itemize}[leftmargin=1.4em,itemsep=2pt]
+  \item \textbf{Single-question independence}: Production \texttt{kai-1}
+    answers each question in a request independently; multi-variable joint
+    decoding (Stage~C) is deferred to Kai~2.
+  \item \textbf{High-cardinality collapse}: Accuracy holds through 150 options
+    (0.908) but collapses at 1{,}000--100{,}000 options (0.005 / 0 / 0).
+  \item \textbf{Calibration \& benchmark gaps}: Production \texttt{kai-1}
+    trails Jev on jailbreak accuracy (0.918 vs.\ 0.940) and exhibits higher
+    ECE than Jev on typed decisions (0.171 vs.\ 0.047), jailbreak (0.074
+    vs.\ 0.047), and toxicity (0.195 vs.\ 0.177). Shipped programs pinned to
+    calibration \op{cal\_47711d44267fdbdd} automatically downgrade
+    \texttt{kai-1} (\op{cal\_e23c27a1f768bff7}) to \op{shadow} until
+    re-pinned.
+  \item \textbf{CPU vs.\ GPU harness gap}: Production serves on CPU, whereas
+    the Table~\ref{tab:harness} harness runs were recorded on CUDA BF16 (a7)
+    and Metal BF16 (a5).
+  \item \textbf{Text-only trained weights}: Multimodal evidence adapters
+    (Stage~B) and negated \op{noul} robustness remain Kai~2 workstreams.
+  \item \textbf{In-distribution caveat}: Kai~1 trains on barrier-filtered
+    train splits of the harness sources; Jev's training set is unpublished, so
+    Table~\ref{tab:harness} does not establish zero-shot generalization to
+    unseen domains.
+\end{itemize}
+
+\section{Related Work}
+\label{sec:related}
+
+Kai~1 builds directly on the typed decision paradigm pioneered by TypeSafe's
+Jev~\cite{typesafejev,jevnote} and OpenRouter's Decisions
+API~\cite{openrouterdecisions}, and on Convai's open Apache-2.0 encoder engine
+Laya~\cite{laya}. Architecturally, independently encoding candidates and
+scoring them against a shared context connects to
+poly-encoders~\cite{humeau2020poly} and late-interaction
+retrieval~\cite{khattab2020colbert}, extended here with proper scoring rules
+for typed decisions~\cite{gneiting2007}, cumulative-link ordinal
+regression~\cite{mccullagh1980}, and tail-mass-preserving retrieval. Unlike
+constrained decoding~\cite{willard2023} or generative guard models such as
+Llama Guard~\cite{inan2023llamaguard}, Kai~1 emits zero tokens. Its calibration
+and abstention semantics draw on temperature scaling~\cite{guo2017} and
+selective classification~\cite{chow1970,geifman2017}; its policy precedence
+applies Denning's lattice model~\cite{denning1976} as a reference
+monitor~\cite{anderson1972}; and its training runtime extends
+DiLoCo~\cite{douillard2023diloco} with error feedback~\cite{karimireddy2019ef}
+and minhash/span deduplication~\cite{broder1997resemblance,lee2022dedup}.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Kai~1 demonstrates that bounded decisions do not require generative decoding.
+By pairing a single multilingual \texttt{mmBERT-base} backbone with a
+factorized cross-attention head, F32 type-specific scoring laws, pure-Rust
+heterogeneous DiLoCo training, and lattice-bounded policy enforcement,
+\texttt{kai-1} delivers 0.857 mean accuracy and 0.093 ECE across 12 public
+suites (beating Jev on 11 of 12), 0.910 macro accuracy across 51 languages,
+and sub-millisecond cached GPU latency---served live at \texttt{POST
+/v1/decisions} on \texttt{api.hanzo.ai}. Equally important, documenting its
+training failures, calibration gaps, and 150-option cardinality boundary sets
+an honest empirical baseline for Kai~2's joint typed-variable decoding and
+multimodal decision programs.
+
+{\footnotesize
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\appendix
+
+\section{Wire API Example}
+\label{app:wire}
+
+An illustrative \op{POST /v1/decisions} request and typed response
+(OpenRouter-compatible schema with Hanzo \op{answer\_confidence}):
+
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+POST https://api.hanzo.ai/v1/decisions
+{"model":"kai","state":"Charged twice in March; refund today or we cancel.",
+ "questions":{
+  "team":{"type":"choice","instructions":"Which team handles this?",
+          "criteria":{"billing":"refunds, charges","tech":"outages"}},
+  "urgency":{"type":"score","instructions":"How urgent is this?",
+             "criteria":["low","soon","blocking"]},
+  "churn_risk":{"type":"noul","instructions":"Threatens to cancel?"}}}
+\end{lstlisting}
+
+\begin{lstlisting}[basicstyle=\ttfamily\tiny]
+{"id":"dec_...","model":"kai","provider":"hanzo","answers":{
+  "team":{"type":"choice","choice":"billing",
+    "probabilities":{"billing":0.90,"tech":0.10},"confidence":0.80,"answer_confidence":0.90},
+  "urgency":{"type":"score","score":1.75,
+    "probabilities":{"0":0.05,"1":0.15,"2":0.80},"confidence":0.70,"answer_confidence":0.80},
+  "churn_risk":{"type":"noul","noul":0.85,"confidence":0.70,"answer_confidence":0.85}},
+ "usage":{"input_tokens":164,"output_tokens":0}}
+\end{lstlisting}
+
+\clearpage
+\onecolumn
+\section{Kai 1 Model Card}
+\label{app:card}
+
+Table~\ref{tab:modelcard} provides the structured Model Card for the shipped
+production \texttt{kai-1} release (\texttt{v0.3.14}).
+
+\begin{table}[h!]
+\centering
+\scriptsize
+\renewcommand{\arraystretch}{1.15}
+\caption{Structured Model Card for \textbf{Kai~1} (\texttt{hanzoai/kai},
+served build \texttt{kai-1}, release \texttt{v0.3.14}).}
+\label{tab:modelcard}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.22\textwidth}>{\raggedright\arraybackslash}p{0.73\textwidth}@{}}
+\toprule
+\textbf{Field} & \textbf{Specification} \\
+\midrule
+\textbf{Model Identity} & \texttt{kai-1} (line: \texttt{hanzoai/kai}), release \texttt{v0.3.14}; Stage-A7 weights digest \texttt{0834a74f\ldots}, calibration ID \texttt{cal\_e23c27a1f768bff7}. Developed by Hanzo AI, Inc.\ (San Francisco, CA). \\
+\textbf{Model Type} & Non-autoregressive, encoder-only typed decision model (zero generated text tokens). Outputs calibrated probability distributions over caller-declared \texttt{choice}, \texttt{score}, and \texttt{noul} schemas, plus \texttt{defer} abstention. \\
+\textbf{Backbone \& Head} & \texttt{mmBERT-base} multilingual encoder (22 layers, width 768, 8{,}192 max positions; served at 1{,}024-token context, 512-token options), initialized from Apache-2.0 Laya~0.3.20 multilingual weights. Factorized option encoder + 2$\times$ pre-norm cross-attention blocks + F32 type-specific scorer + centered retrieval gate ($k{=}160$). \\
+\textbf{Languages} & Multilingual (51 typologically diverse languages evaluated on MASSIVE; 15 on XNLI). Single checkpoint without script-based routing. \\
+\textbf{Training Infrastructure} & Pure-Rust \texttt{hanzo-ml} trainer; bf16 compute over F32 masters; heterogeneous DiLoCo local SGD across Metal (M4 Max), CUDA (GB10), and ROCm (Radeon 8060S) with outer Nesterov $(\eta,\mu){=}(1.0, 0.3)$, bf16 error-feedback deltas, join-order summation, and bit-identical resume. \\
+\textbf{Training Data \& Governance} & Stage-A text decision mixture (harness train splits, MASSIVE, CLINC150, XNLI, SST-5, BoolQ, MNLI, ToolACE/Glaive/Nemotron tool calling, 1{,}181 skills, JailbreakHub, outcome-labelled Hanzo agent sessions, robustness transforms). Content-addressed SHA-256 manifests; license classes (GREEN / YELLOW / RED); 4-layer contamination barrier pinned against 98{,}065 protected items (exact, key, 5-gram Jaccard $\ge 0.5$ LSH, 50-char span containment). \\
+\textbf{Evaluated Performance} & Frozen 12-suite harness (11{,}099 questions, CUDA BF16): \textbf{0.857} mean accuracy (11/12 ahead of Jev~1.13's 0.780), \textbf{0.093} mean ECE (vs.\ Jev 0.139); 51-language MASSIVE macro \textbf{0.910} (ECE 0.060); Phishing \textbf{0.990}; Email spam \textbf{0.998}; Model routing \textbf{1.000}; Banking77 \textbf{0.908}. Stage~a5 (\texttt{df1c16a2}, Metal BF16): 0.851 11-suite macro acc, 0.876 clean 9-suite macro, 0.220 Brier, 0.071 ECE. \\
+\textbf{Runtime \& Latency} & Pure-Rust binary (zero Python). Cached decision p50: \textbf{0.27\,ms} (edge-workstation GPU), \textbf{0.86\,ms} (second edge GPU), \textbf{2--6\,ms} (CPU, 8 threads); cold evidence encode: 24--70\,ms GPU. Production serves CPU at \$0.021/1M input tokens, output free. \\
+\textbf{Deployment \& Access} & Served live at \texttt{POST https://api.hanzo.ai/v1/decisions} (OpenRouter Decisions API compatible). Weights are proprietary (not published for public self-hosting; air-gapped enterprise deployment supported with zero third-party egress). Official SDKs: Python, TypeScript, Go, Rust, Java, Kotlin, PHP. \\
+\textbf{Intended Use} & Bounded classification, triage, routing, safety/injection scoring, RAG relevance, tool selection, and policy-gated agent containment where deterministic replay and calibrated confidence are required. \\
+\textbf{Out-of-Scope Uses} & Open-ended text generation; autonomous authority without deterministic policy backstops; option sets $>150$ candidates; raw non-text sensor/audio/video streams without text rendering; safety-critical approvals without human oversight. \\
+\textbf{Safety \& Governance} & Untrusted probabilistic component strictly subordinate to deterministic policy via $\varepsilon(s) = \pi(s) \join \mu(s)$ on $\allow < \ask < \deny$. Cannot weaken a deterministic denial. Calibration-pin mismatch forces automatic fallback to \texttt{shadow} mode. \\
+\textbf{Known Limitations} & Single-question independent inference (no joint multi-variable decoding); collapses at $\ge 1{,}000$ options (0.005/0/0); trails Jev on jailbreak (0.918 vs.\ 0.940) and ECE on typed decisions/jailbreak/toxicity; CPU production build has not yet been re-scored on the full GPU harness. \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\end{document}

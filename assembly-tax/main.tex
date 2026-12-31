@@ -1,0 +1,1096 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\emergencystretch=1.8em
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+\definecolor{hzamber}{rgb}{0.72,0.44,0.08}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{\fontsize{13.5}{17.5}\selectfont The Assembly Tax: Quantifying Memory, Latency, Serialization, and Security Overhead in Composed Open-Source Stacks vs.\ a Unified Post-Quantum Native Cloud\vspace{0.35cm}}
+\author{Hanzo AI Research\thanks{Corresponding author: \texttt{research@hanzo.ai}} \\
+    \textit{Hanzo AI, Inc.} \textperiodcentered\ San Francisco, CA \\
+    \texttt{https://hanzo.ai}}
+\date{December 31, 2026}
+
+\begin{document}
+
+\hanzocoverpage
+
+\title{The Assembly Tax: Quantifying Memory, Latency, Serialization, and Security Overhead in Composed Open-Source Stacks vs.\ a Unified Post-Quantum Native Cloud}
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  Modern cloud, AI, and multi-chain infrastructure is routinely built by
+  composing ``best-of-breed'' open-source components---a Java identity server,
+  a Ruby Git forge, an Elixir block explorer, a Python AI gateway, a C++
+  sidecar service mesh, and dozens of independently scheduled background
+  containers. We term the resulting structural overhead the \emph{Assembly
+  Tax}: the memory, latency, serialization, coordination, and cryptographic
+  penalty paid solely to glue heterogeneous runtimes together before serving
+  a single user request. We present a formal five-term cost decomposition,
+  $T_{\text{total}} = T_{\text{mem}} + T_{\text{ser}} + T_{\text{hop}} +
+  T_{\text{sched}} + T_{\text{crypto}}$, and evaluate it empirically against
+  a live 3-node high-availability mixed-architecture production cluster
+  (1$\times$ ARM64 + 2$\times$ AMD64). Collapsing six runtimes and
+  $\sim$180--260 pods/sidecars ($\sim$160--250\,GiB RSS) into compiled Go
+  and Rust binaries speaking Pure Post-Quantum Native ZAP (\texttt{0x82};
+  NIST FIPS~203 ML-KEM and FIPS~204 ML-DSA-65) over a zero-trust
+  \texttt{.zt} fabric reduces the entire production cloud to
+  \textbf{32.07\,GiB total RSS across 55 running pods}
+  (10.7\,GiB/node average) with 0\% internal plaintext HTTP, 0\% gRPC,
+  0\% \texttt{ZAP-HTTP/1.0}, and NIST~P-256 banned. Counterintuitively,
+  migrating internal traffic to 100\% post-quantum cryptography makes
+  steady-state production \emph{faster}: on local loopback, Pure-PQ ZAP
+  achieves $1.51\times$--$2.33\times$ lower median RPC latency,
+  $1.99\times$--$2.01\times$ higher concurrent throughput, and
+  $70\%$--$84\%$ fewer heap allocations than classical RSA-2048/ECDSA
+  HTTP/1.1+JSON; on live production S3 pods, encrypted PQ-mTLS ZAP beats
+  \emph{plaintext} HTTP/1.1 by $6.48\times$ median latency and
+  $12.5\times$ throughput on 64\,KiB reads ($84.7$ vs.\ $6.8$\,MiB/s); and
+  FIPS~204 \texttt{ML-DSA-65} OIDC JWT signing runs $3.69\times$ faster
+  than \texttt{RS256} ($744\times$ faster key generation). Live single-hop
+  \texttt{.zt} latencies sit at 6.1--9.7\,ms across S3, Datastore, Cloud API,
+  Chain RPC, and Explorer, while in-process Rust \texttt{hanzo-engine}
+  (35\,MiB total RAM) sustains 0.44\,ms p50 (1,063\,req/s) and
+  \texttt{hanzod} Quasar Raft sustains 0.45--0.66\,ms p50 (650--818\,req/s).
+  We also report operational tax elimination---reclaiming $>1.12$\,TiB of
+  NVMe from competing cron storms, unbounded S3 compaction locks, and
+  orphaned OCI layers, plus mixed-architecture ARM64+AMD64 PostgreSQL~19 HA
+  via zstd logical replication---alongside honest post-quantum byte
+  trade-offs (20.8\,KiB cold mTLS handshakes, 4,689\,B \texttt{ML-DSA-65}
+  JWTs, and 36--105 RPC wire break-even thresholds).
+  \end{abstract}
+  \vspace{0.8em}
+  \end{@twocolumnfalse}
+]
+
+% ============================================================================
+\section{Introduction}
+\label{sec:intro}
+
+Conventional infrastructure engineering treats architectural composition as
+an unalloyed good: select the most popular open-source project for each
+capability box---Keycloak for identity, Vault for secrets, Temporal for
+durable workflows, GitLab and Harbor for source and container artifacts,
+MinIO for object storage, Istio/Envoy for mutual TLS, LiteLLM for model
+routing, Blockscout for chain indexing, and Safe for multisig custody---and
+connect them with HTTP/1.1, JSON, gRPC, and Kubernetes \texttt{CronJob}
+manifests~\cite{newman_microservices}.
+
+In practice, this composition pattern imposes a severe, compounding cost
+that we term the \textbf{Assembly Tax}. Before the first external customer
+sends a request, a 3-node high-availability (HA) open-source stack of this
+scope consumes roughly 160--250\,GiB of resident memory across 180--260 pods
+and sidecar containers spanning six incompatible language runtimes (JVM,
+Python, Ruby, Node.js, Elixir/BEAM, and C++). Every internal request crosses
+sidecar proxies, terminates classical TLS, parses text headers, reflects
+JSON into short-lived heap allocations, computes per-request HMACs or
+fetches tokens from an external identity store, and re-serializes the
+payload for the next hop~\cite{istio_overhead,deathstarbench}. Meanwhile,
+uncoordinated per-service backup schedules, compaction daemons, and
+container registries silently amplify storage consumption by orders of
+magnitude.
+
+A second, closely related orthodoxy holds that migrating internal cloud
+traffic to NIST Post-Quantum Cryptography---FIPS~203 \texttt{ML-KEM}~\cite{fips203}
+and FIPS~204 \texttt{ML-DSA}~\cite{fips204}---must be deferred until late in
+the decade because lattice public keys and signatures are an order of
+magnitude larger than RSA-2048 or elliptic-curve keys~\cite{pq_tls_perf,paquin_pq_tls}.
+This intuition is accurate \emph{only} when post-quantum TLS is bolted onto
+an unchanged HTTP/1.1, JSON, gRPC, and sidecar-proxy substrate.
+
+In this paper, we present empirical evidence from a live 3-node HA
+production cloud that challenges both orthodoxies simultaneously. By
+collapsing six runtimes into statically linked Go and Rust binaries,
+removing sidecar proxies in favor of a native \texttt{.zt} zero-trust
+overlay, and replacing internal HTTP/JSON/gRPC/classical-TLS with
+\textbf{Pure Post-Quantum Native ZAP (\texttt{0x82})}---a zero-copy binary
+capability RPC authenticated by FIPS~203/204 primitives---we achieved a
+simultaneous $5\times$--$8\times$ reduction in cluster memory and a
+$1.4\times$--$12.5\times$ improvement in steady-state throughput and
+latency.
+
+Specifically, this paper makes four contributions:
+\begin{enumerate}
+  \item \textbf{Formal Assembly Tax Model (\S\ref{sec:model}):} A five-term
+  decomposition ($T_{\text{mem}}$, $T_{\text{ser}}$, $T_{\text{hop}}$,
+  $T_{\text{sched}}$, $T_{\text{crypto}}$) that quantifies runtime duplication,
+  serialization/GC pressure, proxy hops, scheduling amplification, and
+  post-quantum handshake amortization, yielding closed-form latency and
+  wire-byte break-even bounds.
+  \item \textbf{Full-Fleet Production Footprint Audit (\S\ref{sec:fleet}):}
+  Live measurements from a 3-node mixed-architecture (1$\times$ ARM64 +
+  2$\times$ AMD64) HA production cluster running 20+ platform, AI, data,
+  and multi-chain services in \textbf{32.07\,GiB total RSS across 55 pods},
+  contrasted tier-by-tier against a composed OSS equivalent.
+  \item \textbf{Controlled and Live In-Cluster PQ-ZAP Benchmarks
+  (\S\ref{sec:bench}--\S\ref{sec:tradeoffs}):} Apples-to-apples loopback
+  and live Kubernetes cluster measurements showing Pure-PQ ZAP outperforming
+  classical HTTP/1.1+JSON and plaintext S3 HTTP, alongside candid reporting
+  of cold-handshake sizes (20.8\,KiB), 4,689\,B \texttt{ML-DSA-65} JWTs,
+  and receive-buffer allocation headroom.
+  \item \textbf{Operational Tax Case Studies (\S\ref{sec:ops}):} Concrete
+  production receipts from reclaiming $>1.12$\,TiB of NVMe via single-flight
+  \texttt{/v1/cron} scheduling, running mixed-architecture ARM64+AMD64
+  PostgreSQL~19 HA with zstd logical replication, executing a zero-downtime
+  ALPN protocol cutover, and enforcing tight Go GC ceilings
+  (\texttt{GOGC=50}, \texttt{GOMEMLIMIT=768MiB}).
+\end{enumerate}
+
+% ============================================================================
+\section{Formalizing the Assembly Tax}
+\label{sec:model}
+
+We define the \emph{Assembly Tax} $T_{\text{total}}$ as the non-productive
+resource and latency expenditure incurred by decomposing a co-released cloud
+control and data plane across heterogeneous runtimes, text wire protocols,
+sidecar proxies, and uncoordinated schedulers:
+\begin{equation}
+  T_{\text{total}} = T_{\text{mem}} + T_{\text{ser}} + T_{\text{hop}}
+                   + T_{\text{sched}} + T_{\text{crypto}}.
+  \label{eq:tax-total}
+\end{equation}
+Each term captures a distinct, empirically measurable mechanism.
+
+\subsection{Memory and Runtime Duplication (\texorpdfstring{$T_{\text{mem}}$}{T\_mem})}
+
+Let $\mathcal{R}$ denote the set of language runtimes deployed in a cluster
+and $\mathcal{S}_r$ the set of services implemented in runtime $r \in
+\mathcal{R}$, each running $R_i$ HA replicas. The avoidable resident memory
+footprint is:
+\begin{equation}
+  T_{\text{mem}} = \sum_{r \in \mathcal{R}} \sum_{i \in \mathcal{S}_r}
+    R_i \Bigl( M^{\text{base}}_r + M^{\text{sidecar}}_i
+    + \alpha_r M^{\text{live}}_i \Bigr),
+  \label{eq:tmem}
+\end{equation}
+where $M^{\text{base}}_r$ is the per-process runtime floor (JIT compiler,
+VM heap metadata, interpreter state), $M^{\text{sidecar}}_i$ is the memory
+of injected proxy/agent containers (e.g., Envoy sidecars), $M^{\text{live}}_i$
+is the active working set, and $\alpha_r$ is the garbage-collector headroom
+multiplier. In default Go deployments (\texttt{GOGC=100}, unbounded
+\texttt{GOMEMLIMIT}), $\alpha_{\text{Go}} \approx 1.0$, allowing every
+process to double its live heap before collecting~\cite{gogc_guide}.
+Enforcing \texttt{GOGC=50} with an explicit \texttt{GOMEMLIMIT} caps
+$\alpha_{\text{Go}} \le 0.5$; Rust data-plane binaries eliminate GC
+headroom entirely ($\alpha_{\text{Rust}} \approx 0$). Collapsing
+$|\mathcal{R}|$ from $6$ to $2$ (Go + Rust), removing sidecars
+($M^{\text{sidecar}}_i = 0$), and merging co-scaled services reduces
+$T_{\text{mem}}$ multiplicatively across both service count and replica
+count.
+
+\subsection{Serialization and Allocation Tax (\texorpdfstring{$T_{\text{ser}}$}{T\_ser})}
+
+For a user request traversing $h$ internal RPC boundaries with payload
+sizes $\{p_e\}_{e=1}^{h}$, text-oriented wire protocols pay:
+\begin{equation}
+  T_{\text{ser}} = \sum_{e=1}^{h} \Bigl( c_{\text{enc}}(p_e)
+    + c_{\text{dec}}(p_e) + c_{\text{b64}}(p_e) + c_{\text{gc}}(A_e) \Bigr),
+  \label{eq:tser}
+\end{equation}
+where $c_{\text{enc}}, c_{\text{dec}}$ capture HTTP header parsing and
+reflective JSON marshaling, $c_{\text{b64}}(p_e)$ captures the $4/3\times$
+Base64 wire inflation for binary blobs in JSON, and $c_{\text{gc}}(A_e)$
+reflects garbage-collection CPU proportional to the per-RPC heap allocation
+count $A_e$. Zero-copy binary framing in ZAP eliminates reflection,
+Base64 inflation, and $70\%$--$88\%$ of heap allocations per call.
+
+\subsection{Network Hop and Proxy Traversal Tax (\texorpdfstring{$T_{\text{hop}}$}{T\_hop})}
+
+Each inter-service network hop across a sidecar mesh incurs two user-space
+proxy traversals, kernel socket copies, and network round-trip time:
+\begin{equation}
+  T_{\text{hop}} = \sum_{e=1}^{h} \Bigl( 2\tau_{\text{proxy}}
+    + \tau_{\text{kern}} + \tau_{\text{rtt}}(e) \Bigr).
+  \label{eq:thop}
+\end{equation}
+Published measurements place $2\tau_{\text{proxy}}$ in the low single-digit
+milliseconds per hop under load~\cite{istio_overhead}, compounding across
+fan-out call trees~\cite{deathstarbench}. Co-locating tightly coupled
+control-plane modules in one process collapses $\tau_{\text{hop}} \to
+\tau_{\text{fn}} \sim O(10\text{\,ns})$~\cite{hip0106}; for boundaries that
+remain distributed across nodes, a direct \texttt{.zt} zero-trust socket
+removes the $2\tau_{\text{proxy}}$ term.
+
+\begin{figure*}[t]
+\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[
+  font=\scriptsize,
+  box/.style={draw, rounded corners=2pt, align=center, inner sep=3.5pt},
+  oss/.style={box, fill=hzred!8, draw=hzred!60, text width=31mm, minimum height=9mm},
+  ossside/.style={box, fill=hzamber!14, draw=hzamber!70, text width=31mm, minimum height=4.2mm, font=\tiny, inner sep=2pt},
+  nat/.style={box, fill=hzgreen!10, draw=hzgreen!70, text width=31mm, minimum height=9.5mm},
+  mesh/.style={box, fill=hzblue!10, draw=hzblue!70, text width=69mm, minimum height=8.5mm},
+  hdr/.style={font=\footnotesize\bfseries, text=hzslate},
+  arr/.style={-{Latex[length=1.8mm]}, hzslate!75, line width=0.5pt},
+  qarr/.style={-{Latex[length=2.2mm]}, hzgreen!75, line width=1.1pt}
+]
+
+% ================= LEFT PANEL: COMPOSED OSS =================
+\node[hdr] at (3.5, 7.05) {Composed Open-Source Stack (3-Node HA)};
+\node[font=\tiny, text=hzred!85] at (3.5, 6.65)
+  {$\sim$160--250\,GiB RSS \;\textperiodcentered\; $\sim$180--260 pods/sidecars \;\textperiodcentered\; 6 runtimes};
+
+\node[oss] (o1) at (1.7, 5.60) {\textbf{IAM / KMS / Apps}\\Keycloak (JVM), Vault, Safe (Py)};
+\node[ossside, below=1mm of o1] (os1) {Envoy sidecar + classical mTLS};
+
+\node[oss] (o2) at (5.3, 5.60) {\textbf{Git / OCI / AI GW}\\GitLab (Ruby), Harbor, LiteLLM (Py)};
+\node[ossside, below=1mm of o2] (os2) {Envoy sidecar + classical mTLS};
+
+\node[oss] (o3) at (1.7, 3.35) {\textbf{Workflows / Explorer}\\Temporal, Blockscout (Elixir)};
+\node[ossside, below=1mm of o3] (os3) {Envoy sidecar + HTTP/JSON/gRPC};
+
+\node[oss] (o4) at (5.3, 3.35) {\textbf{Data / Storage / Cron}\\MinIO, PG, CH, uncoord.\ CronJobs};
+\node[ossside, below=1mm of o4] (os4) {SigV4 / plaintext / overlap storms};
+
+\node[box, fill=hzred!14, draw=hzred!75, text width=68mm, minimum height=8mm]
+  (omesh) at (3.5, 0.85)
+  {\textbf{Service Mesh Control Plane + NGINX/Traefik}\\
+   Istio/Envoy (C++) $\cdot$ RSA-2048/P-256 $\cdot$ 2 proxy hops/RPC $\cdot$ JSON/gRPC};
+
+\draw[arr] (os1.south) -- (o3.north);
+\draw[arr] (os2.south) -- (o4.north);
+\draw[arr] (os1.east) -- (os2.west);
+\draw[arr] (os3.south) -- ([xshift=-18mm]omesh.north);
+\draw[arr] (os4.south) -- ([xshift=18mm]omesh.north);
+
+\begin{scope}[on background layer]
+  \node[draw=hzred!40, dashed, rounded corners=3pt,
+        fit=(o1)(o2)(o3)(o4)(os1)(os2)(os3)(os4)(omesh),
+        inner sep=5pt, fill=hzred!2] (leftframe) {};
+\end{scope}
+
+% ================= COLLAPSE ARROW =================
+\draw[qarr] (7.40, 3.35) -- node[above, font=\tiny\bfseries, text=hzgreen!80]{collapse}
+                            node[below, font=\tiny, text=hzslate]{$-80\%$ RAM}
+                            (8.45, 3.35);
+
+% ================= RIGHT PANEL: UNIFIED PQ NATIVE =================
+\node[hdr] at (12.4, 7.05) {Unified Post-Quantum Native Cloud (3-Node HA)};
+\node[font=\tiny, text=hzgreen!85] at (12.4, 6.65)
+  {\textbf{32.07\,GiB RSS} \;\textperiodcentered\; \textbf{55 pods} \;\textperiodcentered\; \textbf{Go + Rust only} \;\textperiodcentered\; 0 sidecars};
+
+\node[nat] (n1) at (10.35, 5.50) {\textbf{Hanzo Cloud (Go)}\\IAM (\texttt{ML-DSA-65}), KMS, Billing, Tasks};
+\node[nat] (n2) at (14.45, 5.50) {\textbf{Hanzo Engine (Rust)}\\AI GW + Sekai (35\,MiB, 0.44\,ms)};
+
+\node[nat] (n3) at (10.35, 3.65) {\textbf{Factory + Chain (Go)}\\Git/OCI (1.1\,GiB), Explorer (344\,MiB)};
+\node[nat] (n4) at (14.45, 3.65) {\textbf{Data + Quorum}\\PG19 (zstd), DDS, S3, Quasar Raft};
+
+\node[mesh] (nmesh) at (12.4, 1.95)
+  {\textbf{Pure-PQ \texttt{.zt} Zero-Trust Fabric + \texttt{edge:v1.3.3} (Go)}\\
+   Native ZAP (\texttt{0x82}) $\cdot$ \texttt{ML-KEM-1024} + \texttt{ML-DSA-65} $\cdot$ 0\% HTTP/gRPC/P-256};
+
+\node[box, fill=hzslate!8, draw=hzslate!50, text width=69mm, minimum height=5.8mm,
+      font=\tiny] (nops) at (12.4, 0.72)
+  {Single-flight \texttt{/v1/cron} (\texttt{OverlapPolicy: SKIP}) $\cdot$ \texttt{GOGC=50, GOMEMLIMIT=768MiB}};
+
+\draw[arr, hzgreen!75] (n1.south) -- (n3.north);
+\draw[arr, hzgreen!75] (n2.south) -- (n4.north);
+\draw[arr, hzgreen!75] (n1.east) -- node[above, font=\tiny]{ZAP} (n2.west);
+\draw[arr, hzgreen!75] (n3.south) -- ([xshift=-20.5mm]nmesh.north);
+\draw[arr, hzgreen!75] (n4.south) -- ([xshift=20.5mm]nmesh.north);
+\draw[arr, hzslate!60] (nmesh.south) -- (nops.north);
+
+\begin{scope}[on background layer]
+  \node[draw=hzgreen!45, dashed, rounded corners=3pt,
+        fit=(n1)(n2)(n3)(n4)(nmesh)(nops),
+        inner sep=5pt, fill=hzgreen!2] (rightframe) {};
+\end{scope}
+
+\end{tikzpicture}%
+}
+\caption{Structural comparison between a composed open-source 3-node HA
+cloud stack (left) and the Hanzo unified post-quantum native cloud (right).
+Eliminating four auxiliary runtimes, injected sidecar proxies, HTTP/JSON/gRPC
+internal plumbing, and uncoordinated cron daemons collapses total cluster
+footprint from $\sim$160--250\,GiB ($\sim$180--260 pods/sidecars) to
+32.07\,GiB across 55 pods while upgrading every internal hop to NIST
+FIPS~203/204 post-quantum mutual authentication.}
+\label{fig:arch-compare}
+\end{figure*}
+
+\subsection{Scheduling and Storage Amplification (\texorpdfstring{$T_{\text{sched}}$}{T\_sched})}
+
+In composed clusters, each data engine ships independent backup
+\texttt{CronJob}s, compaction threads, and container image retention rules.
+When a periodic job $j \in \mathcal{J}$ has runtime $\Delta t_j$ exceeding
+its trigger period $\Delta p_j$ without overlap control, overlapping runs
+contend for I/O locks and multiply raw storage:
+\begin{multline}
+  T_{\text{sched}} = \sum_{j \in \mathcal{J}}
+    \left\lfloor \frac{W_{\text{win}}}{\Delta p_j} \right\rfloor
+    \mathbb{I}_{\text{ovl}}(j) S_j \\
+    + S_{\text{comp}} + S_{\text{orph}},
+  \label{eq:tsched}
+\end{multline}
+where $W_{\text{win}}$ is the storm window, $\mathbb{I}_{\text{ovl}}(j)$
+indicates active overlap on job $j$ of artifact size $S_j$, and
+$S_{\text{comp}}, S_{\text{orph}}$ capture stalled compaction scratch and
+orphaned OCI layers. As documented in \S\ref{sec:ops-cron}, uncoordinated
+hourly snapshots generated 17 redundant 14\,GiB full backups in four days
+(655\,GiB raw for an 18\,GiB database---a $36.4\times$ amplification
+factor), compounded by a 93-minute S3 compaction lock hang and 112\,GiB of
+orphaned OCI layers.
+
+\subsection{Cryptographic Tax (\texorpdfstring{$T_{\text{crypto}}$}{T\_crypto})}
+
+Replacing classical mTLS + HTTP/JSON with Post-Quantum Native ZAP shifts
+cost from per-RPC overhead to connection setup. Let $H_{\text{pq}}$ and
+$H_{\text{cl}}$ denote the cold handshake cost (either latency in $\mu$s or
+wire bytes) for PQ ZAP and classical HTTP/JSON, and let $c_{\text{pq}}$ and
+$c_{\text{cl}}$ denote their respective steady-state per-RPC costs. Over a
+persistent multiplexed connection serving $N$ RPCs, the net amortized
+cryptographic delta per RPC is:
+\begin{equation}
+  T_{\text{crypto}}(N) = \frac{H_{\text{pq}} - H_{\text{cl}}}{N}
+                       + \bigl(c_{\text{pq}} - c_{\text{cl}}\bigr).
+  \label{eq:tcrypto}
+\end{equation}
+Whenever $c_{\text{pq}} < c_{\text{cl}}$, PQ ZAP achieves strict dominance
+($T_{\text{crypto}}(N) \le 0$) for all session lengths $N \ge N^*$, where
+the exact \textbf{Amortization Break-Even Threshold} is:
+\begin{equation}
+  N^* = \max\!\left(0,\;\left\lceil
+    \frac{H_{\text{pq}} - H_{\text{cl}}}{c_{\text{cl}} - c_{\text{pq}}}
+  \right\rceil\right).
+  \label{eq:breakeven}
+\end{equation}
+Crucially, if $H_{\text{pq}} \le H_{\text{cl}}$ (as occurs for PQ-TLS and
+\texttt{ZAP-PQ-v1} latency relative to RSA-2048 mTLS), then $N^* = 0$: the
+post-quantum transport is faster starting on the very first RPC.
+
+% ============================================================================
+\section{Unified Post-Quantum Native Architecture}
+\label{sec:arch}
+
+Figure~\ref{fig:arch-compare} contrasts the composed OSS topology against
+the unified post-quantum native architecture deployed in Hanzo production.
+Four design invariants govern the stack:
+
+\paragraph{1. Two-Runtime Compiled Discipline (Go + Rust).}
+All control-plane services---API gateway, OIDC identity (\texttt{hanzo.id}),
+KMS, threshold MPC, billing, CRM/ERP/eSign, durable tasks/workflows, S3
+filer/gateway, Git/OCI Factory, multi-chain explorer, ingress, and
+zero-trust routers---compile statically in Go (\texttt{CGO\_ENABLED=0})
+building on the unified binary pattern of HIP-0106~\cite{hip0106}. The
+hottest data-plane and inference-routing paths (\texttt{hanzo-engine} with
+embedded Sekai world state, and \texttt{hanzod} Quasar Raft consensus
+daemons) are written in Rust. Zero JVM, Python, Ruby, Node.js, or
+Elixir/BEAM runtimes execute in the control plane.
+
+\paragraph{2. Pure-PQ Native ZAP (\texttt{0x82}) Everywhere Internally.}
+Every internal service-to-service connection traverses the \texttt{.zt}
+zero-trust overlay (\texttt{zt:1.7.9}, 3-node full-mesh HA) behind
+\texttt{edge:v1.3.3} (3/3 Ready). Fleet invariants enforced across all 34
+production Deployments and DaemonSets require:
+\begin{itemize}
+  \item \textbf{0\%} internal plaintext HTTP, \textbf{0\%} gRPC, and
+        \textbf{0\%} transitional \texttt{ZAP-HTTP/1.0} framing;
+  \item \textbf{0} \texttt{hanzo.svc.\allowbreak cluster.local} DNS service
+        references and \textbf{0} legacy \texttt{-pq} dual-image tags;
+  \item \textbf{NIST P-256 banned} on all internal TLS/ZAP listeners in
+        favor of FIPS~203 key exchange (\texttt{ML-KEM-1024} or hybrid
+        \texttt{X25519\allowbreak MLKEM768}) and FIPS~204 \texttt{ML-DSA-65}
+        mutual authentication (\texttt{OID 2.16.840.1.\allowbreak 101.3.4.3.18}).
+\end{itemize}
+ZAP is a zero-copy binary capability RPC inspired by Cap'n Proto's promise
+pipelining~\cite{capnproto}. On wire protocol version \texttt{0x82}, frames
+carry compact binary headers and typed payloads directly over multiplexed
+PQ-TLS~1.3~\cite{rfc8446} or the native \texttt{ZAP-PQ-v1}
+(\texttt{ProfileStrictPQ}) handshake, which strips X.509 ASN.1 certificate
+overhead.
+
+\paragraph{3. Sharp Isolation Boundaries.}
+Unification applies to co-owned, trusted platform subsystems. Untrusted
+user/agent code runs in separate sandboxed microVM/container runtimes in
+the lineage of Firecracker~\cite{firecracker}, and Tier-0 cryptographic
+root custody remains isolated behind KMS/MPC threshold boundaries.
+
+\paragraph{4. Unified Durable Scheduling.}
+Standalone Kubernetes \texttt{CronJob}s for backups, compaction, and
+registry garbage collection are prohibited; all periodic operations execute
+through a single \texttt{/v1/cron} control surface backed by
+\texttt{hanzoai/tasks} with deterministic overlap policies and serialized
+I/O queues.
+
+% ============================================================================
+\section{Production Fleet Footprint Evaluation}
+\label{sec:fleet}
+
+We audit our live 3-node bare-metal K3s (\texttt{v1.35.5+k3s1}) HA
+production cluster---comprising one 20-core 128\,GiB ARM64 node and two
+32/56-core 64--128\,GiB AMD64 nodes---running the complete Hanzo, Lux, and
+Zoo production workload suite (Cloud Platform, IAM, KMS, MPC, Durable
+Tasks/Workflows, Cron, Billing, CRM/ERP/eSign, AI Gateway, S3 with 215
+buckets, Git/OCI Factory, PostgreSQL~19 HA, ClickHouse Datastore DDS, KV,
+PubSub, Zero-Trust Mesh, Edge Ingress/Egress, Lux Explorer/Safe/Bridge,
+Chain Nodes, Quasar Raft, DNS, and Observability).
+
+\begin{table*}[t]
+\centering
+\caption{Production 3-node HA footprint: Composed Open-Source Equivalent vs.\ Unified Post-Quantum Native Fleet (live receipts measured 2026-12-31 across 1$\times$ ARM64 + 2$\times$ AMD64 bare-metal nodes).}
+\label{tab:fleet-footprint}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.5cm}>{\raggedright\arraybackslash}Xrr>{\raggedright\arraybackslash}Xr@{}}
+\toprule
+\textbf{Infrastructure Tier} & \textbf{Composed OSS 3-Node HA Equivalent} & \textbf{OSS RSS} & \textbf{OSS Pods} & \textbf{Hanzo Unified Native Stack (Go + Rust)} & \textbf{Live RSS} \\
+\midrule
+\textbf{Control Plane \& Zero-Trust Mesh} &
+  NGINX/Traefik + Istio control plane + 100+ Envoy sidecars + etcd/ZK + DNS &
+  25--35\,GiB & 100--130 &
+  \texttt{edge:v1.3.3}, \texttt{hanzo-ingress} (542\,MiB, $-71\%$), 3-node \texttt{zt:1.7.9} (410\,MiB), \texttt{quasarkeeper} (2.2\,GiB, $-52\%$), DNS &
+  $\sim$4.5\,GiB \\
+\addlinespace[3pt]
+\textbf{Cloud, IAM, KMS, Tasks, Git/OCI \& Apps} &
+  Kong + Keycloak (JVM) + Vault + Temporal + GitLab (Ruby) + Harbor + LiteLLM (Py) + O11y &
+  70--110\,GiB & 50--80 &
+  \texttt{hanzo-cloud} (3.5\,GiB, $-86\%$), Factory Git/OCI (1.1\,GiB), \texttt{hanzo-engine} (35\,MiB, $-84\%$), MPC (147\,MiB), \texttt{tasks}/\texttt{o11y} (\texttt{GOGC=50}, \texttt{GOMEMLIMIT=768MiB}) &
+  $\sim$4.5--5.5\,GiB \\
+\addlinespace[3pt]
+\textbf{Data, Object, Analytics \& AI Engines} &
+  Clustered PG + ClickHouse + MinIO distributed + Redis/RabbitMQ + ML workers &
+  50--85\,GiB & 20--35 &
+  Mixed-arch PG19 HA (zstd logical + physical), ClickHouse DDS, S3 (2.3--2.7\,GiB, $-66\%$), KV, PubSub, \texttt{hanzo-kai} (3.0\,GiB), Chain nodes &
+  $\sim$22.0\,GiB \\
+\addlinespace[3pt]
+\textbf{Chain Explorer, Safe \& Bridge} &
+  Blockscout (Elixir/BEAM + Rust + PG) + Safe (Django + Celery + Redis) + Bridge &
+  14--22\,GiB & 10--15 &
+  Single-binary Go multi-chain Explorer (344\,MiB, $-88\%$ vs.\ 2,827\,MiB) + Go Safe/Bridge &
+  $<$1.0\,GiB \\
+\midrule
+\textbf{Total 3-Node HA Fleet} &
+  \textbf{6 runtimes} (JVM, Python, Ruby, Node, Elixir, C++) &
+  \textbf{160--250\,GiB} & \textbf{180--260} &
+  \textbf{2 runtimes} (Go + Rust), \textbf{55 pods}, 0 sidecars (13.57 + 7.12 + 11.38\,GiB across 3 nodes) &
+  \textbf{32.07\,GiB} \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\resizebox{0.98\textwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize]
+  \def\xscale{0.095}
+
+  % Axes
+  \draw[hzslate!60, line width=0.5pt] (0,0) -- (11.5,0);
+  \draw[hzslate!60, line width=0.5pt] (0,0) -- (0,4.5);
+
+  % Gridlines and x-ticks
+  \foreach \x in {0,20,40,60,80,100,115} {
+    \draw[hzslate!15, dashed] (\x*\xscale, 0) -- (\x*\xscale, 4.4);
+  }
+  \foreach \x in {0,20,40,60,80,100} {
+    \node[below, font=\scriptsize, text=hzslate] at (\x*\xscale, -0.08) {\x\,GiB};
+  }
+  \node[below, font=\scriptsize\bfseries, text=hzslate] at (5.6, -0.52)
+    {Cluster Resident Memory Footprint (GiB RSS, 3-Node HA)};
+
+  % Tier 4 (bottom, y=0.55): Explorer / Safe / Bridge
+  \node[anchor=east, align=right, font=\scriptsize] at (-0.15, 0.55)
+    {\textbf{Explorer / Safe / Bridge}\\{\tiny OSS 10--15 vs.\ 3 pods}};
+  \fill[hzred!55] (0, 0.58) rectangle (18*\xscale, 0.90);
+  \draw[hzred!90, line width=0.8pt] (14*\xscale, 0.74) -- (22*\xscale, 0.74);
+  \draw[hzred!90, line width=0.8pt] (14*\xscale, 0.65) -- (14*\xscale, 0.83);
+  \draw[hzred!90, line width=0.8pt] (22*\xscale, 0.65) -- (22*\xscale, 0.83);
+  \node[anchor=west, font=\tiny, text=hzred!85] at (22.8*\xscale, 0.74) {14--22\,GiB};
+  \fill[hzgreen!75] (0, 0.22) rectangle (0.9*\xscale, 0.54);
+  \node[anchor=west, font=\tiny\bfseries, text=hzgreen!85] at (1.5*\xscale, 0.38)
+    {$<$1.0\,GiB ($-88\%$ on Explorer)};
+
+  % Tier 3 (y=1.65): Data & AI Engines
+  \node[anchor=east, align=right, font=\scriptsize] at (-0.15, 1.65)
+    {\textbf{Data \& AI Engines}\\{\tiny OSS 20--35 vs.\ 22 pods}};
+  \fill[hzred!55] (0, 1.68) rectangle (67.5*\xscale, 2.00);
+  \draw[hzred!90, line width=0.8pt] (50*\xscale, 1.84) -- (85*\xscale, 1.84);
+  \draw[hzred!90, line width=0.8pt] (50*\xscale, 1.75) -- (50*\xscale, 1.93);
+  \draw[hzred!90, line width=0.8pt] (85*\xscale, 1.75) -- (85*\xscale, 1.93);
+  \node[anchor=west, font=\tiny, text=hzred!85] at (85.8*\xscale, 1.84) {50--85\,GiB};
+  \fill[hzgreen!75] (0, 1.32) rectangle (22.0*\xscale, 1.64);
+  \node[anchor=west, font=\tiny\bfseries, text=hzgreen!85] at (22.8*\xscale, 1.48)
+    {$\sim$22.0\,GiB ($-67\%$ vs.\ mid)};
+
+  % Tier 2 (y=2.75): Cloud / IAM / Git / Apps
+  \node[anchor=east, align=right, font=\scriptsize] at (-0.15, 2.75)
+    {\textbf{Cloud / IAM / Git / Apps}\\{\tiny OSS 50--80 vs.\ 16 pods}};
+  \fill[hzred!55] (0, 2.78) rectangle (90*\xscale, 3.10);
+  \draw[hzred!90, line width=0.8pt] (70*\xscale, 2.94) -- (110*\xscale, 2.94);
+  \draw[hzred!90, line width=0.8pt] (70*\xscale, 2.85) -- (70*\xscale, 3.03);
+  \draw[hzred!90, line width=0.8pt] (110*\xscale, 2.85) -- (110*\xscale, 3.03);
+  \node[anchor=west, font=\tiny, text=hzred!85] at (110.8*\xscale, 2.94) {70--110\,GiB};
+  \fill[hzgreen!75] (0, 2.42) rectangle (5.0*\xscale, 2.74);
+  \node[anchor=west, font=\tiny\bfseries, text=hzgreen!85] at (5.8*\xscale, 2.58)
+    {$\sim$4.5--5.5\,GiB ($-94\%$ vs.\ mid)};
+
+  % Tier 1 (y=3.85): Control Plane & Mesh
+  \node[anchor=east, align=right, font=\scriptsize] at (-0.15, 3.85)
+    {\textbf{Control Plane \& Mesh}\\{\tiny OSS 100--130 vs.\ 14 pods}};
+  \fill[hzred!55] (0, 3.88) rectangle (30*\xscale, 4.20);
+  \draw[hzred!90, line width=0.8pt] (25*\xscale, 4.04) -- (35*\xscale, 4.04);
+  \draw[hzred!90, line width=0.8pt] (25*\xscale, 3.95) -- (25*\xscale, 4.13);
+  \draw[hzred!90, line width=0.8pt] (35*\xscale, 3.95) -- (35*\xscale, 4.13);
+  \node[anchor=west, font=\tiny, text=hzred!85] at (35.8*\xscale, 4.04) {25--35\,GiB};
+  \fill[hzgreen!75] (0, 3.52) rectangle (4.5*\xscale, 3.84);
+  \node[anchor=west, font=\tiny\bfseries, text=hzgreen!85] at (5.3*\xscale, 3.68)
+    {$\sim$4.5\,GiB ($-85\%$ vs.\ mid)};
+
+  % Legend & Total Callout box placed in open bottom-right quadrant
+  \node[draw=hzslate!40, rounded corners=2pt, fill=hzslate!4, anchor=south east,
+        align=left, inner sep=4pt, font=\tiny] at (11.45, 0.12) {
+    \textcolor{hzred!75}{\rule{7pt}{4.5pt}} Composed OSS Est.\ (midpoint + range)\\
+    \textcolor{hzgreen!80}{\rule{7pt}{4.5pt}} Hanzo Unified Native (live RSS)\\[2pt]
+    \textbf{Total:} 160--250\,GiB ($\sim$220 pods) $\rightarrow$ \textbf{32.07\,GiB (55 pods)}\\
+    \textbf{Node split:} 13.57 + 7.12 + 11.38\,GiB (avg \textbf{10.7\,GiB/node})
+  };
+\end{tikzpicture}%
+}
+\caption{Tier-by-tier resident memory (GiB RSS) and pod count comparison
+for a 3-node HA production cluster. Bars show estimated composed OSS
+midpoints with low--high range whiskers against live measured Hanzo unified
+native RSS. The largest relative savings appear in the control/application
+tier ($-94\%$) and chain explorer/custody tier ($-88\%$ to $-96\%$), where
+multi-runtime glue and sidecars dominate.}
+\label{fig:mem-breakdown}
+\end{figure*}
+
+Table~\ref{tab:fleet-footprint} and Figure~\ref{fig:mem-breakdown} present
+the complete four-tier comparison. Across the three physical nodes, live
+resident memory totals \textbf{32.07\,GiB} (13.57\,GiB + 7.12\,GiB +
+11.38\,GiB, averaging 10.7\,GiB/node) across \textbf{55 running pods}.
+This represents a $5.0\times$--$7.8\times$ memory reduction and a
+$3.3\times$--$4.7\times$ pod/container reduction relative to the
+160--250\,GiB, 180--260 pod composed OSS baseline.
+
+Equally informative is the \emph{within-cluster} before-vs.-after trajectory
+as legacy components were collapsed during 2026:
+\begin{itemize}
+  \item \textbf{Object Storage (\texttt{s3}, 3 pods):} Dropped from
+        7,034\,MiB to 2,375--2,742\,MiB ($-61\%$ to $-66.2\%$) across
+        215 buckets while gaining native PQ-mTLS ZAP on port \texttt{:18901}.
+  \item \textbf{Edge Ingress (\texttt{hanzo-ingress}, 3 pods):} Dropped from
+        1,859\,MiB to 534--542\,MiB ($-71.3\%$).
+  \item \textbf{Multi-Chain Explorer:} Collapsed from 2,827\,MiB to
+        \textbf{344\,MiB} ($-87.8\%$, single Go binary with per-chain SQLite).
+  \item \textbf{AI Router + World State (\texttt{hanzo-engine:\allowbreak v1.7.0}, 2 pods):}
+        Merging three services (\texttt{enso} + \texttt{zen} + \texttt{sekai})
+        into one Rust binary cut RSS from 218\,MiB to \textbf{35\,MiB}
+        ($-83.9\%$, 2\,mCPU idle).
+  \item \textbf{Control-Plane CPU:} Removing internal HTTP/JSON polling cut
+        \texttt{zt} controller CPU by $-62.4\%$ (1,464\,m to 551\,m), SQL
+        primary CPU by $-84.2\%$ (4,489\,m to 709\,m), and Git Factory CPU
+        by $-84.8\%$ (1,188\,m to 180\,m) and RAM by $-32.1\%$ (1,693\,MiB
+        to 1,149\,MiB).
+  \item \textbf{Full-Mesh \texttt{zt:1.7.9} HA:} Three active edge routers
+        handle 13,878 circuit events per 10-minute window in just
+        \textbf{410\,MiB total RAM} with zero restarts.
+\end{itemize}
+
+% ============================================================================
+\section{Transport, Serialization, and Cryptographic Benchmarks}
+\label{sec:bench}
+
+\subsection{Methodology}
+
+All benchmarks were executed using Go~1.27 with zero mocks and exact
+client+server TCP wire-byte instrumentation:
+\begin{enumerate}
+  \item \textbf{Controlled Loopback Suite:} ARM64 Apple Silicon workstation
+        (10 cores, 64\,GiB RAM), running dedicated latency distributions
+        ($N=10{,}000$ for 256\,B RPCs, $N=2{,}000$ for 64\,KiB payloads,
+        $N=300$ for cold handshakes) alongside
+        \texttt{go test -bench -benchmem -count=3} medians.
+  \item \textbf{IAM Cryptography Suite:} Full OIDC JWT signing and
+        verification on the production \texttt{hanzo.id} code path, cycling
+        64 distinct \texttt{jti} signing inputs to eliminate deterministic
+        ML-DSA rejection-sampling bias.
+  \item \textbf{Live Production In-Cluster Suite:} Read-only ephemeral
+        ARM64 probe pod inside the 3-node K3s cluster with production
+        \texttt{ML-DSA-65} mTLS certificates mounted read-only, measuring
+        byte-identical objects against live serving pods, plus public and
+        single-hop \texttt{.zt} probes on \texttt{edge:v1.3.3} and bare-metal
+        \texttt{hanzod} quorum nodes.
+\end{enumerate}
+
+\subsection{Local Loopback: Classical HTTP/JSON vs.\ Pure-PQ Native ZAP}
+
+\begin{table*}[t]
+\centering
+\caption{Controlled loopback transport benchmarks (Go~1.27, persistent TCP connections, exact wire-byte accounting). PQ Native ZAP beats classical RSA-2048 and ECDSA P-256 HTTP/1.1+JSON across every latency, throughput, wire-byte, and allocation-count metric.}
+\label{tab:local-rpc}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrrl@{}}
+\toprule
+\textbf{Workload \& Transport Configuration} & \textbf{p50 ($\mu$s)} & \textbf{p99 ($\mu$s)} & \textbf{Throughput} & \textbf{Wire B} & \textbf{Alloc B} & \textbf{Allocs} & \textbf{vs.\ Baseline} \\
+\midrule
+\multicolumn{8}{@{}l}{\textit{A. Small RPC (256\,B Auth/Metadata Payload, Sequential, $N=10{,}000$)}} \\
+HTTP/1.1+JSON (\texttt{X25519+RSA-2048} mTLS) & 66.5 & 909.9 & 6,842\,ops/s & 836 & 10,485 & 97.8 & 1.00$\times$ (baseline) \\
+HTTP/1.1+JSON (\texttt{X25519+ECDSA P-256} mTLS) & 63.5 & 782.8 & 7,927\,ops/s & 836 & 10,569 & 97.8 & 1.05$\times$ p50 \\
+PQ-TLS ZAP (\texttt{X25519MLKEM768+ML-DSA-65}) & \textbf{40.6} & \textbf{554.1} & \textbf{9,508\,ops/s} & \textbf{658} & \textbf{3,155} & \textbf{20.1} & \textbf{1.64$\times$} p50, $-79.4\%$ allocs \\
+Pure PQ-TLS ZAP (\texttt{ML-KEM-1024+ML-DSA-65}) & \textbf{44.0} & 614.6 & \textbf{10,204\,ops/s} & \textbf{658} & \textbf{3,125} & \textbf{20.1} & \textbf{1.51$\times$} p50, $-79.4\%$ allocs \\
+\texttt{ZAP-PQ-v1} (\texttt{ProfileStrictPQ}) & \textbf{28.6} & \textbf{340.8} & \textbf{16,403\,ops/s} & \textbf{556} & \textbf{2,373} & \textbf{21.0} & \textbf{2.33$\times$} p50, $-33.5\%$ wire \\
+\midrule
+\multicolumn{8}{@{}l}{\textit{B. Small RPC (256\,B Payload, 32 Concurrent Workers, $N=10{,}000$)}} \\
+HTTP/1.1+JSON (RSA-2048 mTLS, 32 conns) & 552.2 & 39,156.9 & 18,133\,ops/s & 837 & 10,597 & 97.5 & 1.00$\times$ (baseline) \\
+PQ-TLS ZAP (\texttt{X25519MLKEM768}, \textbf{1 socket}) & 674.2 & 20,210.5 & \textbf{24,182\,ops/s} & \textbf{658} & \textbf{3,134} & \textbf{20.1} & \textbf{1.33$\times$} ops/s (1 vs.\ 32 conns) \\
+PQ-TLS ZAP (\texttt{X25519MLKEM768}, 8 sockets) & \textbf{343.2} & \textbf{19,361.3} & \textbf{36,170\,ops/s} & \textbf{658} & \textbf{3,074} & \textbf{20.1} & \textbf{1.99$\times$} ops/s, $2.02\times$ p99 \\
+\texttt{ZAP-PQ-v1} (\texttt{StrictPQ}, 32 conns) & \textbf{339.7} & \textbf{14,476.1} & \textbf{36,370\,ops/s} & \textbf{556} & \textbf{2,383} & \textbf{21.0} & \textbf{2.01$\times$} ops/s, $2.70\times$ p99 \\
+\midrule
+\multicolumn{8}{@{}l}{\textit{C. Medium Object RPC (64\,KiB Payload, Sequential, $N=2{,}000$; allocs from \texttt{-bench -count=3})}} \\
+HTTP/1.1+JSON (Base64, RSA-2048 TLS) & 929.5 & 5,469.7 & 50.9\,MiB/s & 88,040 & 533,370 & 139 & 1.00$\times$ (JSON baseline) \\
+HTTP/1.1+Octet-Stream (RSA-2048 TLS) & 189.3 & 1,770.8 & 200.3\,MiB/s & 65,976 & 151,121 & 89 & 3.94$\times$ vs.\ JSON \\
+PQ-TLS ZAP (\texttt{X25519MLKEM768+ML-DSA-65}) & \textbf{137.7} & \textbf{1,501.4} & \textbf{263.3\,MiB/s} & 65,999 & 246,843 & \textbf{23} & \textbf{5.17$\times$} JSON, \textbf{1.31$\times$} Octet \\
+Pure PQ-TLS ZAP (\texttt{ML-KEM-1024+ML-DSA-65}) & \textbf{141.1} & 1,704.1 & \textbf{221.0\,MiB/s} & 65,999 & 247,449 & \textbf{23} & \textbf{4.34$\times$} JSON, \textbf{1.10$\times$} Octet \\
+\texttt{ZAP-PQ-v1} (\texttt{ProfileStrictPQ}) & 144.2 & 1,938.2 & 174.6\,MiB/s & \textbf{65,842} & 317,529 & \textbf{33} & \textbf{3.43$\times$} JSON, smallest wire \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Table~\ref{tab:local-rpc} summarizes the controlled loopback suite. Three
+results stand out:
+\begin{enumerate}
+  \item \textbf{Small RPC dominance:} On 256\,B payloads, Pure-PQ ZAP trims
+        wire bytes by $-21.3\%$ to $-33.5\%$ (556--658\,B vs.\ 836\,B),
+        slashes heap allocations by $-78.5\%$ to $-79.4\%$ (20.1--21.0 vs.\
+        97.8 allocs/op) and allocated bytes by $-69.9\%$ to $-77.4\%$, and
+        cuts p50 latency from 66.5\,$\mu$s to 40.6--44.0\,$\mu$s (PQ-TLS)
+        and 28.6\,$\mu$s (\texttt{ZAP-PQ-v1}, $2.33\times$ faster).
+        \texttt{go test -bench -count=3} confirms a $2.68\times$ median
+        ns/op speedup for \texttt{ZAP-PQ-v1} (54.0 vs.\ 144.8\,$\mu$s/op).
+  \item \textbf{Single-socket multiplexing beats 32 pooled HTTP sockets:}
+        Under 32 concurrent workers, a \emph{single} multiplexed PQ-TLS ZAP
+        TCP socket sustains 24,182\,ops/s---$1.33\times$ faster than a
+        32-connection HTTP/1.1+JSON pool (18,133\,ops/s) while cutting p99
+        latency nearly in half (20.2 vs.\ 39.2\,ms). Scaling to 8
+        multiplexed sockets doubles throughput to 36,170\,ops/s
+        ($1.99\times$).
+  \item \textbf{64\,KiB object throughput:} To avoid straw-manning HTTP
+        with Base64 alone, we benchmarked both HTTP+JSON(b64) and raw
+        \texttt{application/\allowbreak octet-stream}. PQ-TLS ZAP reaches
+        263.3\,MiB/s ($5.17\times$ vs.\ JSON, $1.31\times$ vs.\ raw
+        octet-stream) while reducing allocation count by $-74.2\%$ to
+        $-83.5\%$ (23 vs.\ 89--139 allocs/op).
+\end{enumerate}
+
+\subsection{Live In-Cluster Production Proof}
+
+\begin{table*}[t]
+\centering
+\caption{Live in-cluster production benchmarks across S3, Zen, MPC, single-hop \texttt{.zt} Pure-PQ ZAP (\texttt{0x82}) on \texttt{edge:v1.3.3}, in-process Rust \texttt{hanzo-engine}, and bare-metal \texttt{hanzod} Quasar Raft.}
+\label{tab:live-cluster}
+\scriptsize
+\setlength{\tabcolsep}{3.5pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}llrrrrl@{}}
+\toprule
+\textbf{Live Production Service / Path} & \textbf{Protocol / Mode} & \textbf{p50} & \textbf{p99} & \textbf{Throughput} & \textbf{Allocs / Footprint} & \textbf{Delta / Verified Invariant} \\
+\midrule
+\multicolumn{7}{@{}l}{\textit{A. Live Production S3 Pod (\texttt{s3-0}, Byte-Identical Objects: Plaintext HTTP vs.\ Encrypted PQ-mTLS ZAP)}} \\
+S3 \texttt{GetObject(256\,B)} & Plaintext HTTP/1.1 (\texttt{:9000}) & 566.9\,$\mu$s & 1,381.7\,$\mu$s & 1,646\,ops/s & 133.1 allocs, 1,068\,B & Plaintext baseline \\
+S3 \texttt{GetObject(256\,B)} & \textbf{PQ-mTLS ZAP (\texttt{:18901})} & \textbf{403.9\,$\mu$s} & \textbf{1,099.6\,$\mu$s} & \textbf{2,327\,ops/s} & \textbf{18.0 allocs, 616\,B} & \textbf{1.40$\times$} p50, \textbf{$-42.3\%$ wire}, $-86.5\%$ allocs \\
+S3 \texttt{GetObject(64\,KiB)} & Plaintext HTTP/1.1 (\texttt{:9000}) & 4,363.5\,$\mu$s & 44,737.1\,$\mu$s & 6.8\,MiB/s & 148.3 allocs, 149\,KiB & SigV4 + HTTP middleware overhead \\
+S3 \texttt{GetObject(64\,KiB)} & \textbf{PQ-mTLS ZAP (\texttt{:18901})} & \textbf{673.5\,$\mu$s} & \textbf{2,069.2\,$\mu$s} & \textbf{84.7\,MiB/s} & \textbf{18.1 allocs, 75\,KiB} & \textbf{6.48$\times$} p50, \textbf{12.5$\times$} MiB/s, \textbf{21.6$\times$} p99 \\
+\midrule
+\multicolumn{7}{@{}l}{\textit{B. Live Single-Hop \texttt{.zt} Pure-PQ ZAP (\texttt{0x82}) on \texttt{edge:v1.3.3} (3/3 Ready, 0\% HTTP/gRPC/P-256)}} \\
+Hanzo S3 (\texttt{zt://s3}) & Pure-PQ ZAP (\texttt{0x82}) & \textbf{6.1\,ms} & --- & --- & 2.3--2.7\,GiB (3 pods) & 0\% \texttt{ZAP-HTTP/1.0}, 215 buckets \\
+Hanzo Datastore (\texttt{DDS}) & Pure-PQ ZAP (\texttt{0x82}) & \textbf{6.5\,ms} & --- & --- & Analytical store & Binary PQ-ZAP direct \\
+Hanzo Cloud API (\texttt{cloud.zt}) & Pure-PQ ZAP (\texttt{0x82}) & \textbf{7.0\,ms} & --- & --- & 3.5\,GiB (3 HA pods) & 472/472 (0.00\% err) E2E soak \\
+Multi-Chain RPC & Pure-PQ ZAP (\texttt{0x82}) & \textbf{7.9\,ms} & --- & --- & 3-node chain quorum & Native chain RPC \\
+Multi-Chain Explorer & Pure-PQ ZAP (\texttt{0x82}) & \textbf{9.7\,ms} & --- & --- & 344\,MiB (1 Go bin) & $-87.8\%$ RAM vs.\ legacy \\
+S3 \texttt{staticFiles} Delivery & Pure-PQ ZAP (\texttt{0x82}) & \textbf{21.6\,ms} & --- & 8.3\,MB/s pub & 368\,KB HTML & 72/72 (0\% err) sustained \\
+\midrule
+\multicolumn{7}{@{}l}{\textit{C. Live In-Cluster Services, Unified Rust Engine \& Bare-Metal Quasar Raft}} \\
+Zen \texttt{/health} (ZAP vs.\ HTTP) & ZAP (\texttt{:4101}) vs.\ HTTP (\texttt{:8081}) & \textbf{81.7\,$\mu$s} & \textbf{245.4\,$\mu$s} & \textbf{10,123\,ops/s} & 3.0 vs.\ 57.0 allocs & \textbf{2.02$\times$} p50, \textbf{6.5$\times$} ops/s, $-96.4\%$ B/op \\
+MPC \texttt{OpMPCStatus} & ZAP (\texttt{:9801}) vs.\ HTTP (\texttt{:9800}) & \textbf{1.07\,ms} & 3.75\,ms & 823\,ops/s & 10.0 vs.\ 54.1 allocs & $-68.4\%$ B/op, $-81.5\%$ allocs \\
+\texttt{hanzo-engine} (\texttt{/worlds/observe}) & In-process Rust ($c=8$) & \textbf{0.44\,ms} & \textbf{3.28\,ms} & \textbf{1,063\,req/s} & \textbf{35\,MiB total} (2 pods) & 240/240 (0\% err); \texttt{/health} 0.36\,ms \\
+\texttt{hanzod} Quasar Raft (\texttt{public-state}) & Bare-metal Rust ($c=4$) & \textbf{0.45--0.66\,ms} & 1.85--1.98\,ms & \textbf{650--818\,req/s} & 3-node quorum & Node~3 fixed $348\times$ (296$\to$0.85\,ms) \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Table~\ref{tab:live-cluster} reports live production receipts. The most
+striking empirical result is the live S3 pod comparison (\texttt{s3-0}):
+reading byte-identical 64\,KiB objects from the exact same production pod,
+\textbf{encrypted PQ-mTLS ZAP (\texttt{:18901})} beats \textbf{plaintext
+HTTP/1.1 (\texttt{:9000})} by \textbf{6.48$\times$ in p50 latency}
+(673.5\,$\mu$s vs.\ 4,363.5\,$\mu$s), \textbf{12.5$\times$ in throughput}
+(84.7 vs.\ 6.8\,MiB/s), and \textbf{21.6$\times$ in p99 tail latency}
+(2.07 vs.\ 44.7\,ms), while cutting client heap allocations by $-87.8\%$.
+Even on 256\,B reads, encrypted PQ-mTLS ZAP uses \textbf{42.3\% fewer wire
+bytes} (616 vs.\ 1,068\,B) than plaintext HTTP. The explanation directly
+validates our Assembly Tax model (\S\ref{sec:model}): plaintext S3 HTTP
+pays per-request AWS SigV4 HMAC verification, HTTP header parsing, and
+gateway streaming allocations on every call, whereas \texttt{:18901}
+authenticates internal callers once via the FIPS~204 \texttt{ML-DSA-65}
+mTLS handshake and dispatches zero-copy ZAP frames straight to the filer.
+
+Across the full 3-node \texttt{.zt} overlay on \texttt{edge:v1.3.3},
+single-hop Pure-PQ ZAP (\texttt{0x82}) latencies measure 6.1\,ms (S3),
+6.5\,ms (Datastore DDS), 7.0\,ms (Cloud API), 7.9\,ms (Chain RPC), 9.7\,ms
+(Explorer), and 21.6\,ms (S3 \texttt{staticFiles}). On the Rust data plane,
+\texttt{hanzo-engine} executes in-process Sekai \texttt{/v1/\allowbreak worlds/\allowbreak observe}
+at 0.44\,ms p50 (1,063\,req/s at $c=8$) inside 35\,MiB total RAM across 2
+replicas, while bare-metal \texttt{hanzod} Quasar Raft serves
+\texttt{/v1/ha/\allowbreak public-state} at 0.45--0.66\,ms p50 (650--818\,req/s).
+During baseline telemetry, we caught a $400\times$ anomaly on one quorum
+node (296.4\,ms p50, 2 timeouts); tracing isolated a headless auth CLI fork
+storm, whose fix restored that node to 0.85\,ms p50 ($348\times$ speedup,
+zero timeouts).
+
+\subsection{IAM and Wallet Post-Quantum Cryptography (\texorpdfstring{\texttt{hanzo.id}}{hanzo.id})}
+
+\begin{table*}[t]
+\centering
+\caption{Production IAM OIDC (\texttt{hanzo.id}) cryptographic benchmarks (Go~1.27, \texttt{-bench -benchmem -count=3} medians, 64 distinct \texttt{jti} inputs) and exact wire sizes. FIPS~204 \texttt{ML-DSA-65} outperforms \texttt{RS256} by $3.69\times$ on JWT signing and $744\times$ on key generation.}
+\label{tab:iam-crypto}
+\scriptsize
+\setlength{\tabcolsep}{4pt}
+\resizebox{\textwidth}{!}{%
+\begin{tabular}{@{}lrrrrrr@{}}
+\toprule
+\textbf{Algorithm} & \textbf{KeyGen ($\mu$s)} & \textbf{OIDC JWT Sign ($\mu$s)} & \textbf{OIDC JWT Verify ($\mu$s)} & \textbf{PubKey / Sig (B)} & \textbf{Full JWT (B)} & \textbf{Quantum Security} \\
+\midrule
+\texttt{RS256} (RSA-2048) & 266,739.0 & 6,080.4 (164/s) & 173.1 (5,776/s) & 270 / 256 & 616 & Broken (Shor~\cite{shor1997}) \\
+\texttt{ES256} (ECDSA P-256) & 61.5 & 97.3 (10,275/s) & 226.2 (4,422/s) & 65 / 64 & 360 & Broken (Shor~\cite{shor1997}) \\
+\textbf{\texttt{MLDSA65} (FIPS~204)} & \textbf{358.5} (\textbf{744$\times$}) & \textbf{1,647.2} (\textbf{3.69$\times$}) & \textbf{200.3} (1.13$\times$ ES256) & \textbf{1,952 / 3,309} & \textbf{4,689} & \textbf{NIST FIPS~204 L3} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table*}
+
+Table~\ref{tab:iam-crypto} compares classical \texttt{RS256} and
+\texttt{ES256} against our production FIPS~204 \texttt{ML-DSA-65} OIDC
+path. Key generation accelerates by \textbf{744$\times$} (0.358\,ms and 3
+allocs vs.\ 266.7\,ms and 4,643 allocs for RSA-2048), converting key
+rotation from a heavy background task into a sub-millisecond operation.
+Full OIDC JWT signing runs \textbf{3.69$\times$ faster} than \texttt{RS256}
+(607 vs.\ 164\,ops/s), and JWT verification (200.3\,$\mu$s; 142.0\,$\mu$s
+on an unloaded host) beats \texttt{ES256} by $1.13\times$ while executing
+$-14.3\%$ fewer heap allocations than \texttt{RS256} (48 vs.\ 56 allocs/op).
+
+% ============================================================================
+\section{Honest Post-Quantum Trade-Offs and Break-Even Analysis}
+\label{sec:tradeoffs}
+
+Lattice cryptography obeys information-theoretic bounds: public keys,
+signatures, and cold mutual-TLS handshakes are substantially larger than
+classical elliptic-curve or RSA equivalents~\cite{pq_tls_perf}. Reporting
+these overheads candidly is essential for safe production engineering.
+
+\subsection{Cold Handshake Overhead and Break-Even Curves}
+
+\begin{table}[t]
+\centering
+\caption{Cold mutual-TLS handshake costs ($N=300$) and persistent-session
+break-even RPC counts ($N^*$) vs.\ classical RSA-2048 HTTP/1.1+JSON (256\,B RPCs).}
+\label{tab:handshake}
+\scriptsize
+\setlength{\tabcolsep}{3pt}
+\resizebox{\columnwidth}{!}{%
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{mTLS Protocol} & \textbf{p50 ($\mu$s)} & \textbf{Wire (KiB)} & \textbf{$N^*_{\text{lat}}$} & \textbf{$N^*_{\text{wire}}$} \\
+\midrule
+ECDSA P-256 & 1,129 & 1.8 & --- & --- \\
+RSA-2048 & 4,229 & 2.9 & base & base \\
+PQ-TLS (\texttt{X25519MLKEM768}) & \textbf{3,624} & 20.8 & \textbf{0} & \textbf{101} \\
+Pure PQ-TLS (\texttt{ML-KEM-1024}) & \textbf{3,430} & 21.6 & \textbf{0} & \textbf{105} \\
+\texttt{ZAP-PQ-v1} (\texttt{StrictPQ}) & \textbf{3,967} & \textbf{13.0} & \textbf{0} & \textbf{36} \\
+\bottomrule
+\end{tabular}%
+}
+\end{table}
+
+Table~\ref{tab:handshake} and Figure~\ref{fig:breakeven} quantify the exact
+cold handshake penalty and amortization crossover from
+Eq.~\eqref{eq:breakeven}. On live production S3 (\texttt{s3-0:18901}),
+cold \texttt{X25519\allowbreak MLKEM768 + ML-DSA-65} mTLS measured
+3,317.5\,$\mu$s p50 and 21,246\,B on the wire, matching loopback closely
+(3,624\,$\mu$s, 20.8\,KiB). Against RSA-2048 mTLS, all three PQ ZAP
+variants have \textbf{$N^*_{\text{lat}} = 0$ ops}: because ML-DSA-65
+signing is faster than RSA-2048, PQ ZAP is faster even on a single cold
+RPC. On cumulative wire bytes, the $+10.0$ to $+18.6$\,KiB handshake delta
+pays itself back in \textbf{36 RPCs} (\texttt{ZAP-PQ-v1}) to
+\textbf{101--105 RPCs} (PQ-TLS~1.3) because each subsequent RPC saves
+178--280\,B relative to HTTP/1.1+JSON. Against ECDSA P-256 mTLS, break-even
+occurs at 81--118 RPCs on latency and 40--112 RPCs on wire bytes.
+
+\begin{figure}[t]
+\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\scriptsize, x=0.042cm, y=0.032cm]
+  \draw[hzslate!65, ->] (0,0) -- (146,0) node[right, font=\tiny]{RPCs ($N$)};
+  \draw[hzslate!65, ->] (0,0) -- (0,128) node[above, font=\tiny]{Cumulative Wire (KiB)};
+
+  \foreach \x in {0,36,70,101,140} {
+    \draw[hzslate!15, dashed] (\x,0) -- (\x,122);
+    \node[below, font=\tiny, text=hzslate] at (\x, -2) {\x};
+  }
+  \foreach \y in {0,40,80,120} {
+    \draw[hzslate!15, dashed] (0,\y) -- (142,\y);
+    \node[left, font=\tiny, text=hzslate] at (-2, \y) {\y};
+  }
+
+  % Classical HTTP/1.1+JSON RSA-2048 mTLS: 2.87 + 0.816*N KiB
+  \draw[hzred!85, line width=1.0pt] (0, 2.87) -- (140, 117.17)
+    node[pos=0.52, above left, yshift=3pt, font=\tiny, text=hzred!85]{HTTP+JSON (RSA)};
+
+  % PQ-TLS 1.3 ZAP (X25519MLKEM768): 20.28 + 0.643*N KiB
+  \draw[hzblue!85, line width=1.0pt, densely dashed] (0, 20.28) -- (140, 110.24)
+    node[pos=0.25, above, yshift=1pt, font=\tiny, text=hzblue!85]{PQ-TLS ZAP};
+
+  % ZAP-PQ-v1 (StrictPQ): 12.65 + 0.543*N KiB
+  \draw[hzgreen!80, line width=1.1pt] (0, 12.65) -- (140, 88.67)
+    node[pos=0.68, below right, yshift=-2pt, font=\tiny\bfseries, text=hzgreen!80]{\texttt{ZAP-PQ-v1}};
+
+  % Break-even markers
+  \fill[hzgreen!85] (36, 32.2) circle (2.2pt);
+  \node[below right, font=\tiny\bfseries, text=hzgreen!85] at (36, 29) {$N^*=36$};
+
+  \fill[hzblue!85] (101, 85.2) circle (2.2pt);
+  \node[above left, font=\tiny\bfseries, text=hzblue!85] at (99, 86) {$N^*=101$};
+\end{tikzpicture}%
+}
+\caption{Cumulative wire transfer (cold mTLS handshake $+ N \times 256$\,B
+RPCs). Although PQ handshakes add 10.0--17.8\,KiB upfront, zero-copy ZAP
+framing amortizes the cryptographic overhead at $N^*=36$
+(\texttt{ZAP-PQ-v1}) and $N^*=101$ (PQ-TLS~1.3), proving that long-lived
+multiplexed sockets are essential for post-quantum efficiency.}
+\label{fig:breakeven}
+\end{figure}
+
+The architectural corollary is strict: \emph{never open one-shot TCP
+connections per RPC under PQ mTLS.} Persistent, multiplexed ZAP sockets
+amortize a 20.8\,KiB handshake over millions of RPCs, reducing
+$T_{\text{crypto}}$ to noise.
+
+\subsection{Token Bloat and Implementation Headroom}
+
+\paragraph{4,689\,B \texttt{ML-DSA-65} JWTs.}
+A FIPS~204 \texttt{ML-DSA-65} signature (3,309\,B) inflates a full OIDC
+JWT to 4,689\,B ($7.6\times$ \texttt{RS256}), exceeding the 4,096\,B
+per-cookie ceiling enforced by web browsers. We enforce two rules in
+production: (i)~browser sessions carry compact opaque handles referencing
+server-side session state, restricting \texttt{ML-DSA-65} JWTs to
+\texttt{Authorization: Bearer} headers and machine-to-machine assertions;
+and (ii)~edge and ingress header buffers explicitly allow 8--16\,KiB
+request headers to prevent \texttt{431 Request Header Fields Too Large}
+rejections.
+
+\paragraph{64\,KiB Receive-Buffer and Handshake Scratch Allocations.}
+On 64\,KiB payloads (Table~\ref{tab:local-rpc}C), PQ-TLS ZAP achieves the
+highest throughput (263.3\,MiB/s) and fewest allocation \emph{counts}
+(23 vs.\ 89 for raw HTTP octet-stream), but allocates more total bytes
+(247\,KiB/op vs.\ 151\,KiB/op; 318\,KiB/op on \texttt{ZAP-PQ-v1}) because
+the current RPC response envelope and AEAD reader allocate fresh 64\,KiB
+frame slices per record rather than recycling from a \texttt{sync.Pool}.
+Similarly, \texttt{ZAP-PQ-v1} trims cold wire bytes by $-37.6\%$ versus
+PQ-TLS~1.3 (13.0 vs.\ 20.8\,KiB) but allocates 3.9\,MiB of temporary
+scratch memory during handshake. Both are pure implementation headroom
+requiring zero wire-protocol changes.
+
+% ============================================================================
+\section{Operational Assembly Tax Case Studies}
+\label{sec:ops}
+
+Memory and RPC benchmarks capture only half the Assembly Tax. Four live
+production incidents during our 2026 consolidation exposed operational
+failure modes inherent to composed stacks.
+
+\subsection{Eliminating Competing-Cron Storms (\texorpdfstring{$>1.12$\,TiB}{>1.12 TiB} NVMe Reclaimed)}
+\label{sec:ops-cron}
+
+Despite reducing cluster RSS by $>80\%$, node root disks approached an
+85\% ceiling even though live databases were modest in size. Forensic
+auditing uncovered three compounding forms of $T_{\text{sched}}$:
+\begin{enumerate}
+  \item \textbf{Competing Backup Cron Storm:} Independent Kubernetes
+        \texttt{CronJob}s had no overlap guard or shared I/O queue,
+        stacking \textbf{17 redundant 14\,GiB ClickHouse full snapshots in
+        4 days---655\,GiB of raw artifacts on disk for an 18\,GiB
+        database} ($36.4\times$ storage amplification).
+  \item \textbf{Unbounded S3 Compaction Lock Hang:} Background object
+        compaction held a lock for \textbf{93 minutes}, stalling concurrent
+        reclamation and leaving stale scratch volumes behind.
+  \item \textbf{Orphaned OCI Layers:} Unpruned container build artifacts
+        in the Git/OCI Factory accumulated \textbf{112\,GiB} of dead raw
+        layers.
+\end{enumerate}
+We retired every standalone backup \texttt{CronJob} and consolidated
+scheduling onto a single-flight \texttt{/v1/cron} service backed by
+\texttt{hanzoai/tasks} with \texttt{OverlapPolicy: SKIP} and a serialized
+\texttt{cloud-backup} queue, bounded S3 compaction to a \textbf{5-minute
+idle timeout and 15-minute maximum cap}, and enabled native Factory OCI
+\texttt{package\_\allowbreak cleanup\_\allowbreak rule} garbage collection
+($-112$\,GiB raw). Together, these changes reclaimed \textbf{$>1.12$\,TiB
+of real NVMe space} across the three bare-metal nodes.
+
+\subsection{Mixed-Architecture ARM64 + AMD64 PostgreSQL~19 HA}
+\label{sec:ops-pg}
+
+Modern bare-metal AI fleets frequently pair high-bandwidth unified-memory
+ARM64 nodes with high-core-count AMD64 servers. Standard PostgreSQL
+physical streaming replication ships binary WAL pages tied to host CPU
+alignment and architecture, preventing physical replication across
+ARM64 and AMD64~\cite{pg_logical_repl}. Rather than stranding an
+architecture tier or running a split-brain 2-node database, we deployed a
+hybrid 3-node PostgreSQL~19 HA topology:
+\begin{itemize}
+  \item \textbf{Cross-arch (ARM64 $\leftrightarrow$ AMD64):}
+        Native logical replication configured with
+        \texttt{wal\_\allowbreak compression=zstd} (minimizing cross-node
+        \texttt{.zt} bandwidth), \texttt{logical\_\allowbreak decoding\_\allowbreak work\_\allowbreak mem=128MB}
+        (preventing unbounded temp-file spills on large transactions), and
+        \texttt{synchronous\_\allowbreak commit=local} on latency-sensitive
+        paths.
+  \item \textbf{Same-arch (AMD64 $\leftrightarrow$ AMD64):}
+        Standard physical WAL streaming for instantaneous byte-exact
+        failover between the two AMD64 replicas.
+\end{itemize}
+This hybrid layout preserves full 3-node mixed-architecture durability
+inside the same 32.07\,GiB fleet budget.
+
+\subsection{Zero-Downtime Wire-Protocol Cutover}
+\label{sec:ops-cutover}
+
+Cutting 55 live pods over from classical HTTP and TLS to Pure-PQ Native
+ZAP without dropping traffic required a temporary dual-mode ALPN listener
+bridge paired with real end-to-end canary probes (exercising live OIDC
+minting, S3 reads, and quorum verification rather than shallow
+\texttt{/healthz} checks). Canary testing on a single node caught two
+bootstrap quarantines before fleet rollout: (i)~quorum peer discovery
+referencing a legacy cluster address prior to \texttt{.zt} leaf-cert
+issuance, and (ii)~cold-start OIDC machine-token deadlock on \texttt{:8444}
+resolved via \texttt{SelfMint\allowbreak MachineToken}. Following rollout,
+a 472-request public HTTPS soak across six endpoints completed with
+\textbf{472/472 HTTP~200 (0.00\% errors)}, and all temporary bootstrap
+deployments were deleted (\texttt{0} remaining).
+
+\subsection{Single-Binary Discipline and Go GC Ceilings}
+\label{sec:ops-gc}
+
+Collapsing out-of-process child binaries inside \texttt{hanzo-cloud}
+eliminated 2.5\,GB of container image bloat and $\sim$20 redundant OS
+processes per pod. Diagnosing and fixing a 1,671-goroutine sync-transit
+leak dropped \texttt{hanzo-cloud} (3 HA replicas) from 26,056\,MiB to
+\textbf{3,588\,MiB} ($-86.2\%$, freeing 22.5\,GiB immediately) and slashed
+public \texttt{/v1/health} p99 latency by \textbf{$-97.5\%$}
+(9,243.3\,ms $\to$ 231.9\,ms). Finally, replacing Go's default
+\texttt{GOGC=100} with \texttt{GOGC=50} and \texttt{GOMEMLIMIT=768MiB}
+across standard control-plane pods---and \texttt{GOGC=30},
+\texttt{GOMEMLIMIT=\allowbreak 3072MiB} on \texttt{quasarkeeper}, which
+alone cut its 3-pod RSS by \textbf{$-52.3\%$} (4,689 $\to$
+2,235\,MiB)---eliminated chronic $2\times$ GC heap
+hoarding~\cite{gogc_guide}.
+
+% ============================================================================
+\section{Related Work and Scope Boundaries}
+\label{sec:related}
+
+Prior systems research has extensively documented individual components of
+the Assembly Tax. Zhu et al.~\cite{istio_overhead} dissected Istio/Envoy
+service-mesh overheads, attributing millisecond-scale per-hop latency and
+high CPU consumption to proxy data paths and serialization. Gan et
+al.~\cite{deathstarbench} showed in DeathStarBench that microservice call
+depth governs tail latency and architectural bottlenecks. Vinoski
+critiqued the semantic fallacy of treating remote RPCs as local
+calls~\cite{rpc_fallacy}, and Amazon Prime Video reported $\sim$90\% cost
+savings by consolidating a distributed media pipeline back into a single
+process~\cite{amazon_prime_monolith}. Our earlier HIP-0106
+study~\cite{hip0106} detailed the Go unified control-plane binary.
+
+In post-quantum transport, Sikeridis et al.~\cite{pq_tls_perf} and Paquin
+et al.~\cite{paquin_pq_tls} measured FIPS~203/204 handshake latency and
+certificate-chain inflation over classical TLS~1.3/HTTP stacks. Our work
+extends these findings by showing empirically that when post-quantum
+cryptography is co-designed with zero-copy binary framing (ZAP) and
+persistent multiplexed sockets---rather than layered atop HTTP/1.1, JSON,
+and sidecars---the net system runs \emph{faster} than the classical
+baseline.
+
+\paragraph{When Not to Unify.}
+Our findings apply to co-owned, co-scaled control and data planes. Three
+workloads must remain structurally isolated: (1)~untrusted user or
+agent-generated code, which belongs in hardware-virtualized microVMs
+(\texttt{hanzoai/runtime})~\cite{firecracker}; (2)~GPU model inference
+workers whose scaling ratios diverge sharply from control-plane APIs; and
+(3)~Tier-0 cryptographic root custody, which belongs in hardware-backed
+multi-cloud/local threshold HSM quorums rather than general-purpose API
+process memory.
+
+% ============================================================================
+\section{Conclusion}
+\label{sec:conclusion}
+
+The Assembly Tax is neither inevitable nor benign. Composing a modern
+cloud, AI, and multi-chain stack out of six runtimes, sidecar meshes,
+HTTP/JSON/gRPC plumbing, and uncoordinated \texttt{CronJob}s consumes
+160--250\,GiB of RAM and hundreds of containers before serving a single
+customer. By modeling its five components explicitly and replacing the
+entire internal fabric with compiled Go and Rust services speaking Pure
+Post-Quantum Native ZAP (\texttt{0x82}) over a \texttt{.zt} zero-trust
+mesh, we run a full 3-node HA production cloud in \textbf{32.07\,GiB RSS
+across 55 pods}, reclaim $>1.12$\,TiB of storage, and deliver
+$1.4\times$--$12.5\times$ faster steady-state RPCs and S3 reads---proving
+that full NIST FIPS~203/204 quantum resistance and radical infrastructure
+efficiency are not competing goals, but complementary consequences of
+eliminating unnecessary plumbing.
+
+{\footnotesize
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

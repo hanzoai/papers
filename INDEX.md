@@ -349,4 +349,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 343 papers
+**Total**: 344 papers

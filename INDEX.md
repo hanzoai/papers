@@ -207,6 +207,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `refutation-driven-perf` | `refutation-driven-perf.tex` |
 | `residency` | `residency/residency.tex` |
 | `retrofit` | `retrofit/retrofit.tex` |
+| `satori-collective-recursive-intelligence` | `satori-collective-recursive-intelligence/main.tex` |
 | `satori1-cognitive-architecture` | `satori1-cognitive-architecture/satori1-cognitive-architecture.tex` |
 | `search` | `search/search.tex` |
 | `sekai-1` | `sekai-1/main.tex` |
@@ -339,4 +340,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 334 papers
+**Total**: 335 papers

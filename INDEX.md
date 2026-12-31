@@ -7,6 +7,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `assembly-tax` | `assembly-tax/main.tex` |
 | `astle-reactive-sdk` | `astle-reactive-sdk/astle-reactive-sdk.tex` |
 | `attestation` | `attestation/attestation.tex` |
+| `cayley-dickson-witness-recovery` | `cayley-dickson-witness-recovery/main.tex` |
 | `clearing` | `clearing/clearing.tex` |
 | `cloud-data-services` | `cloud-data-services/cloud-data-services.tex` |
 | `cloud-plugin-decomposition` | `cloud-plugin-decomposition/main.tex` |
@@ -14,6 +15,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `code-trajectory` | `code-trajectory/code-trajectory.tex` |
 | `coinage` | `coinage/coinage.tex` |
 | `composable-capability-runtime` | `composable-capability-runtime/main.tex` |
+| `conformal-csg-lexicons` | `conformal-csg-lexicons/main.tex` |
 | `cover-hanzo` | `cover-hanzo.tex` |
 | `credential-isolation` | `credential-isolation/credential-isolation.tex` |
 | `crowdstart-commerce` | `crowdstart-commerce/crowdstart-commerce.tex` |
@@ -168,6 +170,7 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `hip-measured-boot` | `hip-measured-boot/hip-measured-boot.tex` |
 | `hip-node-identity-wallet` | `hip-node-identity-wallet/hip-node-identity-wallet.tex` |
 | `hmem-pq-provenance` | `hmem-pq-provenance/hmem-pq-provenance.tex` |
+| `horns-sheaf-descent-obstructions` | `horns-sheaf-descent-obstructions/main.tex` |
 | `iro` | `iro/main.tex` |
 | `jin-1` | `jin-1/main.tex` |
 | `jin-2` | `jin-2/main.tex` |
@@ -343,4 +346,4 @@ Auto-generated catalogue of research papers. Regenerate: `scripts/gen-index.sh` 
 | `zen8-open-intelligence-network` | `zen8-open-intelligence-network/zen8-open-intelligence-network.tex` |
 | `zero-json-edge-ingress` | `zero-json-edge-ingress/main.tex` |
 
-**Total**: 338 papers
+**Total**: 341 papers

@@ -1,0 +1,249 @@
+{
+  "protocol_id": "hanzo-ramfs-s3-static-builds-v1",
+  "version": "1.0.0",
+  "title": "Zero-Disk Static Site Builds: Pre-Registered 5-Target Benchmark Protocol",
+  "author": "Hanzo AI Research <research@hanzo.ai>",
+  "organization": "Hanzo Industries Inc (Techstars '17), San Francisco, California",
+  "paper_path": "ramfs-s3-static-builds/main.tex",
+  "log_line_prefix": "site-stream-metrics:",
+  "hardware_fleet": [
+    {
+      "node": "dgx",
+      "arch": "arm64",
+      "storage_profile": "NVMe local disk",
+      "labels": []
+    },
+    {
+      "node": "evo",
+      "arch": "amd64",
+      "vcpu": 32,
+      "storage_profile": "NVMe local disk",
+      "labels": []
+    },
+    {
+      "node": "van",
+      "arch": "amd64",
+      "hardware": "Dell PowerEdge R730",
+      "threads": 56,
+      "ram_gib": 62.7,
+      "storage_profile": "slow host disk",
+      "labels": ["hanzo.ai/disk=pressure"]
+    }
+  ],
+  "verified_baselines": {
+    "hanzo_ai_routes": 1403,
+    "hanzo_ai_og_pngs": 1404,
+    "hanzo_ai_shallow_checkout_mib": 254,
+    "hanzo_ai_export_mib": 128,
+    "hanzo_ai_export_objects": 8403,
+    "bin_site_single_h2_files_per_s": 130,
+    "bin_site_multi_lane_files_per_s": 240,
+    "bin_site_reference_runs": ["41020446909", "41020831248", "41019020306"],
+    "api_health_warm_rtt_ms": 43.8,
+    "hanzo_ai_benchmarks_cold_https_ms": 107.0,
+    "hanzo_ai_benchmarks_ttfb_ms": 66.0,
+    "s3_reused_read_ms": 2.26,
+    "s3_get_16mib_mibs": 265.9,
+    "s3_direct_create_ms": 8.36,
+    "s3_fuse_create_ms": 37.0,
+    "s3_fuse_create_overhead_x": 4.4,
+    "s3_fuse_git_slowdown_range_x": [27, 278],
+    "gateway_body_limit_bytes": 16777216
+  },
+  "targets": [
+    {
+      "id": "hanzo.ai",
+      "repo": "hanzo-inc/site",
+      "slug": "hanzoai-site",
+      "output_dir": "out",
+      "toolchain": "Pure Bun static builder (scripts/build.ts + tsgo)",
+      "multi_locale": true,
+      "locale_sharding_supported": true,
+      "known_shape": {
+        "routes": 1403,
+        "locales_default": ["en", "ar"],
+        "og_pngs": 1404,
+        "shallow_checkout_mib": 254,
+        "served_objects": 8403,
+        "served_mib": 128
+      }
+    },
+    {
+      "id": "hanzo.app",
+      "repo": "hanzo-inc/app",
+      "slug": "hanzo-app",
+      "output_dir": "web/dist",
+      "toolchain": "@hanzo/gui + esbuild static SPA (web/scripts/build.ts)",
+      "multi_locale": false,
+      "locale_sharding_supported": false,
+      "known_shape": {
+        "reference_upload_runs": ["41020446909", "41020831248", "41019020306"]
+      }
+    },
+    {
+      "id": "hanzo.bot",
+      "repo": "hanzoai/bot (hanzobot/site)",
+      "slug": "hanzo-bot",
+      "output_dir": "out",
+      "toolchain": "Next.js static export + @hanzo/docs-mdx",
+      "multi_locale": false,
+      "locale_sharding_supported": false,
+      "known_shape": {}
+    },
+    {
+      "id": "hanzo.team",
+      "repo": "hanzo-inc/team",
+      "slug": "hanzo-team",
+      "output_dir": "site/dist",
+      "toolchain": "Pinned @hanzo/team static SPA export",
+      "multi_locale": false,
+      "locale_sharding_supported": false,
+      "known_shape": {}
+    },
+    {
+      "id": "hanzo.blog",
+      "repo": "hanzoai/blog",
+      "slug": "hanzo-blog",
+      "output_dir": "out",
+      "toolchain": "Next.js + fumadocs-mdx + tsgo static export",
+      "multi_locale": false,
+      "locale_sharding_supported": false,
+      "known_shape": {}
+    }
+  ],
+  "configurations": [
+    {
+      "id": "A",
+      "name": "Disk-Backed Linux Baseline",
+      "runner_label": "linux",
+      "node_policy": "AvoidPressure (NVMe nodes only; excludes hanzo.ai/disk=pressure)",
+      "workspace_backing": "host ext4 / ephemeral-storage (4 GiB req, 80 GiB limit)",
+      "output_strategy": "full local out/ directory + post-build bin/site batch upload",
+      "expected_tmpfs_complexity": "N/A (host disk O(|out|))",
+      "expected_host_disk_writes": "> 0 (checkout + deps + cache + out/)"
+    },
+    {
+      "id": "B",
+      "name": "RAM-Backed Optimized Batch",
+      "runner_label": "ramfs",
+      "node_policy": "Prefer hanzo.ai/disk=pressure and hanzo.ai/role=apps; fallback to healthy nodes",
+      "workspace_backing": "emptyDir(medium=Memory) workspace + /tmp, ephemeral-storage <= 256 MiB",
+      "output_strategy": "53d99db build optimizations (linkSync dedup, NO_CACHE, cgroup OG pool, locale streaming) + post-build bin/site batch upload",
+      "expected_tmpfs_complexity": "O(|out|) deduplicated",
+      "expected_host_disk_writes": "0 MiB"
+    },
+    {
+      "id": "C",
+      "name": "RAM-Backed Direct-to-S3 Sink",
+      "runner_label": "ramfs",
+      "node_policy": "Prefer hanzo.ai/disk=pressure and hanzo.ai/role=apps; fallback to healthy nodes",
+      "workspace_backing": "emptyDir(medium=Memory) workspace + /tmp, ephemeral-storage <= 256 MiB",
+      "output_strategy": "SiteSink + bin/site-stream direct presigned POST streaming (4 HTTP/2 lanes, MD5 skip, immutable-first proven barrier, unlink after ACK)",
+      "expected_tmpfs_complexity": "O(1) bounded in-flight buffer",
+      "expected_host_disk_writes": "0 MiB"
+    },
+    {
+      "id": "D",
+      "name": "RAM-Backed Direct-to-S3 + Parallel Locale Shards",
+      "runner_label": "ramfs",
+      "node_policy": "Multi-runner matrix across available ramfs nodes",
+      "workspace_backing": "emptyDir(medium=Memory) per shard",
+      "output_strategy": "SiteSink + bin/site-stream with --locales / HANZO_SITE_LOCALES shard fan-out (applicable to multi-locale targets such as hanzo.ai)",
+      "expected_tmpfs_complexity": "O(1) per shard",
+      "expected_host_disk_writes": "0 MiB"
+    },
+    {
+      "id": "E",
+      "name": "RAM-Backed + FUSE S3 VFS Mount",
+      "runner_label": "ramfs",
+      "node_policy": "Sandbox with FUSE mount capability for controlled comparison",
+      "workspace_backing": "emptyDir(medium=Memory) checkout + hanzoai/s3 mount (go-fuse + luxdb/zapdb) on out/",
+      "output_strategy": "Direct POSIX writes into FUSE-mounted S3 prefix",
+      "expected_tmpfs_complexity": "O(1) local output (FUSE chunk/meta cache in RAM)",
+      "expected_host_disk_writes": "0 MiB"
+    }
+  ],
+  "experimental_design": {
+    "min_samples_per_cell": 5,
+    "warmup_runs": 1,
+    "pin_same_commit_sha_across_configs": true,
+    "record_ci_repo_sha": true,
+    "cache_states": ["cold", "warm_incremental"],
+    "primary_metrics": [
+      "wall_s",
+      "build_s",
+      "upload_s",
+      "complete_s",
+      "peak_rss_mib",
+      "peak_tmpfs_mib",
+      "host_disk_write_mib",
+      "throughput_files_s"
+    ],
+    "reliability_metrics": [
+      "passed",
+      "proven_ok",
+      "readback_ok"
+    ],
+    "summary_statistics": [
+      "n",
+      "median",
+      "p95",
+      "min",
+      "max",
+      "wilson_95_ci",
+      "speedup_vs_config_A"
+    ]
+  },
+  "metrics_line_schema": {
+    "prefix": "site-stream-metrics:",
+    "accepted_formats": ["json", "kv"],
+    "required_fields": [
+      "target",
+      "config",
+      "commit_sha",
+      "wall_s",
+      "peak_rss_mib",
+      "peak_tmpfs_mib",
+      "host_disk_write_mib",
+      "passed"
+    ],
+    "optional_fields": [
+      "ci_sha",
+      "runner_node",
+      "runner_arch",
+      "cache_state",
+      "build_s",
+      "upload_s",
+      "complete_s",
+      "total_files",
+      "uploaded_files",
+      "skipped_files",
+      "upload_bytes",
+      "throughput_files_s",
+      "proven_ok",
+      "readback_ok"
+    ]
+  },
+  "hypotheses": [
+    {
+      "id": "H1",
+      "statement": "Configurations B, C, and D record 0 MiB host disk writes across all 5 targets, enabling safe execution on hanzo.ai/disk=pressure nodes."
+    },
+    {
+      "id": "H2",
+      "statement": "Configuration C bounds peak output tmpfs usage to O(1) (< 512 MiB above checkout + dependencies) across all 5 targets, strictly below Configuration B on large multi-locale exports."
+    },
+    {
+      "id": "H3",
+      "statement": "Configuration C overlaps build emission and S3 HTTP/2 upload, reducing median end-to-end wall-clock time relative to Configuration A and Configuration B on high-object-count targets."
+    },
+    {
+      "id": "H4",
+      "statement": "Configuration E (FUSE S3 VFS) incurs >= 2x higher output-phase latency than Configuration C on high-file-count targets (> 1,000 files) due to synchronous per-file kernel-to-user-space FUSE and filer metadata round trips."
+    },
+    {
+      "id": "H5",
+      "statement": "All passing runs of Configurations B, C, and D achieve 100% immutable-asset proven barrier verification and 100% full-body HTTP read-back verification."
+    }
+  ]
+}

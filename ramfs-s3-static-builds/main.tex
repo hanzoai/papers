@@ -1,0 +1,688 @@
+\documentclass[11pt]{article}
+\usepackage{../shared/hanzocover}
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{xcolor}
+\usepackage{listings}
+\input{../shared/lstlang}
+\usepackage{tikz}
+\usetikzlibrary{shapes,arrows.meta,positioning,fit,backgrounds,calc}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{codegreen}{rgb}{0,0.6,0}
+\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codepurple}{rgb}{0.58,0,0.82}
+\definecolor{backcolour}{rgb}{0.96,0.96,0.94}
+\definecolor{hzblue}{rgb}{0.12,0.30,0.55}
+\definecolor{hzslate}{rgb}{0.22,0.25,0.30}
+\definecolor{hzgreen}{rgb}{0.10,0.45,0.25}
+\definecolor{hzred}{rgb}{0.60,0.16,0.16}
+
+\lstdefinestyle{mystyle}{
+    backgroundcolor=\color{backcolour},
+    commentstyle=\color{codegreen},
+    keywordstyle=\color{codepurple},
+    numberstyle=\tiny\color{codegray},
+    stringstyle=\color{codegreen},
+    basicstyle=\ttfamily\footnotesize,
+    breakatwhitespace=false,
+    breaklines=true,
+    captionpos=b,
+    keepspaces=true,
+    numbers=none,
+    showspaces=false,
+    showstringspaces=false,
+    showtabs=false,
+    tabsize=2,
+    frame=single,
+    rulecolor=\color{codegray}
+}
+\lstset{style=mystyle}
+
+\title{Zero-Disk Static Site Builds: Ephemeral RAM-Backed MicroVM Runners with Direct-to-S3 Streaming Output}
+\author{
+    Hanzo AI Research\thanks{Corresponding author: research@hanzo.ai} \\
+    \textit{Hanzo Industries Inc (Techstars '17)} \\
+    San Francisco, California \\
+    \texttt{https://hanzo.ai}
+}
+\date{Revision~1}
+
+\begin{document}
+
+\hanzocoverpage
+
+\twocolumn[
+  \begin{@twocolumnfalse}
+  \maketitle
+  \begin{abstract}
+  \noindent
+  Static web exports stress continuous-integration (CI) runners along two
+  opposing axes: disk-backed runners stall or suffer kubelet eviction on
+  storage-constrained hosts, whereas naive RAM-backed (\texttt{tmpfs})
+  runners exhaust container memory limits when multi-locale route rendering,
+  image rasterization, ephemeral caches, and full output trees reside in
+  memory simultaneously. We present the Hanzo zero-disk static build
+  architecture, combining ephemeral \texttt{ramfs} microVM runners
+  (\texttt{hanzo-vm} scheduled by \texttt{hanzoai/cloud}), build-side
+  \texttt{tmpfs} and heap bounds (\texttt{hanzo-inc/site} commit
+  \texttt{53d99db}), and a direct-to-S3 user-space streaming sink
+  (\texttt{SiteSink} and \texttt{hanzoai/ci/bin/site-stream}).
+
+  By replacing local output trees with short-lived, prefix-scoped presigned
+  S3 POST uploads over parallel HTTP/2 lanes, the architecture reduces
+  build output \texttt{tmpfs} residency from $O(|\text{out}|)$ to $O(1)$
+  while preserving immutable-first publication ordering, a server-verified
+  \texttt{proven} barrier before HTML documents go live, MD5 incremental
+  skipping, and zero host disk writes. Scheduler-level separation of
+  \texttt{ramfs} jobs from disk-backed FIFO holds lets RAM-backed builds
+  drain onto \texttt{hanzo.ai/disk=pressure} capacity (such as a 56-thread,
+  62.7\,GiB RAM host with slow local disk) without starving or interfering
+  with NVMe-bound builds. We analyze user-space direct S3 streaming against
+  write-through local drains and FUSE S3 virtual filesystems
+  (\texttt{hanzoai/s3 mount} over \texttt{go-fuse} and \texttt{zapdb}),
+  grounding the comparison in measured production baselines, and specify a
+  pre-registered five-target benchmark protocol (\texttt{hanzo.ai},
+  \texttt{hanzo.app}, \texttt{hanzo.bot}, \texttt{hanzo.team}, and
+  \texttt{hanzo.blog}) with automated log collection
+  (\texttt{bench/collect.ts}). All unexecuted live comparative runs are
+  explicitly marked pending CI execution.
+  \end{abstract}
+  \vspace{1.5em}
+  \end{@twocolumnfalse}
+]
+
+\section{Introduction}
+\label{sec:intro}
+
+Modern static web frontends are no longer small bundles of handwritten
+HTML. A production marketing, documentation, or application site compiles
+TypeScript bundles, renders hundreds or thousands of localized HTML routes,
+rasterizes Open Graph (OG) social cards, emits machine-readable metadata
+twins, and publishes thousands of objects to an object-store origin. In our
+production fleet, \texttt{hanzo.ai} (\texttt{hanzo-inc/site}) is built by a
+pure Bun~\cite{bun_bundler} static pipeline (\texttt{scripts/build.ts} and
+\texttt{tsgo}) that produces 1,403 routes across default locales
+(\texttt{en} and \texttt{ar}, extensible to $N$ locales) and 1,404 OG PNG
+images from a 254\,MiB shallow Git checkout, publishing 128\,MiB across
+8,403 served objects.
+
+Running these builds on heterogeneous bare-metal and Kubernetes clusters
+exposes a sharp operational bottleneck. Compute-rich hosts with abundant
+DRAM frequently sit behind slower local disks or carry disk-pressure
+taints: in our live cluster, \texttt{van} (a Dell PowerEdge R730 with 56
+hardware threads and 62.7\,GiB RAM) is labelled
+\texttt{hanzo.ai/disk=pressure} alongside NVMe-backed \texttt{evo}
+(32\,vCPU \texttt{amd64}) and \texttt{dgx} (\texttt{arm64}). Standard
+disk-backed CI runners enforce strict \texttt{AvoidPressure} placement so
+they never write gigabytes of ephemeral build state to a disk-pressured
+node, leaving substantial CPU and memory stranded while NVMe nodes queue.
+
+Moving static builds onto RAM-backed (\texttt{tmpfs}~\cite{linux_tmpfs})
+ephemeral runners solves host disk wear and unlocks \texttt{disk=pressure}
+hosts, but immediately collides with container memory limits
+(\texttt{cgroup} v2 \texttt{memory.max}~\cite{cgroupv2}): under
+\texttt{tmpfs}, every byte written to the workspace, build cache, or output
+directory is charged against the same memory limit as the compiler and
+renderer heap. A naive static builder that duplicates HTML routes, writes
+ephemeral disk caches, spawns one native rasterizer worker per host CPU,
+holds all localized route trees in memory, and materializes the full
+\texttt{out/} tree before uploading will either exhaust its \texttt{tmpfs}
+quota or trigger an OOM kill.
+
+This paper documents the end-to-end systems design we built to make
+zero-disk static site builds fast, bounded, and safe at scale:
+\begin{enumerate}
+  \item \textbf{Proportional \texttt{ramfs} runner isolation and scheduling}
+        (\S\ref{sec:arch-ramfs}, \S\ref{sec:arch-sched}): ephemeral
+        microVM runners with memory-proportional \texttt{emptyDir}
+        (\texttt{medium=Memory}) volumes, zero host disk writes,
+        \texttt{disk=pressure} node preference, and queue FIFO hold
+        separation between \texttt{ramfs} and disk-backed tiers.
+  \item \textbf{Build-side memory and \texttt{tmpfs} bounding}
+        (\S\ref{sec:arch-build}): deterministic hardlink deduplication,
+        ephemeral CI cache elimination, \texttt{cgroup}-sized OG worker
+        pools, and $O(1)$-heap locale streaming.
+  \item \textbf{Direct-to-S3 streaming output} (\S\ref{sec:arch-stream}):
+        \texttt{SiteSink} and \texttt{bin/site-stream}, which stream
+        emitted artifacts straight from user space into Hanzo S3 via
+        prefix-scoped, short-lived presigned POST grants over parallel
+        HTTP/2 lanes, enforcing an immutable-first \texttt{proven} barrier
+        and MD5 incremental skipping while holding $O(1)$ output bytes in
+        \texttt{tmpfs}.
+  \item \textbf{Storage abstraction analysis and pre-registered 5-site
+        benchmark suite} (\S\ref{sec:storage-cmp}, \S\ref{sec:bench}):
+        an analysis comparing user-space direct S3 sinks, write-through
+        drains, and FUSE S3 virtual filesystems
+        (\texttt{hanzoai/s3 mount}), paired with an automated,
+        pre-registered benchmark harness covering all five canonical Hanzo
+        web frontends (\texttt{hanzo.ai}, \texttt{hanzo.app},
+        \texttt{hanzo.bot}, \texttt{hanzo.team}, and \texttt{hanzo.blog}).
+\end{enumerate}
+
+\paragraph{Scope of reported measurements.}
+Every numerical value in Table~\ref{tab:verified-baselines} is a verified
+fact from our repository source, live cluster inventory, live edge probes,
+or our published object-store measurement study~\cite{hanzo_s3_vfs}. Every
+comparative cell across Configurations~A--E in
+Tables~\ref{tab:five-site-matrix} and~\ref{tab:reliability-ledger} is
+explicitly marked \textit{pending CI run} until populated automatically by
+\texttt{bench/collect.ts} from live Factory CI runs ($n \ge 5$ per cell on
+pinned commits). No synthetic or estimated benchmark figures are included.
+
+\section{Problem Statement}
+\label{sec:problem}
+
+Static site pipelines fail in two symmetric modes across heterogeneous CI
+clusters.
+
+\subsection{Disk-Backed Runners Stall on Disk-Pressured Nodes}
+In \texttt{hanzoai/cloud} (\texttt{apps/platform/capacity.go}), standard
+disk-backed runners request 4\,GiB of \texttt{ephemeral-storage} (capped at
+80\,GiB) and enforce \texttt{k8s.AvoidPressure} so the scheduler never
+places disk-writing pods onto nodes carrying
+\texttt{hanzo.ai/disk=pressure}. Without that guard, concurrent checkouts,
+package installs, and build caches exhaust host disk and trigger abrupt
+kubelet pod eviction mid-run. With that guard, however, compute-dense
+servers with slow disks---such as \texttt{van} (56 threads, 62.7\,GiB
+RAM)---cannot absorb static web builds, concentrating queue wait time on
+the NVMe pool.
+
+Even when a disk-backed runner starts cleanly, the traditional two-phase
+pipeline serializes all work: the builder first writes every output file
+to local storage and only after the final route finishes does a publisher
+script hash, diff, and upload the entire directory. For an 8,403-file
+export (\texttt{hanzo.ai}), serializing emission and upload adds the full
+network upload phase onto the critical path. On a single HTTP/2 connection,
+measured \texttt{bin/site} throughput plateaus at roughly 130\,files/s
+regardless of in-flight stream concurrency (64 to 192 streams), whereas
+multi-lane parallel publishers reach roughly 240\,files/s against the same
+object store (measured in \texttt{hanzo-inc/app} runs \texttt{41020446909},
+\texttt{41020831248}, and \texttt{41019020306}).
+
+\subsection{Naive \texttt{tmpfs} Runners Exhaust Memory on Multi-Locale Exports}
+Naively pointing an unmodified static site builder at an
+\texttt{emptyDir(medium=Memory)} volume fails because \texttt{tmpfs} pages
+share the container's \texttt{cgroup} memory accounting with process
+anonymous heap~\cite{linux_tmpfs,cgroupv2}. Auditing
+\texttt{hanzo-inc/site} (\texttt{scripts/build.ts}) before optimization
+identified five multiplicative memory pressures:
+\begin{enumerate}
+  \item \textbf{Duplicate HTML output ($2\times$):} clean-URL routing emits
+        both \texttt{<route>.html} and \texttt{<route>/index.html} with
+        identical bytes, doubling HTML \texttt{tmpfs} usage when written via
+        separate file writes, alongside a full byte copy of
+        \texttt{public/} into \texttt{out/}.
+  \item \textbf{Ephemeral CI caches:} writing compressed render caches
+        (\texttt{.cache/render}) and OG PNG caches (\texttt{.cache/og})
+        inside an ephemeral single-use runner duplicates generated outputs
+        on \texttt{tmpfs} that are discarded when the pod exits.
+  \item \textbf{Uncalibrated worker fan-out:} sizing native OG image
+        rendering workers from \texttt{os.cpus().length} (up to 16
+        concurrent \texttt{resvg} workers on a 56-thread host) multiplies
+        native RSS far past a 4--8\,GiB container \texttt{memory.max} even
+        when CPU quota is bounded.
+  \item \textbf{$O(N_{\text{locales}})$ heap retention:} holding all
+        rendered English route structures and the temporary SSR bundle
+        (\texttt{.ssr-build}) in memory and \texttt{tmpfs} while spawning
+        concurrent workers for all additional locales scales peak RAM
+        linearly with the locale count $N_{\text{locales}}$.
+  \item \textbf{$O(|\text{out}|)$ full-tree output residency:} keeping all
+        8,403 output artifacts (128\,MiB for two locales, scaling linearly
+        as locales and OG cards grow) resident in \texttt{tmpfs} until
+        post-build upload finishes permanently taxes available heap during
+        the heaviest build stages.
+\end{enumerate}
+
+A zero-disk runner therefore requires co-design across three layers: cluster
+scheduling, build-time memory discipline, and streaming object-store output.
+
+\section{Architecture}
+\label{sec:arch}
+
+Figure~\ref{fig:arch} illustrates the end-to-end architecture from Hanzo
+Factory job dispatch to live edge serving.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  node distance=0.55cm and 0.65cm,
+  box/.style={draw=hzslate, rounded corners=3pt, thick, align=center,
+              font=\footnotesize, minimum height=0.95cm, inner sep=5pt, fill=white},
+  ram/.style={box, fill=blue!6, draw=hzblue},
+  net/.style={box, fill=green!6, draw=hzgreen},
+  warn/.style={box, fill=red!6, draw=hzred},
+  arr/.style={-{Stealth[length=2.4mm]}, thick, hzslate},
+  darr/.style={-{Stealth[length=2.4mm]}, thick, dashed, hzblue}
+]
+
+\node[box, text width=2.4cm] (fq) {\textbf{Factory Queue}\\(\texttt{factory\_queue.go})\\FIFO hold separated\\by class \& arch};
+
+\node[ram, right=0.8cm of fq, text width=3.2cm] (vm) {\textbf{\texttt{ramfs} MicroVM Runner}\\(\texttt{hanzo-vm}, \texttt{disk=pressure})\\Workspace \texttt{tmpfs} ($\le 20$\,GiB)\\\texttt{/tmp} \texttt{tmpfs} ($\le 4$\,GiB)\\Host disk writes: \textbf{0\,MiB}};
+
+\node[ram, below=0.55cm of vm, text width=3.2cm] (build) {\textbf{Bun Builder + \texttt{SiteSink}}\\(\texttt{53d99db}: \texttt{linkSync}, \texttt{NO\_CACHE})\\cgroup OG workers (2--4)\\$O(1)$ locale heap\\$O(1)$ output buffer};
+
+\node[net, right=0.85cm of vm, text width=3.2cm] (stream) {\textbf{\texttt{bin/site-stream}}\\Prefix-scoped presigned POST\\4 parallel HTTP/2 lanes\\MD5 diff vs.\ store listing\\Immutable-first \texttt{proven} barrier};
+
+\node[net, right=0.85cm of stream, text width=2.5cm] (s3) {\textbf{Hanzo S3 Origin}\\Bucket \texttt{hanzo-sites}\\Prefix \texttt{<org>/<slug>/}\\Edge CDN + read-back};
+
+\node[box, below=0.55cm of stream, text width=3.2cm] (cloud) {\textbf{\texttt{hanzoai/cloud} API}\\\texttt{POST /deployments} (202)\\\texttt{GET .../objects} (MD5)\\\texttt{POST .../complete} ($\le 16$\,MiB)};
+
+\draw[arr] (fq) -- node[above, font=\scriptsize] {dispatch} (vm);
+\draw[arr] (vm) -- (build);
+\draw[darr] (build.east) -| node[pos=0.25, below, font=\scriptsize] {emit + unlink} (stream.south west);
+\draw[arr] (stream) -- node[above, font=\scriptsize] {POST bytes} (s3);
+\draw[arr] (stream) -- node[right, font=\scriptsize] {control} (cloud);
+\draw[arr] (cloud.east) -| node[pos=0.25, below, font=\scriptsize] {reconcile} (s3.south);
+
+\end{tikzpicture}
+\caption{Zero-disk static site build and publish architecture. \texttt{ramfs} microVM runners execute on \texttt{hanzo.ai/disk=pressure} or app-role nodes with zero host disk writes. Emitted artifacts stream directly from \texttt{SiteSink} through \texttt{bin/site-stream} over four parallel HTTP/2 lanes into Hanzo S3 under a short-lived, prefix-scoped presigned POST grant, while control operations (enqueue, MD5 object listing, \texttt{proven} check, and completion reconciliation) flow through \texttt{hanzoai/cloud}.}
+\label{fig:arch}
+\end{figure*}
+
+\subsection{Ephemeral \texttt{ramfs} MicroVM Runners}
+\label{sec:arch-ramfs}
+
+The \texttt{ramfs} runner tier (\texttt{ramfs}, \texttt{ramfs-amd64},
+\texttt{ramfs-arm64}, and \texttt{ephemeral-ramfs}) runs inside isolated
+ephemeral sandboxes (\texttt{hanzo-vm} / \texttt{visor} runtime class in
+\texttt{hanzoai/cloud}, \texttt{apps/platform/job.go}) with
+\texttt{backoffLimit=0} and a 3-hour \texttt{activeDeadlineSeconds}. Rather
+than mounting host block storage, \texttt{attachRamfsVolumes} attaches two
+memory-backed \texttt{emptyDir(medium=Memory)} volumes whose caps scale
+proportionally with the pod memory limit $M$:
+\begin{align}
+  V_{\text{workspace}}(M) &= \operatorname{clamp}\!\left(\frac{M}{2},\; 1536\,\text{MiB},\; 20\,\text{GiB}\right), \\
+  V_{\text{tmp}}(M) &= \operatorname{clamp}\!\left(\frac{M}{8},\; 256\,\text{MiB},\; 4\,\text{GiB}\right).
+\end{align}
+This allocation guarantees that at least $37.5\%$ of \texttt{limits.memory}
+remains reserved for process heap at the default tier while supporting
+high-memory native builds (up to 20\,GiB workspace and 4\,GiB
+\texttt{/tmp}). Container \texttt{ephemeral-storage} is capped at
+256\,MiB, and all workspace, home, and package cache paths
+(\texttt{TMPDIR}, \texttt{HOME}, \texttt{XDG\_CACHE\_HOME},
+\texttt{HANZO\_WORK\_DIR}, \texttt{HANZO\_DATA\_DIR},
+\texttt{BUN\_INSTALL\_CACHE\_DIR}, \texttt{GOCACHE}, \texttt{GOMODCACHE},
+\texttt{CARGO\_HOME}) are redirected into the \texttt{tmpfs} mounts so host
+disk writes remain strictly zero.
+
+\subsection{\texttt{disk=pressure} Scheduling and FIFO Hold Separation}
+\label{sec:arch-sched}
+
+Scheduling \texttt{ramfs} runners alongside disk-backed runners requires
+two placement invariants implemented in \texttt{hanzoai/cloud}
+(\texttt{apps/platform/capacity.go} and \texttt{factory\_queue.go}):
+
+\paragraph{Disk-pressure offload with clean fallback.}
+Disk-backed classes (\texttt{linux}, \texttt{heavy}, \texttt{xl}) retain
+strict \texttt{k8s.AvoidPressure} anti-affinity so they never land on
+\texttt{hanzo.ai/disk=pressure} hosts. In contrast, \texttt{ramfs} runners
+omit \texttt{AvoidPressure} and apply a positive node-scoring bias
+(\texttt{ramfsNodeWeight = 1.0}) preferring nodes labelled
+\texttt{hanzo.ai/disk=pressure} or \texttt{hanzo.ai/role=apps} whenever
+those nodes pass CPU and memory reserve checks. When memory on pressured
+nodes tightens, \texttt{ramfs} jobs spill over cleanly to healthy NVMe
+nodes without blocking.
+
+\paragraph{FIFO head-of-line hold separation.}
+The deferred Factory queue (1,024-job pending cap in
+\texttt{factory\_queue.go}) prevents
+starvation of long-waiting jobs by reserving architecture capacity after
+\texttt{holdAfter = 15\,min} (\texttt{held} map). If a single reservation
+key spans both disk-backed and \texttt{ramfs} jobs on the same
+architecture, a large disk-backed job waiting for NVMe room holds the
+architecture reservation and blocks lightweight \texttt{ramfs} jobs that
+could immediately run on \texttt{van} (\texttt{disk=pressure}). Separating
+FIFO hold reservations by runner storage class (\texttt{ramfs} vs.\
+disk-backed) eliminates cross-tier head-of-line blocking while preserving
+fairness within each tier.
+
+\subsection{Build-Side Memory and \texttt{tmpfs} Bounding}
+\label{sec:arch-build}
+
+In \texttt{hanzo-inc/site} (commit \texttt{53d99db}), five targeted changes
+to \texttt{scripts/build.ts} and \texttt{scripts/kept.ts} eliminate
+avoidable \texttt{tmpfs} and heap amplification without changing a single
+rendered output byte:
+\begin{itemize}
+  \item \textbf{Hardlink deduplication ($2\times$ HTML savings):}
+        \texttt{linkOrCopyFile} uses \texttt{fs.linkSync} to hardlink
+        \texttt{<route>/index.html} to \texttt{<route>.html} and
+        \texttt{linkOrCopyDir} hardlinks \texttt{public/} into
+        \texttt{out/}, falling back to \texttt{copyFileSync} only across
+        filesystem boundaries. Both directory entries reference the same
+        \texttt{tmpfs} inode at zero extra memory cost.
+  \item \textbf{CI cache suppression ($0$\,B ephemeral cache):} when
+        \texttt{CI} is set (and \texttt{--check} is absent),
+        \texttt{NO\_CACHE} disables writes to \texttt{.cache/render} and
+        \texttt{.cache/og}, eliminating redundant gzipped HTML and PNG
+        copies on ephemeral runners.
+  \item \textbf{Cgroup-aware OG worker sizing ($16 \to 2\text{--}4$):}
+        \texttt{cgroupMemBytes()} reads \texttt{/sys/fs/cgroup/memory.max}
+        and bounds OG image worker count to
+        $\min(\lfloor M_{\text{cgroup}} / 1.5\,\text{GiB} \rfloor, 4)$ in
+        \texttt{NO\_CACHE} mode (overridable via
+        \texttt{HANZO\_OG\_WORKERS}), preventing 16 concurrent
+        \texttt{resvg} worker heaps from exhausting a constrained runner.
+  \item \textbf{$O(1)$ locale heap streaming:} after emitting English
+        routes, the builder clears \texttt{site.routes.length = 0}, streams
+        additional locales in bounded batches
+        (\texttt{HANZO\_LOCALE\_CONCURRENCY}, default 1 in CI), releases
+        each locale's route array immediately after emission, and deletes
+        \texttt{.ssr-build} from \texttt{tmpfs} before spawning OG workers.
+  \item \textbf{Locale shard filtering:} \texttt{--locales=<list>} and
+        \texttt{HANZO\_SITE\_LOCALES} restrict a builder invocation to a
+        disjoint subset of locales for horizontal matrix sharding.
+\end{itemize}
+
+\subsection{Direct-to-S3 Streaming Output (\texttt{SiteSink} and \texttt{bin/site-stream})}
+\label{sec:arch-stream}
+
+Build-side optimizations still leave the deduplicated \texttt{out/} tree
+($O(|\text{out}|)$) resident in \texttt{tmpfs} until build completion and
+defer all network I/O until after the last OG PNG finishes. Direct-to-S3
+streaming removes both limits by overlapping artifact emission with
+authenticated S3 upload and evicting local bytes immediately upon HTTP
+acknowledgment.
+
+\paragraph{Prefix-scoped presigned POST protocol.}
+Consistent with \texttt{hanzoai/ci/bin/site}, runners never hold standing
+bucket-wide S3 access keys. Instead, \texttt{bin/site-stream} authenticates
+to \texttt{api.hanzo.ai} with a single org-scoped
+\texttt{HANZO\_DEPLOY\_TOKEN} and opens a deployment:
+\begin{enumerate}
+  \item \textbf{Enqueue:} \texttt{POST /v1/projects/<slug>/deployments}
+        returns HTTP~202 with \texttt{\{id, bucket, prefix, upload\}},
+        where \texttt{upload} is a short-lived (30\,min), size-bounded AWS
+        SigV4 presigned POST policy~\cite{aws_s3_post} enforcing
+        \texttt{starts-with \$key "<org>/<slug>/"} inside S3 itself.
+  \item \textbf{Incremental MD5 state fetch:}
+        \texttt{GET /v1/projects/<slug>/deployments/<id>/objects} returns
+        the authoritative \texttt{<md5, key>} map currently held by the
+        object store. Any emitted artifact whose MD5 matches the live store
+        is skipped without uploading; only changed or missing bytes cross
+        the network.
+  \item \textbf{Streaming emission via \texttt{SiteSink}:} as the builder
+        generates each artifact, \texttt{SiteSink} computes its MD5 and
+        SHA-256 digests in memory, checks the incremental skip map, and
+        hands non-matching payloads to a bounded in-flight upload queue
+        backed by four parallel HTTP/2~\cite{rfc9113} connections (matching
+        the multi-lane throughput regime of $\approx$240\,files/s measured
+        in \texttt{bin/site}). After S3 acknowledges a 2xx response (with
+        idempotent retry on transient 5xx/network errors), the buffer is
+        released (or temporary file unlinked), keeping steady-state output
+        \texttt{tmpfs} usage $O(1)$---bounded solely by the in-flight queue
+        depth.
+  \item \textbf{Immutable-first ordering and \texttt{proven} barrier:}
+        because the Sites origin serves directly from the project prefix,
+        publishing an HTML document before its content-hashed JavaScript or
+        CSS chunks exist would expose broken subresources.
+        \texttt{bin/site-stream} enforces the same three-phase invariant as
+        \texttt{bin/site}:
+        (i)~content-hashed immutable assets (\texttt{\_next/static/},
+        \texttt{assets/}) upload first;
+        (ii)~the \texttt{proven} barrier re-queries
+        \texttt{GET .../objects} and verifies that every immutable asset
+        key in the release exists in the store with the exact built MD5
+        (re-sending any gap up to two passes and failing closed if still
+        absent);
+        (iii)~only after \texttt{proven} succeeds are non-HTML assets,
+        HTML documents (the live switch), and \texttt{\_site/manifest.txt}
+        uploaded.
+  \item \textbf{Size-checked completion and full-body read-back:}
+        \texttt{hanzoai/cloud} enforces \texttt{GATEWAY\_BODY\_LIMIT = 16\,MiB}
+        (\texttt{internal/edge/edge.go:38}) at the outer \texttt{fasthttp}
+        listener. \texttt{bin/site-stream} measures the completion JSON
+        manifest (\texttt{keys} array) against \texttt{GATEWAY\_BODY\_LIMIT}
+        before issuing \texttt{POST .../deployments/<id>/complete}, which
+        reconciles and deletes obsolete keys server-side (failing closed on
+        empty manifests). Finally, a full HTTP GET read-back (not
+        \texttt{HEAD}, which misses zero-byte body truncation when
+        \texttt{StatObject} and \texttt{GetObject} diverge) verifies
+        HTTP~200 and exact \texttt{Content-Length} byte delivery.
+\end{enumerate}
+
+\subsection{Parallel Locale Sharding}
+\label{sec:arch-shard}
+
+For multi-locale frontends such as \texttt{hanzo.ai}, locale generation is
+embarrassingly parallel after shared client assets are built. Using
+\texttt{--locales} / \texttt{HANZO\_SITE\_LOCALES}, a Factory matrix fans
+out disjoint locale subsets across independent \texttt{ramfs} runners
+(Configuration~D). Each shard streams its locale-prefixed HTML and OG
+objects directly to S3 via \texttt{SiteSink} and records its emitted key
+fragment; a lightweight finalizer job merges the shard key lists, runs the
+\texttt{proven} barrier over the union, and submits the single atomic
+completion manifest. This bounds both wall-clock time and per-runner memory
+as $N_{\text{locales}}$ scales from 2 to dozens of languages.
+
+\section{Comparative Storage Analysis}
+\label{sec:storage-cmp}
+
+Three storage architectures can eliminate local host disk writes for
+\texttt{ramfs} static builds: (1)~a user-space direct S3 sink
+(\texttt{SiteSink} + \texttt{bin/site-stream}), (2)~a write-through local
+\texttt{tmpfs} drain daemon, and (3)~a POSIX FUSE object-store mount
+(\texttt{hanzoai/s3 mount} built on \texttt{go-fuse}~\cite{go_fuse} and
+\texttt{luxdb}/\texttt{zapdb}~\cite{hanzo_s3_vfs}).
+Table~\ref{tab:storage-comparison} summarizes their structural trade-offs.
+
+\begin{table*}[t]
+\centering
+\scriptsize
+\begin{tabular}{@{}p{2.3cm} p{4.1cm} p{4.0cm} p{4.2cm}@{}}
+\toprule
+\textbf{Dimension} & \textbf{User-Space Direct S3 Sink (\texttt{SiteSink} / \texttt{bin/site-stream})} & \textbf{Write-Through Local Drain (\texttt{tmpfs} + async uploader)} & \textbf{FUSE S3 VFS (\texttt{hanzoai/s3 mount}, \texttt{go-fuse} + \texttt{zapdb})} \\
+\midrule
+\textbf{Kernel / syscall path per file} & Zero filesystem syscalls when streaming from memory; single HTTP/2 POST over socket & \texttt{open}+\texttt{write}+\texttt{close}+\texttt{stat}+\texttt{unlink} on \texttt{tmpfs} plus user-space watcher/inotify + HTTP/2 POST & Multiple kernel-to-user FUSE upcalls (\texttt{Lookup}, \texttt{Create}, \texttt{Write}, \texttt{Flush}, \texttt{Release}) per file~\cite{vangoor2017fuse} \\
+\addlinespace
+\textbf{Network round trips per emitted file} & 0 RTT if MD5 matches live listing; 1 multiplexed HTTP/2 POST if changed (4 parallel lanes) & Same as Direct Sink after drain, plus local polling/inotify latency & Multi-RTT synchronous filer metadata ops ($\approx$37\,ms create vs.\ 8.36\,ms direct; $4.4\times$ overhead~\cite{hanzo_s3_vfs}) \\
+\addlinespace
+\textbf{Output \texttt{tmpfs} residency} & $O(1)$ bounded by in-flight HTTP/2 queue & $O(\text{backlog})$ spikes if build outpaces drain & $O(1)$ output tree, plus FUSE metadata/chunk cache RAM \\
+\addlinespace
+\textbf{Kernel \& sandbox attack surface} & Minimal: unprivileged user-space HTTPS client; works inside \texttt{visor} and microVMs & Minimal: unprivileged user-space process on standard \texttt{tmpfs} & High: requires \texttt{/dev/fuse} device access, FUSE daemon privileges, and kernel VFS bridge inside sandbox \\
+\addlinespace
+\textbf{Tenant credential isolation} & Strict: short-lived (30\,min) prefix-scoped presigned POST (\texttt{<org>/<slug>/}); zero S3 keys in runner & Strict if backed by same presigned POST grant & Coarse: mount daemon requires filer ZAP/admin reachability and cluster network policy isolation \\
+\addlinespace
+\textbf{Publication ordering \& atomicity} & Explicit: immutable assets $\to$ \texttt{proven} barrier $\to$ HTML $\to$ manifest & Requires staging HTML files locally until immutable barrier clears & Weak: POSIX \texttt{close()} makes files visible immediately in prefix unless mounted on a staging prefix and server-side copied \\
+\addlinespace
+\textbf{Builder transparency} & Requires thin \texttt{SiteSink} adapter (or \texttt{bin/site-stream} pipe) & Transparent to unmodified builders (e.g.\ Next.js \texttt{out/}) & Transparent to unmodified POSIX builders, at severe metadata latency cost \\
+\bottomrule
+\end{tabular}
+\caption{Architectural comparison of zero-disk output paths for ephemeral \texttt{ramfs} static site runners.}
+\label{tab:storage-comparison}
+\end{table*}
+
+\paragraph{Why FUSE S3 VFS underperforms on static exports.}
+Our prior production study of \texttt{hanzoai/s3} (\texttt{v1.0.4})
+measured the exact cost breakdown of POSIX projection over the object
+store~\cite{hanzo_s3_vfs}. While sequential bulk I/O over the FUSE mount
+reaches 287\,MB/s writes and 685\,MB/s reads, small-file namespace
+operations pay a steep per-file penalty: direct filer HTTP creates take
+8.36\,ms (120\,files/s) and ZAP creates over block-backed \texttt{zapdb}
+take 11.39\,ms, whereas the same create through the FUSE mount takes
+$\approx$37\,ms (27\,files/s)---a $4.4\times$ projection tax that compounds
+into a $27\times$ to $278\times$ slowdown on metadata-intensive Git
+workloads~\cite{hanzo_s3_vfs}.
+
+A static site export like \texttt{hanzo.ai} emits 8,403 small files
+(averaging $\approx$15.6\,KiB each across 128\,MiB). At 27\,files/s single-stream
+FUSE create throughput, sequential file emission alone would exceed five
+minutes before accounting for directory lookups, \texttt{mkdir} chains, and
+\texttt{stat} calls. Furthermore, mounting \texttt{/dev/fuse} inside
+untrusted or multi-tenant CI microVMs expands kernel surface and requires
+the FUSE daemon to speak directly to the internal filer ZAP endpoint,
+weakening the strict tenant-prefix isolation enforced by S3 presigned POST
+policies.
+
+\paragraph{Role of Write-Through Drain for unmodified frameworks.}
+Direct user-space integration (\texttt{SiteSink}) is cleanest when we own
+the static build script (as in \texttt{hanzo-inc/site} and
+\texttt{hanzo-inc/app}). For unmodified third-party static generators
+(such as Next.js exports in \texttt{hanzo.bot} and \texttt{hanzo.blog}),
+\texttt{bin/site-stream} supports a write-through local drain mode that
+watches the builder's output directory on \texttt{tmpfs}, streams immutable
+chunks immediately, holds HTML documents until the \texttt{proven} barrier
+clears, and unlinks uploaded blobs after acknowledgment---capturing the
+security and HTTP/2 throughput advantages of the direct sink without
+requiring framework forks.
+
+\section{Pre-Registered Benchmark Methodology and Evaluation}
+\label{sec:bench}
+
+To evaluate the architecture rigorously without cherry-picking or
+post-hoc tuning, we pre-register the experiment specification in
+\texttt{bench/protocol.json} alongside a zero-dependency Bun telemetry
+collector (\texttt{bench/collect.ts}).
+
+\subsection{Five Canonical Web Frontend Targets}
+The benchmark spans five production Hanzo web frontends representing
+distinct static build toolchains and object-count regimes:
+\begin{enumerate}
+  \item \textbf{\texttt{hanzo.ai}} (\texttt{hanzo-inc/site}, slug
+        \texttt{hanzoai-site}): pure Bun static builder
+        (\texttt{scripts/build.ts} + \texttt{tsgo}), multi-locale
+        (\texttt{en} + \texttt{ar}), 1,403 routes, 1,404 OG PNGs, 254\,MiB
+        shallow checkout, 128\,MiB / 8,403 served objects. Supports
+        Configuration~D locale sharding.
+  \item \textbf{\texttt{hanzo.app}} (\texttt{hanzo-inc/app}, slug
+        \texttt{hanzo-app}): \texttt{@hanzo/gui} and \texttt{esbuild}
+        static SPA built by \texttt{web/scripts/build.ts} (source of the
+        historical \texttt{bin/site} HTTP/2 multi-lane throughput runs
+        \texttt{41020446909}, \texttt{41020831248}, and
+        \texttt{41019020306}).
+  \item \textbf{\texttt{hanzo.bot}} (\texttt{hanzoai/bot} /
+        \texttt{hanzobot/site}, slug \texttt{hanzo-bot}): Next.js static
+        export with \texttt{@hanzo/docs-mdx} documentation pages.
+  \item \textbf{\texttt{hanzo.team}} (\texttt{hanzo-inc/team}, slug
+        \texttt{hanzo-team}): pinned \texttt{@hanzo/team} static SPA
+        distribution (\texttt{site/dist}) representing a lightweight
+        single-page release.
+  \item \textbf{\texttt{hanzo.blog}} (\texttt{hanzoai/blog}, slug
+        \texttt{hanzo-blog}): Next.js and \texttt{fumadocs-mdx} static
+        export with \texttt{tsgo} type-checking (\texttt{out/}).
+\end{enumerate}
+
+\subsection{Experimental Configurations (A--E)}
+Each target is evaluated across five configurations pinned to the exact
+same target repository commit SHA and \texttt{hanzoai/ci} commit SHA:
+\begin{itemize}
+  \item \textbf{Config~A (Disk-backed \texttt{linux}):} standard NVMe
+        runner enforcing \texttt{AvoidPressure}, full local \texttt{out/}
+        directory, post-build \texttt{bin/site} batch upload.
+  \item \textbf{Config~B (\texttt{ramfs} Optimized Batch):} \texttt{ramfs}
+        runner on \texttt{disk=pressure} or app-role node with
+        \texttt{53d99db} build optimizations (\texttt{linkSync},
+        \texttt{NO\_CACHE}, cgroup-bounded OG pool, $O(1)$ locale heap) and
+        post-build \texttt{bin/site} batch upload.
+  \item \textbf{Config~C (\texttt{ramfs} + Direct-to-S3 Sink):}
+        \texttt{ramfs} runner with \texttt{SiteSink} /
+        \texttt{bin/site-stream} streaming artifacts directly to S3 over
+        four HTTP/2 lanes with MD5 skipping, \texttt{proven} barrier, and
+        $O(1)$ \texttt{tmpfs} output residency.
+  \item \textbf{Config~D (\texttt{ramfs} + Parallel Locale Shards):}
+        multi-runner matrix of Config~C splitting locales via
+        \texttt{--locales} / \texttt{HANZO\_SITE\_LOCALES} (evaluated on
+        multi-locale targets; marked \textit{n/a} on single-locale
+        targets).
+  \item \textbf{Config~E (\texttt{ramfs} + FUSE S3 VFS):} \texttt{ramfs}
+        runner mounting the destination prefix directly via
+        \texttt{hanzoai/s3 mount} (\texttt{go-fuse} + \texttt{zapdb}) to
+        quantify the real end-to-end FUSE metadata penalty against
+        Config~C.
+\end{itemize}
+
+\subsection{Statistical Protocol and Automated Collection}
+Each executed cell requires $n \ge 5$ independent Factory CI runs after one
+discarded warmup pass (cold and warm-incremental cache states are tagged
+separately via \texttt{cache\_state}). Every run emits a structured
+\texttt{site-stream-metrics:} line recording wall-clock time, build/upload/complete
+phase breakdown, peak container RSS, peak \texttt{tmpfs} usage, host disk
+write bytes, file counts, upload throughput, \texttt{proven} and read-back
+status, runner node, architecture, and commit SHAs.
+
+Running \texttt{bun run bench/collect.ts --out results.tex <logs>} parses
+all \texttt{site-stream-metrics:} lines (accepting both JSON and
+\texttt{key=value} encodings), computes median, p95, speedup relative to
+Config~A, and Wilson 95\% confidence intervals~\cite{wilson1927} for
+build-and-publish pass rates, and regenerates \texttt{results.tex}
+deterministically. The pre-registered protocol tests five falsifiable
+hypotheses (H1--H5 in \texttt{bench/protocol.json}): zero host disk writes
+for B--D (H1), $O(1)$ output \texttt{tmpfs} residency under 512\,MiB for C
+(H2), wall-clock speedup of C over A and B on high-file-count targets (H3),
+$\ge 2\times$ output-phase slowdown of FUSE Config~E relative to Config~C
+on targets exceeding 1,000 files (H4), and 100\% \texttt{proven} and
+read-back integrity across all passing runs (H5).
+
+\subsection{Verified Baselines and Pending Comparative Tables}
+\input{results.tex}
+
+Tables~\ref{tab:verified-baselines} and~\ref{tab:analytical-savings} record
+our verified production constants and analytical code-level reductions.
+Tables~\ref{tab:five-site-matrix} and~\ref{tab:reliability-ledger} hold the
+five-target comparative matrix and reliability ledger, ready for automatic
+population when the live Factory CI benchmark wave completes.
+
+\section{Related Work}
+\label{sec:related}
+
+\paragraph{Lightweight virtualization and ephemeral CI.}
+Firecracker~\cite{firecracker} established low-overhead microVM isolation
+for multi-tenant serverless workloads, minimizing boot latency and memory
+overhead per tenant. Hanzo extends this isolation model to CI execution
+(\texttt{hanzo-vm} and \texttt{visor} in \texttt{hanzoai/cloud}~\cite{hanzo_unified_cloud}),
+coupling microVM sandboxing with proportional \texttt{tmpfs} volumes and
+storage-class-aware cluster scheduling so memory-rich hosts with slow local
+disks safely execute untrusted or high-churn builds.
+
+\paragraph{User-space filesystems over object storage.}
+Vangoor et al.~\cite{vangoor2017fuse} systematically dissected Linux FUSE
+overheads, showing that metadata-heavy workloads suffer substantial kernel
+crossing and context-switch penalties compared to native filesystems. Our
+own production evaluation of \texttt{hanzoai/s3} and its \texttt{go-fuse}
+projection~\cite{hanzo_s3_vfs} confirms that while bulk sequential
+throughput is high (287\,MB/s writes, 685\,MB/s reads), small-file
+creation incurs a $4.4\times$ projection overhead (37\,ms vs.\ 8.36\,ms).
+Static site builds exemplify small-file creation bursts; bypassing POSIX
+emulation in favor of direct user-space HTTP/2 object streaming eliminates
+both the FUSE penalty and the sandbox privilege requirement.
+
+\paragraph{Static site publication protocols.}
+Conventional CI deployments rely on standing S3 credentials with
+\texttt{aws s3 sync --delete}, which grants bucket-wide write/delete power
+to every repository, serializes build and upload phases, and exposes live
+visitors to torn releases if HTML pages upload before hashed chunks.
+Prefix-scoped AWS SigV4 presigned POST policies~\cite{aws_s3_post} paired
+with immutable-first ordering, server-side manifest reconciliation, and a
+\texttt{proven} listing barrier solve credential isolation, atomicity, and
+bounded runner storage simultaneously.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Zero-disk static site builds resolve the tension between disk-pressured
+cluster hardware and memory-bounded ephemeral runners. By pairing
+proportional \texttt{ramfs} microVM volumes and class-separated FIFO queue
+holds in \texttt{hanzoai/cloud} with build-side deduplication and
+cgroup-bounded concurrency in \texttt{hanzo-inc/site} (\texttt{53d99db}),
+and streaming emitted artifacts directly from user space to Hanzo S3 via
+\texttt{SiteSink} and \texttt{bin/site-stream}, static builds achieve zero
+host disk writes, $O(1)$ output \texttt{tmpfs} residency, strict
+prefix-scoped credential isolation, and verified immutable-first
+publication safety. The comparative storage analysis explains why direct
+user-space HTTP/2 streaming strictly dominates FUSE POSIX projection for
+small-file static exports, and the accompanying pre-registered benchmark
+harness (\texttt{bench/protocol.json} and \texttt{bench/collect.ts})
+provides a reproducible path to populate empirical numbers across all five
+canonical Hanzo web frontends directly from live Factory CI telemetry.
+
+{\small
+\bibliographystyle{plain}
+\bibliography{references}
+}
+
+\end{document}

@@ -8,13 +8,14 @@
 # Built on Hanzo's own hardware (platform.hanzo.ai → arcd / in-cluster kaniko),
 # never on GitHub builders. Multi-stage: produce the static export, then bake it
 # into the scratch-based hanzoai/static image at /public. The image IS the site.
-FROM node:20-alpine AS build
+FROM oven/bun:1.3.9-alpine AS build
 WORKDIR /app
-COPY site/package.json site/package-lock.json ./
-RUN npm ci
+COPY site/package.json ./
+RUN bun install
 COPY site/ .
 ENV NEXT_PUBLIC_BRAND=hanzo
-RUN npm run build          # next.config.mjs: output:'export' → writes ./out
+# next.config.mjs: output:'export' → writes ./out
+RUN bun run build
 
 # hanzoai/static: FROM scratch, ENTRYPOINT ["/static"], serves -root (default
 # /public) on -port (set by the operator Service CR args). Pinned to the tag the

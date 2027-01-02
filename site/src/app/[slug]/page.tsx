@@ -8,6 +8,11 @@ import { HipBadge } from '@/components/HipBadge'
 
 // Product links are editorial context, not additional scientific claims.
 const applications: Record<string, [string, string, string]> = {
+  "a-witness-is-all-you-need": [
+    "Explore Witnessed Intelligence and Hanzo Proofs",
+    "Inspect the 114-theorem Lean 4.14.0 Satori corpus, typed knowledge objects, and M0-M5 RSI Bench specification.",
+    "/research"
+  ],
   "hanzo-jin": [
     "Explore predictive latent state",
     "Review how Jin 2 bounded one-step dynamics compose with Zen 7, Kai 2, and Enso 2.",
